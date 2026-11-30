@@ -468,11 +468,26 @@ struct FastDataGridView: NSViewRepresentable {
                   row >= 0, row < parent.result.rows.count,
                   tableColumnIndex >= 0, tableColumnIndex < tableView.tableColumns.count else { return }
             let colID = tableView.tableColumns[tableColumnIndex].identifier.rawValue
-            guard colID != "__row_num__", columnIndexByName[colID] != nil else { return }
+            if colID == "__row_num__" || tableView.selectedRowIndexes.count > 1 {
+                clearHighlightedCell(in: tableView)
+                let rows = Array(tableView.selectedRowIndexes).sorted()
+                parent.onSelectionChanged?(rows.isEmpty ? [row] : rows, colID == "__row_num__" ? nil : colID)
+                return
+            }
+            guard columnIndexByName[colID] != nil else { return }
             updateHighlightedCell(row: row, colID: colID, in: tableView)
             parent.onSelectCell?(row, colID)
             let rows = Array(tableView.selectedRowIndexes).sorted()
             parent.onSelectionChanged?(rows.isEmpty ? [row] : rows, colID)
+        }
+
+        private func clearHighlightedCell(in tableView: NSTableView) {
+            guard let previous = highlightedCell else { return }
+            highlightedCell = nil
+            if previous.row >= 0, previous.row < tableView.numberOfRows {
+                let cols = IndexSet(integersIn: 0..<tableView.numberOfColumns)
+                tableView.reloadData(forRowIndexes: IndexSet([previous.row]), columnIndexes: cols)
+            }
         }
 
         func triggerQuickLookForHighlightedCell() -> Bool {
@@ -587,6 +602,26 @@ struct FastDataGridView: NSViewRepresentable {
                     copyCell.representedObject = cellValue.displayText
                     menu.addItem(copyCell)
 
+                    let multiRowsForCol = targetRowIndices(clickedRow: clickedRow)
+                    if multiRowsForCol.count > 1 {
+                        let colValuesText = multiRowsForCol.map { rIdx -> String in
+                            let val = parent.pendingChanges?.effectiveValue(
+                                rowIndex: rIdx,
+                                column: colMeta.name,
+                                original: parent.result.rows[rIdx][dataColIdx]
+                            ) ?? parent.result.rows[rIdx][dataColIdx]
+                            return val.displayText
+                        }.joined(separator: "\n")
+                        let copyMultiCol = NSMenuItem(
+                            title: lang.t("复制选中 \(multiRowsForCol.count) 行该列值", "Copy \(multiRowsForCol.count) Values in '\(colMeta.name)'"),
+                            action: #selector(copyClickedCell(_:)),
+                            keyEquivalent: ""
+                        )
+                        copyMultiCol.target = self
+                        copyMultiCol.representedObject = colValuesText
+                        menu.addItem(copyMultiCol)
+                    }
+
                     if parent.onFilterByValue != nil {
                         let filterItem = NSMenuItem(
                             title: cellValue.isNull
@@ -650,24 +685,52 @@ struct FastDataGridView: NSViewRepresentable {
             }
 
             let lang = parent.language
-            let copyJSON = NSMenuItem(title: lang.t("复制整行为 JSON", "Copy Row as JSON"), action: #selector(copyRowJSON(_:)), keyEquivalent: "")
+            let targetRows = targetRowIndices(clickedRow: clickedRow)
+            let rowCount = targetRows.count
+
+            let copyJSON = NSMenuItem(
+                title: rowCount > 1 ? lang.t("复制选中 \(rowCount) 行为 JSON", "Copy \(rowCount) Rows as JSON") : lang.t("复制整行为 JSON", "Copy Row as JSON"),
+                action: #selector(copyRowsJSON(_:)),
+                keyEquivalent: ""
+            )
             copyJSON.target = self
-            copyJSON.tag = clickedRow
+            copyJSON.representedObject = targetRows
             menu.addItem(copyJSON)
 
-            let copyCSV = NSMenuItem(title: lang.t("复制整行为 CSV", "Copy Row as CSV"), action: #selector(copyRowCSV(_:)), keyEquivalent: "")
+            let copyCSV = NSMenuItem(
+                title: rowCount > 1 ? lang.t("复制选中 \(rowCount) 行为 CSV", "Copy \(rowCount) Rows as CSV") : lang.t("复制整行为 CSV", "Copy Row as CSV"),
+                action: #selector(copyRowsCSV(_:)),
+                keyEquivalent: ""
+            )
             copyCSV.target = self
-            copyCSV.tag = clickedRow
+            copyCSV.representedObject = targetRows
             menu.addItem(copyCSV)
 
-            let copyInsert = NSMenuItem(title: lang.t("复制整行为 SQL INSERT", "Copy Row as SQL INSERT"), action: #selector(copyRowSQLInsert(_:)), keyEquivalent: "")
+            let copyTSV = NSMenuItem(
+                title: rowCount > 1 ? lang.t("复制选中 \(rowCount) 行为 TSV (制表符)", "Copy \(rowCount) Rows as TSV") : lang.t("复制整行为 TSV (制表符)", "Copy Row as TSV"),
+                action: #selector(copyRowsTSV(_:)),
+                keyEquivalent: ""
+            )
+            copyTSV.target = self
+            copyTSV.representedObject = targetRows
+            menu.addItem(copyTSV)
+
+            let copyInsert = NSMenuItem(
+                title: rowCount > 1 ? lang.t("复制选中 \(rowCount) 行为 SQL INSERT", "Copy \(rowCount) Rows as SQL INSERT") : lang.t("复制整行为 SQL INSERT", "Copy Row as SQL INSERT"),
+                action: #selector(copyRowsSQLInsert(_:)),
+                keyEquivalent: ""
+            )
             copyInsert.target = self
-            copyInsert.tag = clickedRow
+            copyInsert.representedObject = targetRows
             menu.addItem(copyInsert)
 
-            let copyMD = NSMenuItem(title: lang.t("复制整行为 Markdown", "Copy Row as Markdown"), action: #selector(copyRowMarkdown(_:)), keyEquivalent: "")
+            let copyMD = NSMenuItem(
+                title: rowCount > 1 ? lang.t("复制选中 \(rowCount) 行为 Markdown", "Copy \(rowCount) Rows as Markdown") : lang.t("复制整行为 Markdown", "Copy Row as Markdown"),
+                action: #selector(copyRowsMarkdown(_:)),
+                keyEquivalent: ""
+            )
             copyMD.target = self
-            copyMD.tag = clickedRow
+            copyMD.representedObject = targetRows
             menu.addItem(copyMD)
 
             menu.addItem(.separator())
@@ -742,48 +805,95 @@ struct FastDataGridView: NSViewRepresentable {
             parent.onEditCell?(info.0, info.1, info.2)
         }
 
-        @objc private func copyRowJSON(_ sender: NSMenuItem) {
-            let row = sender.tag
-            guard row >= 0, row < parent.result.rows.count else { return }
-            let single = QueryResult(columns: parent.result.columns, rows: [parent.result.rows[row]])
-            let json = ResultExporter.exportJSON(result: single)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(json, forType: .string)
+        private enum RowCopyFormat {
+            case json, csv, tsv, sqlInsert, markdown
         }
 
-        @objc private func copyRowCSV(_ sender: NSMenuItem) {
-            let row = sender.tag
-            guard row >= 0, row < parent.result.rows.count else { return }
-            let single = QueryResult(columns: parent.result.columns, rows: [parent.result.rows[row]])
-            let csv = ResultExporter.exportCSV(result: single)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(csv, forType: .string)
+        private func targetRowIndices(clickedRow: Int? = nil) -> [Int] {
+            let maxRow = parent.result.rows.count
+            guard let tableView else {
+                if let clickedRow, clickedRow >= 0, clickedRow < maxRow { return [clickedRow] }
+                return []
+            }
+            let selected = tableView.selectedRowIndexes
+            if let clickedRow, clickedRow >= 0, clickedRow < maxRow {
+                if selected.contains(clickedRow) && selected.count > 1 {
+                    return Array(selected).sorted().filter { $0 >= 0 && $0 < maxRow }
+                }
+                return [clickedRow]
+            }
+            return Array(selected).sorted().filter { $0 >= 0 && $0 < maxRow }
         }
 
-        @objc private func copyRowSQLInsert(_ sender: NSMenuItem) {
-            let row = sender.tag
-            guard row >= 0, row < parent.result.rows.count else { return }
-            let single = QueryResult(
-                columns: parent.result.columns,
-                rows: [parent.result.rows[row]],
-                sourceTable: parent.result.sourceTable
+        private func effectiveResult(for rowIndices: [Int]) -> QueryResult {
+            let cols = parent.result.columns
+            let rows: [[CellValue]] = rowIndices.compactMap { rowIdx in
+                guard rowIdx >= 0, rowIdx < parent.result.rows.count else { return nil }
+                let orig = parent.result.rows[rowIdx]
+                return (0..<cols.count).map { colIdx in
+                    let base = colIdx < orig.count ? orig[colIdx] : .null
+                    return parent.pendingChanges?.effectiveValue(
+                        rowIndex: rowIdx,
+                        column: cols[colIdx].name,
+                        original: base
+                    ) ?? base
+                }
+            }
+            return QueryResult(
+                columns: cols,
+                rows: rows,
+                sourceTable: parent.result.sourceTable,
+                primaryKeyColumns: parent.result.primaryKeyColumns
             )
-            let sql = ResultExporter.exportSQLInsert(
-                result: single,
-                tableName: parent.result.sourceTable ?? "table_name",
-                dialect: parent.dialect
-            )
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(sql, forType: .string)
         }
 
-        @objc private func copyRowMarkdown(_ sender: NSMenuItem) {
-            let row = sender.tag
-            guard row >= 0, row < parent.result.rows.count else { return }
-            let single = QueryResult(columns: parent.result.columns, rows: [parent.result.rows[row]])
-            let md = ResultExporter.exportMarkdown(result: single)
+        private func copyRows(_ rowIndices: [Int], format: RowCopyFormat) {
+            guard !rowIndices.isEmpty else { return }
+            let subset = effectiveResult(for: rowIndices)
+            let text: String
+            switch format {
+            case .json:
+                text = ResultExporter.exportJSON(result: subset)
+            case .csv:
+                text = ResultExporter.exportCSV(result: subset)
+            case .tsv:
+                text = ResultExporter.exportTSV(result: subset, includeHeaders: false)
+            case .sqlInsert:
+                text = ResultExporter.exportSQLInsert(
+                    result: subset,
+                    tableName: parent.result.sourceTable ?? "table_name",
+                    dialect: parent.dialect
+                )
+            case .markdown:
+                text = ResultExporter.exportMarkdown(result: subset)
+            }
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(md, forType: .string)
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+
+        @objc private func copyRowsJSON(_ sender: NSMenuItem) {
+            guard let rows = sender.representedObject as? [Int] else { return }
+            copyRows(rows, format: .json)
+        }
+
+        @objc private func copyRowsCSV(_ sender: NSMenuItem) {
+            guard let rows = sender.representedObject as? [Int] else { return }
+            copyRows(rows, format: .csv)
+        }
+
+        @objc private func copyRowsTSV(_ sender: NSMenuItem) {
+            guard let rows = sender.representedObject as? [Int] else { return }
+            copyRows(rows, format: .tsv)
+        }
+
+        @objc private func copyRowsSQLInsert(_ sender: NSMenuItem) {
+            guard let rows = sender.representedObject as? [Int] else { return }
+            copyRows(rows, format: .sqlInsert)
+        }
+
+        @objc private func copyRowsMarkdown(_ sender: NSMenuItem) {
+            guard let rows = sender.representedObject as? [Int] else { return }
+            copyRows(rows, format: .markdown)
         }
 
         @objc private func autoFitColumns(_ sender: NSMenuItem) {
@@ -797,6 +907,11 @@ struct FastDataGridView: NSViewRepresentable {
         }
 
         func copyHighlightedCellOrRow() -> Bool {
+            let selectedRows = targetRowIndices()
+            if selectedRows.count > 1 {
+                copyRows(selectedRows, format: .tsv)
+                return true
+            }
             if let cell = highlightedCell,
                cell.row >= 0, cell.row < parent.result.rows.count,
                let colIdx = columnIndexByName[cell.colID],
@@ -810,11 +925,8 @@ struct FastDataGridView: NSViewRepresentable {
                 NSPasteboard.general.setString(val.displayText, forType: .string)
                 return true
             }
-            if let tableView, tableView.selectedRow >= 0, tableView.selectedRow < parent.result.rows.count {
-                let single = QueryResult(columns: parent.result.columns, rows: [parent.result.rows[tableView.selectedRow]])
-                let csv = ResultExporter.exportCSV(result: single)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(csv, forType: .string)
+            if let firstRow = selectedRows.first {
+                copyRows([firstRow], format: .tsv)
                 return true
             }
             return false
@@ -868,7 +980,7 @@ struct FastDataGridView: NSViewRepresentable {
             tf.isBordered = false
             tf.drawsBackground = false
             tf.isEditable = editable
-            tf.isSelectable = true
+            tf.isSelectable = editable
             tf.lineBreakMode = .byTruncatingTail
             tf.cell?.truncatesLastVisibleLine = true
             tf.cell?.usesSingleLineMode = true
@@ -912,9 +1024,19 @@ private final class DataGridTableView: NSTableView {
         _ = onPasteRequested?()
     }
 
+    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
+        if let event, !event.modifierFlags.intersection([.shift, .command]).isEmpty {
+            return false
+        }
+        if responder is NSTextField, selectedRowIndexes.count > 1 {
+            return false
+        }
+        return super.validateProposedFirstResponder(responder, for: event)
+    }
+
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(copy(_:)) {
-            return selectedRow >= 0
+            return selectedRow >= 0 || !selectedRowIndexes.isEmpty
         }
         if item.action == #selector(paste(_:)) {
             return onPasteRequested != nil

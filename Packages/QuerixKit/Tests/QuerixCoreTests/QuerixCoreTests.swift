@@ -125,6 +125,12 @@ struct QuerixCoreTests {
         let csv = ResultExporter.export(result: result, format: .csv)
         #expect(csv == "id,note\n1,\"a, \"\"b\"\"\"\n2,")
 
+        let tsv = ResultExporter.exportTSV(result: result, includeHeaders: false)
+        #expect(tsv == "1\ta, \"b\"\n2\t")
+
+        let tsvWithHeader = ResultExporter.exportTSV(result: result, includeHeaders: true)
+        #expect(tsvWithHeader == "id\tnote\n1\ta, \"b\"\n2\t")
+
         let sql = ResultExporter.export(result: result, format: .sqlInsert, dialect: TestDialect())
         #expect(sql.contains("INSERT INTO \"items\" (\"id\", \"note\") VALUES (1, 'a, \"b\"');"))
         #expect(sql.contains("INSERT INTO \"items\" (\"id\", \"note\") VALUES (2, NULL);"))

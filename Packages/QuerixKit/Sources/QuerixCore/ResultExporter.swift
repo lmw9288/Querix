@@ -118,6 +118,28 @@ public enum ResultExporter {
         return lines.joined(separator: "\n")
     }
 
+    public static func exportTSV(result: QueryResult, includeHeaders: Bool = false) -> String {
+        let sanitizeTSV: (String) -> String = { raw in
+            raw
+                .replacingOccurrences(of: "\t", with: " ")
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+        }
+        var lines: [String] = []
+        if includeHeaders {
+            lines.append(result.columns.map { sanitizeTSV($0.name) }.joined(separator: "\t"))
+        }
+        for row in result.rows {
+            let cells = (0..<result.columns.count).map { idx -> String in
+                guard idx < row.count else { return "" }
+                if case .null = row[idx] { return "" }
+                return sanitizeTSV(row[idx].displayText)
+            }
+            lines.append(cells.joined(separator: "\t"))
+        }
+        return lines.joined(separator: "\n")
+    }
+
     public static func exportJSON(result: QueryResult) -> String {
         let objects = rowDictionaries(result: result)
         guard let data = try? JSONSerialization.data(
