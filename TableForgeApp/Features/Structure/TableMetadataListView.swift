@@ -44,6 +44,7 @@ struct TableMetadataListView: View {
         var sortColumns: Int { item.columnCount ?? -1 }
         var sortRows: Int64 { item.rowCountEstimate ?? -1 }
         var sortDataBytes: Int64 { item.dataBytes ?? -1 }
+        var sortIndexBytes: Int64 { item.indexBytes ?? -1 }
         var sortTotalBytes: Int64 { item.totalBytes ?? -1 }
         var sortComment: String { (item.comment ?? "").lowercased() }
     }
@@ -128,6 +129,13 @@ struct TableMetadataListView: View {
 
                     TableColumn(appState.t("数据大小", "Data Size"), value: \.sortDataBytes) { row in
                         Text(row.item.dataBytes.map(formatBytes) ?? "—")
+                            .font(.system(.callout, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    .width(min: 80, ideal: 95)
+
+                    TableColumn(appState.t("索引大小", "Index Size"), value: \.sortIndexBytes) { row in
+                        Text(row.item.indexBytes.map(formatBytes) ?? "—")
                             .font(.system(.callout, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
@@ -267,12 +275,20 @@ struct TableMetadataListView: View {
         let tableCount = items.filter { $0.kind == .table }.count
         let viewCount = items.filter { $0.kind == .view }.count
         let totalRows = items.compactMap(\.rowCountEstimate).reduce(0, +)
+        let totalDataBytes = items.compactMap(\.dataBytes).reduce(0, +)
+        let totalIndexBytes = items.compactMap(\.indexBytes).reduce(0, +)
         let totalBytes = items.compactMap(\.totalBytes).reduce(0, +)
 
         return HStack(spacing: 16) {
             statBadge(appState.t("数据表", "Tables"), value: "\(tableCount)", icon: "tablecells", tint: .blue)
             statBadge(appState.t("视图", "Views"), value: "\(viewCount)", icon: "eye", tint: .orange)
             statBadge(appState.t("估算总行数", "Est. Rows"), value: formatInteger(totalRows), icon: "number", tint: .secondary)
+            if totalDataBytes > 0 {
+                statBadge(appState.t("数据大小", "Data Size"), value: formatBytes(totalDataBytes), icon: "doc", tint: .secondary)
+            }
+            if totalIndexBytes > 0 {
+                statBadge(appState.t("索引大小", "Index Size"), value: formatBytes(totalIndexBytes), icon: "bolt.horizontal", tint: .secondary)
+            }
             if totalBytes > 0 {
                 statBadge(appState.t("总占用", "Total Size"), value: formatBytes(totalBytes), icon: "internaldrive", tint: .secondary)
             }

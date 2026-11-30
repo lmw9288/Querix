@@ -140,10 +140,26 @@ public actor SQLiteConnection: DatabaseConnection {
         let result = try executeInternal(sql: sql)
 
         var sizesByTable: [String: Int64] = [:]
+        var indexSizesByTable: [String: Int64] = [:]
+        var hasDbStat = false
         if let dbStatRes = try? executeInternal(sql: "SELECT name, SUM(pgsize) FROM dbstat GROUP BY name;") {
+            hasDbStat = true
             for row in dbStatRes.rows where row.count >= 2 {
                 if let name = row[0].nonEmptyString, let bytes = row[1].int64Value {
                     sizesByTable[name] = bytes
+                }
+            }
+            if let idxStatRes = try? executeInternal(sql: """
+                SELECT m.tbl_name, SUM(d.pgsize)
+                FROM sqlite_master m
+                JOIN dbstat d ON d.name = m.name
+                WHERE m.type = 'index'
+                GROUP BY m.tbl_name;
+                """) {
+                for row in idxStatRes.rows where row.count >= 2 {
+                    if let tableName = row[0].nonEmptyString, let bytes = row[1].int64Value {
+                        indexSizesByTable[tableName] = bytes
+                    }
                 }
             }
         }
@@ -169,6 +185,13 @@ public actor SQLiteConnection: DatabaseConnection {
                 return nil
             }()
 
+            let dataBytes: Int64? = (kind == .table && hasDbStat) ? (sizesByTable[name] ?? 0) : nil
+            let indexBytes: Int64? = (kind == .table && hasDbStat) ? (indexSizesByTable[name] ?? 0) : nil
+            let totalBytes: Int64? = {
+                if let dataBytes, let indexBytes { return dataBytes + indexBytes }
+                return dataBytes ?? indexBytes
+            }()
+
             return TableMetadataSummary(
                 database: targetDB,
                 schema: targetDB,
@@ -176,8 +199,9 @@ public actor SQLiteConnection: DatabaseConnection {
                 kind: kind,
                 engine: "SQLite",
                 rowCountEstimate: rowCount,
-                dataBytes: sizesByTable[name],
-                totalBytes: sizesByTable[name],
+                dataBytes: dataBytes,
+                indexBytes: indexBytes,
+                totalBytes: totalBytes,
                 comment: nil,
                 columnCount: columnCount
             )

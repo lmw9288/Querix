@@ -55,6 +55,9 @@ struct DriverSQLiteTests {
         #expect(employeesMeta?.engine == "SQLite")
         #expect(employeesMeta?.columnCount == 5)
         #expect(employeesMeta?.rowCountEstimate == 3)
+        if let empIdxBytes = employeesMeta?.indexBytes {
+            #expect(empIdxBytes > 0)
+        }
         #expect(departmentsMeta?.columnCount == 2)
         #expect(departmentsMeta?.rowCountEstimate == 2)
         #expect(viewMeta?.kind == .view)
