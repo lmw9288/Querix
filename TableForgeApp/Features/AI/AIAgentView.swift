@@ -46,14 +46,41 @@ struct AIAgentView: View {
                 Label("AI Agent", systemImage: "sparkles")
                     .font(.headline)
 
-                Text(appState.aiConfig.model)
-                    .font(.caption2)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                Menu {
+                    Section("Active Model") {
+                        ForEach(appState.aiConfig.profiles) { prof in
+                            Button {
+                                Task { await appState.selectAIModelProfile(prof.id) }
+                            } label: {
+                                HStack {
+                                    Text("\(prof.name) (\(prof.model))")
+                                    if prof.id == appState.aiConfig.activeProfile.id {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Manage / Add Custom Model...") {
+                        showSettingsSheet = true
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(appState.aiConfig.activeProfile.model)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
                     .background(Color.accentColor.opacity(0.12))
                     .foregroundStyle(Color.accentColor)
                     .clipShape(Capsule())
-                    .lineLimit(1)
+                }
+                .menuStyle(.borderlessButton)
+                .help("Switch Model or Add Custom Endpoint")
 
                 Spacer()
 

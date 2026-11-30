@@ -148,6 +148,89 @@ struct AIAssistantTests {
         #expect(res.toolSteps[0].toolName == "list_tables")
         #expect(res.answer.contains("orders"))
     }
+
+    @Test("Supports multiple custom model profiles, legacy migration, and URL normalization")
+    func customModelProfilesAndNormalization() throws {
+        // Legacy single-config JSON migration
+        let legacyJSON = """
+        {
+          "preset": "OpenAI-Compatible",
+          "endpointURL": "https://api.example.com/v1/chat/completions",
+          "model": "custom-sql-70b"
+        }
+        """
+        var decoded = try JSONDecoder().decode(AIConfiguration.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.profiles.count == 1)
+        #expect(decoded.activeProfile.model == "custom-sql-70b")
+
+        // Add custom Anthropic and custom OpenAI models & switch active profile
+        let customAnthropic = AIModelProfile(
+            name: "Claude Custom",
+            preset: .anthropic,
+            protocolKind: .anthropicMessages,
+            endpointURL: "https://api.anthropic.com",
+            model: "claude-3-7-sonnet-latest",
+            temperature: 0.2,
+            maxSteps: 10,
+            supportsNativeTools: true,
+            customHeaders: ["X-Proxy": "internal"]
+        )
+        decoded.upsertProfile(customAnthropic, select: true)
+        #expect(decoded.profiles.count == 2)
+        #expect(decoded.activeProfile.model == "claude-3-7-sonnet-latest")
+        #expect(decoded.activeProfile.protocolKind == .anthropicMessages)
+
+        // Endpoint URL normalization
+        #expect(
+            AIEndpointHelper.normalizeCompletionURL("http://localhost:11434", protocolKind: .openAIChatCompletions)?.absoluteString
+            == "http://localhost:11434/v1/chat/completions"
+        )
+        #expect(
+            AIEndpointHelper.normalizeCompletionURL("https://api.deepseek.com/v1", protocolKind: .openAIChatCompletions)?.absoluteString
+            == "https://api.deepseek.com/v1/chat/completions"
+        )
+        #expect(
+            AIEndpointHelper.normalizeCompletionURL("https://api.anthropic.com", protocolKind: .anthropicMessages)?.absoluteString
+            == "https://api.anthropic.com/v1/messages"
+        )
+    }
+
+    @Test("Anthropic adapter encodes tool_result and decodes tool_use responses")
+    func anthropicToolUseCodec() throws {
+        let req = AgentChatRequest(
+            model: "claude-3-7-sonnet-latest",
+            messages: [
+                AgentWireMessage(role: "system", content: "You are a DBA."),
+                AgentWireMessage(role: "user", content: "List tables"),
+                AgentWireMessage(role: "assistant", content: nil, toolCalls: [
+                    AgentWireToolCall(id: "tu_1", function: .init(name: "list_tables", arguments: #"{"filter":"ord"}"#))
+                ]),
+                AgentWireMessage(role: "tool", content: "main.orders", toolCallId: "tu_1")
+            ],
+            tools: DatabaseAgentToolbox.toolDefinitions,
+            temperature: 0.1
+        )
+        let encoded = try URLSessionAgentTransport.encodeAnthropicRequest(from: req)
+        let payload = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(payload["system"] as? String == "You are a DBA.")
+        let msgs = try #require(payload["messages"] as? [[String: Any]])
+        #expect(msgs.count == 3)
+        #expect(msgs[2]["role"] as? String == "user")
+
+        let respJSON = """
+        {
+          "content": [
+            {"type": "text", "text": "Checking table."},
+            {"type": "tool_use", "id": "tu_2", "name": "describe_table", "input": {"table": "orders"}}
+          ]
+        }
+        """
+        let choice = try URLSessionAgentTransport.decodeAnthropicChoice(from: Data(respJSON.utf8))
+        #expect(choice.content == "Checking table.")
+        #expect(choice.toolCalls.count == 1)
+        #expect(choice.toolCalls[0].function.name == "describe_table")
+        #expect(choice.toolCalls[0].function.arguments.contains("orders"))
+    }
 }
 
 private actor ScriptedAgentTransport: AgentChatTransport {
@@ -157,7 +240,7 @@ private actor ScriptedAgentTransport: AgentChatTransport {
         self.queue = choices
     }
 
-    func complete(request: AgentChatRequest, config: AIConfiguration, apiKey: String?) async throws -> AgentChatChoice {
+    func complete(request: AgentChatRequest, profile: AIModelProfile, apiKey: String?) async throws -> AgentChatChoice {
         guard !queue.isEmpty else { return AgentChatChoice(content: "Done") }
         return queue.removeFirst()
     }
@@ -166,7 +249,7 @@ private actor ScriptedAgentTransport: AgentChatTransport {
 private actor FallbackMockTransport: AgentChatTransport {
     private var step = 0
 
-    func complete(request: AgentChatRequest, config: AIConfiguration, apiKey: String?) async throws -> AgentChatChoice {
+    func complete(request: AgentChatRequest, profile: AIModelProfile, apiKey: String?) async throws -> AgentChatChoice {
         if request.tools != nil {
             throw AIServiceError.httpError(statusCode: 400, body: "This model does not support tools")
         }

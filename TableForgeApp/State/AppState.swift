@@ -221,8 +221,14 @@ final class AppState {
         }
     }
 
-    func loadAIApiKey() -> String? {
-        try? secretStore.getSecret(forKey: "ai.api_key")
+    func loadAIApiKey(for profileID: UUID? = nil) -> String? {
+        let targetID = profileID ?? aiConfig.selectedProfileID
+        if let targetID,
+           let scoped = try? secretStore.getSecret(forKey: "ai.profile.\(targetID.uuidString)"),
+           !scoped.isEmpty {
+            return scoped
+        }
+        return try? secretStore.getSecret(forKey: "ai.api_key")
     }
 
     func savedPassword(for profile: ConnectionProfile) -> String? {
@@ -234,14 +240,61 @@ final class AppState {
         do {
             try await aiConfigStore.save(config)
             let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let activeID = config.activeProfile.id
             if trimmedKey.isEmpty {
+                try? secretStore.deleteSecret(forKey: "ai.profile.\(activeID.uuidString)")
                 try? secretStore.deleteSecret(forKey: "ai.api_key")
             } else {
+                try? secretStore.setSecret(trimmedKey, forKey: "ai.profile.\(activeID.uuidString)")
                 try? secretStore.setSecret(trimmedKey, forKey: "ai.api_key")
             }
         } catch {
             AppLogger.shared.error("AppState", "saveAIConfiguration failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func saveAIModelProfile(_ profile: AIModelProfile, apiKey: String, select: Bool = true) async {
+        var updated = aiConfig
+        updated.upsertProfile(profile, select: select)
+        aiConfig = updated
+        do {
+            try await aiConfigStore.save(updated)
+            let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let secretKey = "ai.profile.\(profile.id.uuidString)"
+            if trimmedKey.isEmpty {
+                try? secretStore.deleteSecret(forKey: secretKey)
+            } else {
+                try? secretStore.setSecret(trimmedKey, forKey: secretKey)
+            }
+            statusMessage = "Saved AI model '\(profile.name)'"
+        } catch {
+            AppLogger.shared.error("AppState", "saveAIModelProfile failed: \(error.localizedDescription)")
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func selectAIModelProfile(_ id: UUID) async {
+        var updated = aiConfig
+        updated.selectProfile(id)
+        aiConfig = updated
+        do {
+            try await aiConfigStore.save(updated)
+            statusMessage = "Switched AI model to '\(updated.activeProfile.model)'"
+        } catch {
+            AppLogger.shared.error("AppState", "selectAIModelProfile failed: \(error.localizedDescription)")
+        }
+    }
+
+    func deleteAIModelProfile(_ id: UUID) async {
+        var updated = aiConfig
+        updated.deleteProfile(id)
+        aiConfig = updated
+        try? secretStore.deleteSecret(forKey: "ai.profile.\(id.uuidString)")
+        do {
+            try await aiConfigStore.save(updated)
+        } catch {
+            AppLogger.shared.error("AppState", "deleteAIModelProfile failed: \(error.localizedDescription)")
         }
     }
 
@@ -815,8 +868,8 @@ final class AppState {
                 self?.connection(for: db)
             }
         }
-        let cfg = aiConfig
-        let apiKey = loadAIApiKey()
+        let modelProfile = aiConfig.activeProfile
+        let apiKey = loadAIApiKey(for: modelProfile.id)
 
         agentTask = Task { [weak self] in
             guard let self else { return }
@@ -826,9 +879,8 @@ final class AppState {
                     history: priorHistory,
                     context: ctx,
                     toolbox: toolbox,
-                    config: cfg,
+                    profile: modelProfile,
                     apiKey: apiKey,
-                    maxSteps: 8,
                     onProgress: { [weak self] event in
                         await MainActor.run {
                             guard let self else { return }

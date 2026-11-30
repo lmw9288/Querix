@@ -328,7 +328,7 @@ public struct AgentChatChoice: Sendable {
 public protocol AgentChatTransport: Sendable {
     func complete(
         request: AgentChatRequest,
-        config: AIConfiguration,
+        profile: AIModelProfile,
         apiKey: String?
     ) async throws -> AgentChatChoice
 }

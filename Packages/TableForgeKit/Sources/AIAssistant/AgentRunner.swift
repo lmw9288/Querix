@@ -6,10 +6,10 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
 
     public func complete(
         request: AgentChatRequest,
-        config: AIConfiguration,
+        profile: AIModelProfile,
         apiKey: String?
     ) async throws -> AgentChatChoice {
-        guard let url = URL(string: config.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+        guard let url = AIEndpointHelper.normalizeCompletionURL(profile.endpointURL, protocolKind: profile.protocolKind) else {
             throw AIServiceError.invalidEndpoint
         }
 
@@ -17,20 +17,52 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = 60
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let apiKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty {
-            urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        }
-        urlRequest.httpBody = try JSONEncoder().encode(request)
 
-        let (data, response) = try await URLSession.shared.data(for: urlRequest)
-        guard let http = response as? HTTPURLResponse else {
-            throw AIServiceError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let errBody = String(data: data, encoding: .utf8) ?? ""
-            throw AIServiceError.httpError(statusCode: http.statusCode, body: errBody)
-        }
+        switch profile.protocolKind {
+        case .openAIChatCompletions:
+            if let apiKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty {
+                urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            }
+            for (k, v) in profile.customHeaders where !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                urlRequest.setValue(v, forHTTPHeaderField: k)
+            }
+            urlRequest.httpBody = try JSONEncoder().encode(request)
 
+            let (data, response) = try await URLSession.shared.data(for: urlRequest)
+            guard let http = response as? HTTPURLResponse else {
+                throw AIServiceError.invalidResponse
+            }
+            guard (200...299).contains(http.statusCode) else {
+                let errBody = String(data: data, encoding: .utf8) ?? ""
+                throw AIServiceError.httpError(statusCode: http.statusCode, body: errBody)
+            }
+            return try Self.decodeOpenAIChoice(from: data)
+
+        case .anthropicMessages:
+            if let apiKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty {
+                urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+            }
+            urlRequest.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            for (k, v) in profile.customHeaders where !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                urlRequest.setValue(v, forHTTPHeaderField: k)
+            }
+            urlRequest.httpBody = try Self.encodeAnthropicRequest(from: request)
+
+            let (data, response) = try await URLSession.shared.data(for: urlRequest)
+            guard let http = response as? HTTPURLResponse else {
+                throw AIServiceError.invalidResponse
+            }
+            guard (200...299).contains(http.statusCode) else {
+                let errBody = String(data: data, encoding: .utf8) ?? ""
+                throw AIServiceError.httpError(statusCode: http.statusCode, body: errBody)
+            }
+            return try Self.decodeAnthropicChoice(from: data)
+        }
+    }
+
+    // MARK: - Protocol Codecs
+
+    static func decodeOpenAIChoice(from data: Data) throws -> AgentChatChoice {
         let decoded = try JSONDecoder().decode(WireChatCompletionResponse.self, from: data)
         guard let message = decoded.choices.first?.message else {
             throw AIServiceError.invalidResponse
@@ -46,6 +78,127 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
             )
         }
         return AgentChatChoice(content: message.content, toolCalls: toolCalls)
+    }
+
+    static func encodeAnthropicRequest(from request: AgentChatRequest) throws -> Data {
+        let systemPrompts = request.messages
+            .filter { $0.role == "system" }
+            .compactMap(\.content)
+            .joined(separator: "\n\n")
+
+        var anthropicMessages: [[String: Any]] = []
+        var pendingToolResults: [[String: Any]] = []
+
+        func flushPendingToolResults() {
+            guard !pendingToolResults.isEmpty else { return }
+            anthropicMessages.append([
+                "role": "user",
+                "content": pendingToolResults
+            ])
+            pendingToolResults.removeAll()
+        }
+
+        for msg in request.messages where msg.role != "system" {
+            if msg.role == "tool" {
+                pendingToolResults.append([
+                    "type": "tool_result",
+                    "tool_use_id": msg.toolCallId ?? "",
+                    "content": msg.content ?? ""
+                ])
+                continue
+            }
+
+            flushPendingToolResults()
+
+            if msg.role == "assistant", let calls = msg.toolCalls, !calls.isEmpty {
+                var blocks: [[String: Any]] = []
+                if let text = msg.content, !text.isEmpty {
+                    blocks.append(["type": "text", "text": text])
+                }
+                for call in calls {
+                    let inputDict: [String: Any] = {
+                        if let d = call.function.arguments.data(using: .utf8),
+                           let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                            return parsed
+                        }
+                        return [:]
+                    }()
+                    blocks.append([
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.function.name,
+                        "input": inputDict
+                    ])
+                }
+                anthropicMessages.append([
+                    "role": "assistant",
+                    "content": blocks
+                ])
+            } else {
+                anthropicMessages.append([
+                    "role": msg.role == "assistant" ? "assistant" : "user",
+                    "content": msg.content ?? ""
+                ])
+            }
+        }
+        flushPendingToolResults()
+
+        var payload: [String: Any] = [
+            "model": request.model,
+            "max_tokens": 4096,
+            "temperature": request.temperature,
+            "messages": anthropicMessages
+        ]
+        if !systemPrompts.isEmpty {
+            payload["system"] = systemPrompts
+        }
+        if let tools = request.tools, !tools.isEmpty {
+            payload["tools"] = tools.map { tool in
+                var props: [String: Any] = [:]
+                for (k, prop) in tool.function.parameters.properties {
+                    props[k] = ["type": prop.type, "description": prop.description]
+                }
+                return [
+                    "name": tool.function.name,
+                    "description": tool.function.description,
+                    "input_schema": [
+                        "type": "object",
+                        "properties": props,
+                        "required": tool.function.parameters.required
+                    ]
+                ]
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: payload)
+    }
+
+    static func decodeAnthropicChoice(from data: Data) throws -> AgentChatChoice {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let blocks = root["content"] as? [[String: Any]] else {
+            throw AIServiceError.invalidResponse
+        }
+        var texts: [String] = []
+        var calls: [AgentWireToolCall] = []
+        for block in blocks {
+            guard let type = block["type"] as? String else { continue }
+            if type == "text", let t = block["text"] as? String {
+                texts.append(t)
+            } else if type == "tool_use",
+                      let id = block["id"] as? String,
+                      let name = block["name"] as? String {
+                let inputObj = block["input"] ?? [:]
+                let argsStr = (try? JSONSerialization.data(withJSONObject: inputObj))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                calls.append(
+                    AgentWireToolCall(
+                        id: id,
+                        function: AgentWireToolCall.FunctionCall(name: name, arguments: argsStr)
+                    )
+                )
+            }
+        }
+        let joinedText = texts.isEmpty ? nil : texts.joined(separator: "\n")
+        return AgentChatChoice(content: joinedText, toolCalls: calls)
     }
 }
 
@@ -63,7 +216,29 @@ public actor AgentRunner {
         toolbox: DatabaseAgentToolbox,
         config: AIConfiguration,
         apiKey: String?,
-        maxSteps: Int = 8,
+        maxSteps: Int? = nil,
+        onProgress: (@Sendable (AgentRunProgress) async -> Void)? = nil
+    ) async throws -> AgentRunResult {
+        try await run(
+            prompt: prompt,
+            history: history,
+            context: context,
+            toolbox: toolbox,
+            profile: config.activeProfile,
+            apiKey: apiKey,
+            maxSteps: maxSteps,
+            onProgress: onProgress
+        )
+    }
+
+    public func run(
+        prompt: String,
+        history: [AgentConversationTurn] = [],
+        context: AgentRuntimeContext,
+        toolbox: DatabaseAgentToolbox,
+        profile: AIModelProfile,
+        apiKey: String?,
+        maxSteps: Int? = nil,
         onProgress: (@Sendable (AgentRunProgress) async -> Void)? = nil
     ) async throws -> AgentRunResult {
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -71,9 +246,10 @@ public actor AgentRunner {
             throw AIServiceError.emptyPrompt
         }
 
-        var useNativeTools = true
+        let effectiveSteps = max(1, min(maxSteps ?? profile.maxSteps, 20))
+        var useNativeTools = profile.supportsNativeTools
         var messages: [AgentWireMessage] = [
-            AgentWireMessage(role: "system", content: buildSystemPrompt(context: context, jsonFallback: false))
+            AgentWireMessage(role: "system", content: buildSystemPrompt(context: context, jsonFallback: !useNativeTools))
         ]
         for turn in history.suffix(8) {
             messages.append(AgentWireMessage(role: turn.role.rawValue, content: turn.content))
@@ -85,24 +261,29 @@ public actor AgentRunner {
         var proposals: [AgentMutationProposal] = []
         var lastSQL: String?
 
-        for stepIdx in 0..<max(1, maxSteps) {
+        for stepIdx in 0..<effectiveSteps {
             try Task.checkCancellation()
 
             let choice: AgentChatChoice
             do {
                 let req = AgentChatRequest(
-                    model: config.model,
+                    model: profile.model,
                     messages: messages,
                     tools: useNativeTools ? DatabaseAgentToolbox.toolDefinitions : nil,
-                    temperature: 0.1
+                    temperature: profile.temperature
                 )
-                choice = try await transport.complete(request: req, config: config, apiKey: apiKey)
+                choice = try await transport.complete(request: req, profile: profile, apiKey: apiKey)
             } catch AIServiceError.httpError(let code, let body) where useNativeTools && (code == 400 || code == 422) && body.lowercased().contains("tool") {
-                // Model or endpoint does not support native OpenAI `tools`; transparently retry in JSON-action mode.
+                // Model or endpoint does not support native `tools`; transparently retry in JSON-action mode.
                 useNativeTools = false
                 messages[0] = AgentWireMessage(role: "system", content: buildSystemPrompt(context: context, jsonFallback: true))
-                let fallbackReq = AgentChatRequest(model: config.model, messages: messages, tools: nil, temperature: 0.1)
-                choice = try await transport.complete(request: fallbackReq, config: config, apiKey: apiKey)
+                let fallbackReq = AgentChatRequest(
+                    model: profile.model,
+                    messages: messages,
+                    tools: nil,
+                    temperature: profile.temperature
+                )
+                choice = try await transport.complete(request: fallbackReq, profile: profile, apiKey: apiKey)
             }
 
             try Task.checkCancellation()
@@ -167,10 +348,15 @@ public actor AgentRunner {
                 }
             }
 
-            if stepIdx == maxSteps - 1 {
+            if stepIdx == effectiveSteps - 1 {
                 // Reached step budget; ask model for final synthesis without tools.
-                let synthReq = AgentChatRequest(model: config.model, messages: messages, tools: nil, temperature: 0.1)
-                if let synth = try? await transport.complete(request: synthReq, config: config, apiKey: apiKey),
+                let synthReq = AgentChatRequest(
+                    model: profile.model,
+                    messages: messages,
+                    tools: nil,
+                    temperature: profile.temperature
+                )
+                if let synth = try? await transport.complete(request: synthReq, profile: profile, apiKey: apiKey),
                    let answer = synth.content?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !answer.isEmpty {
                     let extracted = Self.extractFencedSQLIfPresent(answer) ?? lastSQL
@@ -185,7 +371,7 @@ public actor AgentRunner {
             }
         }
 
-        let summary = recordedSteps.last?.outputSummary ?? "Reached maximum step limit (\(maxSteps))."
+        let summary = recordedSteps.last?.outputSummary ?? "Reached maximum step limit (\(effectiveSteps))."
         return AgentRunResult(
             answer: "Stopped after \(recordedSteps.count) tool step(s). Latest observation: \(summary)",
             toolSteps: recordedSteps,

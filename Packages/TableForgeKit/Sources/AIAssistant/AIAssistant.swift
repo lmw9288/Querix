@@ -1,24 +1,94 @@
 import Foundation
 import TableForgeCore
 
-public enum AIProviderPreset: String, Codable, CaseIterable, Sendable, Identifiable {
-    case ollama = "Ollama (Local)"
-    case openAICompatible = "OpenAI-Compatible"
+public enum AIProtocolKind: String, Codable, CaseIterable, Sendable, Identifiable {
+    case openAIChatCompletions = "OpenAI Chat Completions"
+    case anthropicMessages = "Anthropic Messages"
 
     public var id: String { rawValue }
+}
+
+public enum AIProviderPreset: String, Codable, CaseIterable, Sendable, Identifiable {
+    case ollama = "Ollama (Local)"
+    case lmStudio = "LM Studio (Local)"
+    case openAICompatible = "OpenAI-Compatible"
+    case deepSeek = "DeepSeek"
+    case qwen = "Qwen (DashScope)"
+    case openRouter = "OpenRouter"
+    case anthropic = "Anthropic (Claude)"
+    case custom = "Custom Model"
+
+    public var id: String { rawValue }
+
+    public var defaultProtocol: AIProtocolKind {
+        switch self {
+        case .anthropic: return .anthropicMessages
+        default: return .openAIChatCompletions
+        }
+    }
 
     public var defaultEndpoint: String {
         switch self {
         case .ollama: return "http://localhost:11434/v1/chat/completions"
+        case .lmStudio: return "http://localhost:1234/v1/chat/completions"
         case .openAICompatible: return "https://api.openai.com/v1/chat/completions"
+        case .deepSeek: return "https://api.deepseek.com/chat/completions"
+        case .qwen: return "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        case .openRouter: return "https://openrouter.ai/api/v1/chat/completions"
+        case .anthropic: return "https://api.anthropic.com/v1/messages"
+        case .custom: return "https://api.example.com/v1/chat/completions"
         }
     }
 
     public var defaultModel: String {
         switch self {
         case .ollama: return "qwen2.5-coder:7b"
+        case .lmStudio: return "local-model"
         case .openAICompatible: return "gpt-4o-mini"
+        case .deepSeek: return "deepseek-chat"
+        case .qwen: return "qwen-plus"
+        case .openRouter: return "anthropic/claude-3.5-sonnet"
+        case .anthropic: return "claude-3-5-sonnet-latest"
+        case .custom: return "my-custom-model"
         }
+    }
+}
+
+public struct AIModelProfile: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var preset: AIProviderPreset
+    public var protocolKind: AIProtocolKind
+    public var endpointURL: String
+    public var model: String
+    public var temperature: Double
+    public var maxSteps: Int
+    public var supportsNativeTools: Bool
+    public var customHeaders: [String: String]
+
+    public init(
+        id: UUID = UUID(),
+        name: String? = nil,
+        preset: AIProviderPreset = .ollama,
+        protocolKind: AIProtocolKind? = nil,
+        endpointURL: String? = nil,
+        model: String? = nil,
+        temperature: Double = 0.1,
+        maxSteps: Int = 8,
+        supportsNativeTools: Bool = true,
+        customHeaders: [String: String] = [:]
+    ) {
+        self.id = id
+        self.preset = preset
+        self.protocolKind = protocolKind ?? preset.defaultProtocol
+        self.endpointURL = endpointURL ?? preset.defaultEndpoint
+        let resolvedModel = model ?? preset.defaultModel
+        self.model = resolvedModel
+        self.name = name ?? "\(preset.rawValue): \(resolvedModel)"
+        self.temperature = temperature
+        self.maxSteps = max(1, min(maxSteps, 20))
+        self.supportsNativeTools = supportsNativeTools
+        self.customHeaders = customHeaders
     }
 }
 
@@ -26,15 +96,115 @@ public struct AIConfiguration: Codable, Sendable, Equatable {
     public var preset: AIProviderPreset
     public var endpointURL: String
     public var model: String
+    public var profiles: [AIModelProfile]
+    public var selectedProfileID: UUID?
+
+    public var activeProfile: AIModelProfile {
+        if let selectedProfileID,
+           let matched = profiles.first(where: { $0.id == selectedProfileID }) {
+            return matched
+        }
+        if let first = profiles.first {
+            return first
+        }
+        return AIModelProfile(
+            name: "\(preset.rawValue): \(model)",
+            preset: preset,
+            protocolKind: preset.defaultProtocol,
+            endpointURL: endpointURL,
+            model: model
+        )
+    }
 
     public init(
         preset: AIProviderPreset = .ollama,
         endpointURL: String = AIProviderPreset.ollama.defaultEndpoint,
-        model: String = AIProviderPreset.ollama.defaultModel
+        model: String = AIProviderPreset.ollama.defaultModel,
+        profiles: [AIModelProfile]? = nil,
+        selectedProfileID: UUID? = nil
     ) {
         self.preset = preset
         self.endpointURL = endpointURL
         self.model = model
+        if let profiles, !profiles.isEmpty {
+            self.profiles = profiles
+            self.selectedProfileID = selectedProfileID ?? profiles.first?.id
+        } else {
+            let initial = AIModelProfile(
+                name: "\(preset.rawValue): \(model)",
+                preset: preset,
+                protocolKind: preset.defaultProtocol,
+                endpointURL: endpointURL,
+                model: model
+            )
+            self.profiles = [initial]
+            self.selectedProfileID = initial.id
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case preset, endpointURL, model, profiles, selectedProfileID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedPreset = try c.decodeIfPresent(AIProviderPreset.self, forKey: .preset) ?? .ollama
+        let decodedURL = try c.decodeIfPresent(String.self, forKey: .endpointURL) ?? decodedPreset.defaultEndpoint
+        let decodedModel = try c.decodeIfPresent(String.self, forKey: .model) ?? decodedPreset.defaultModel
+        let decodedProfiles = try c.decodeIfPresent([AIModelProfile].self, forKey: .profiles) ?? []
+        let decodedSelectedID = try c.decodeIfPresent(UUID.self, forKey: .selectedProfileID)
+
+        if decodedProfiles.isEmpty {
+            let migrated = AIModelProfile(
+                name: "\(decodedPreset.rawValue): \(decodedModel)",
+                preset: decodedPreset,
+                protocolKind: decodedPreset.defaultProtocol,
+                endpointURL: decodedURL,
+                model: decodedModel
+            )
+            self.profiles = [migrated]
+            self.selectedProfileID = migrated.id
+            self.preset = decodedPreset
+            self.endpointURL = decodedURL
+            self.model = decodedModel
+        } else {
+            self.profiles = decodedProfiles
+            let active = decodedSelectedID.flatMap { id in decodedProfiles.first { $0.id == id } } ?? decodedProfiles[0]
+            self.selectedProfileID = active.id
+            self.preset = active.preset
+            self.endpointURL = active.endpointURL
+            self.model = active.model
+        }
+    }
+
+    public mutating func selectProfile(_ id: UUID) {
+        guard let matched = profiles.first(where: { $0.id == id }) else { return }
+        selectedProfileID = matched.id
+        preset = matched.preset
+        endpointURL = matched.endpointURL
+        model = matched.model
+    }
+
+    public mutating func upsertProfile(_ profile: AIModelProfile, select: Bool = true) {
+        if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
+            profiles[idx] = profile
+        } else {
+            profiles.append(profile)
+        }
+        if select || selectedProfileID == profile.id || selectedProfileID == nil {
+            selectProfile(profile.id)
+        }
+    }
+
+    public mutating func deleteProfile(_ id: UUID) {
+        profiles.removeAll { $0.id == id }
+        if profiles.isEmpty {
+            let fallback = AIModelProfile(preset: .ollama)
+            profiles = [fallback]
+            selectProfile(fallback.id)
+        } else if selectedProfileID == id || selectedProfileID == nil {
+            selectProfile(profiles[0].id)
+        }
     }
 }
 
@@ -55,6 +225,66 @@ public enum AIServiceError: Error, LocalizedError, Sendable {
         case .invalidResponse:
             return "Unable to parse response from AI endpoint."
         }
+    }
+}
+
+public enum AIEndpointHelper {
+    /// Normalizes base URLs (e.g. `http://localhost:11434`, `https://api.deepseek.com/v1`) into full completion endpoints.
+    public static func normalizeCompletionURL(_ raw: String, protocolKind: AIProtocolKind) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var comps = URLComponents(string: trimmed) else {
+            return nil
+        }
+        let path = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        switch protocolKind {
+        case .openAIChatCompletions:
+            if path.isEmpty {
+                comps.path = "/v1/chat/completions"
+            } else if path.hasSuffix("v1") || path.hasSuffix("compatible-mode/v1") || path.hasSuffix("api/v1") {
+                comps.path = "/" + path + "/chat/completions"
+            } else if path.hasSuffix("chat/completions") || path.hasSuffix("completions") || path.hasSuffix("api/chat") {
+                comps.path = "/" + path
+            } else {
+                // Leave explicit custom paths intact unless user gave bare domain or /v1 base.
+                comps.path = "/" + path
+            }
+        case .anthropicMessages:
+            if path.isEmpty {
+                comps.path = "/v1/messages"
+            } else if path.hasSuffix("v1") {
+                comps.path = "/" + path + "/messages"
+            } else {
+                comps.path = "/" + path
+            }
+        }
+        return comps.url
+    }
+
+    public static func modelsListURL(from endpoint: String) -> URL? {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var comps = URLComponents(string: trimmed) else { return nil }
+        var path = comps.path
+        if path.hasSuffix("/chat/completions") {
+            path = String(path.dropLast("/chat/completions".count)) + "/models"
+        } else if path.hasSuffix("/messages") {
+            path = String(path.dropLast("/messages".count)) + "/models"
+        } else if path.isEmpty || path == "/" {
+            path = "/v1/models"
+        } else if path.hasSuffix("/v1") || path.hasSuffix("/v1/") {
+            path = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            path = "/" + path + "/models"
+        } else if !path.hasSuffix("/models") {
+            path = "/v1/models"
+        }
+        comps.path = path
+        return comps.url
+    }
+
+    public static func ollamaTagsURL(from endpoint: String) -> URL? {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var comps = URLComponents(string: trimmed) else { return nil }
+        comps.path = "/api/tags"
+        return comps.url
     }
 }
 
@@ -137,6 +367,60 @@ public actor AIConfigStore {
 public actor AIService {
     public init() {}
 
+    public func fetchAvailableModels(
+        endpointURL: String,
+        protocolKind: AIProtocolKind,
+        apiKey: String?,
+        customHeaders: [String: String] = [:]
+    ) async throws -> [String] {
+        // Try OpenAI-compatible /v1/models first, then Ollama /api/tags fallback if localhost/Ollama.
+        if let modelsURL = AIEndpointHelper.modelsListURL(from: endpointURL) {
+            var req = URLRequest(url: modelsURL)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 15
+            applyAuthAndHeaders(to: &req, protocolKind: protocolKind, apiKey: apiKey, customHeaders: customHeaders)
+
+            if let (data, response) = try? await URLSession.shared.data(for: req),
+               let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               let decoded = try? JSONDecoder().decode(OpenAIModelsResponse.self, from: data) {
+                let ids = decoded.data.map(\.id).sorted()
+                if !ids.isEmpty { return ids }
+            }
+        }
+
+        if let tagsURL = AIEndpointHelper.ollamaTagsURL(from: endpointURL) {
+            var req = URLRequest(url: tagsURL)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 10
+            let (data, response) = try await URLSession.shared.data(for: req)
+            if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let decoded = try? JSONDecoder().decode(OllamaTagsResponse.self, from: data) {
+                return decoded.models.map(\.name).sorted()
+            }
+        }
+
+        throw AIServiceError.invalidResponse
+    }
+
+    public func testProfile(_ profile: AIModelProfile, apiKey: String?) async throws -> Double {
+        let start = DispatchTime.now()
+        let runner = AgentRunner()
+        let emptyToolbox = DatabaseAgentToolbox(
+            context: AgentRuntimeContext(dialectKind: .sqlite, databaseName: nil, activeDatabases: [], mode: .schemaOnly),
+            connectionResolver: { _ in nil }
+        )
+        _ = try await runner.run(
+            prompt: "Reply with OK.",
+            context: AgentRuntimeContext(dialectKind: .sqlite, databaseName: nil, activeDatabases: [], mode: .schemaOnly),
+            toolbox: emptyToolbox,
+            profile: profile,
+            apiKey: apiKey,
+            maxSteps: 1
+        )
+        return Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000.0
+    }
+
     public func generateSQL(
         question: String,
         schemaContext: String,
@@ -162,7 +446,7 @@ public actor AIService {
         let raw = try await completeChat(
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
-            config: config,
+            profile: config.activeProfile,
             apiKey: apiKey
         )
         return SchemaPromptBuilder.extractSQL(from: raw)
@@ -193,7 +477,7 @@ public actor AIService {
         return try await completeChat(
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
-            config: config,
+            profile: config.activeProfile,
             apiKey: apiKey
         )
     }
@@ -201,65 +485,60 @@ public actor AIService {
     private func completeChat(
         systemPrompt: String,
         userPrompt: String,
-        config: AIConfiguration,
+        profile: AIModelProfile,
         apiKey: String?
     ) async throws -> String {
-        guard let url = URL(string: config.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            throw AIServiceError.invalidEndpoint
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 45
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let apiKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty {
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        }
-
-        let bodyPayload = ChatCompletionRequest(
-            model: config.model,
+        let transport = URLSessionAgentTransport()
+        let req = AgentChatRequest(
+            model: profile.model,
             messages: [
-                .init(role: "system", content: systemPrompt),
-                .init(role: "user", content: userPrompt)
+                AgentWireMessage(role: "system", content: systemPrompt),
+                AgentWireMessage(role: "user", content: userPrompt)
             ],
-            temperature: 0.1
+            tools: nil,
+            temperature: profile.temperature
         )
-        request.httpBody = try JSONEncoder().encode(bodyPayload)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw AIServiceError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let errBody = String(data: data, encoding: .utf8) ?? ""
-            throw AIServiceError.httpError(statusCode: http.statusCode, body: errBody)
-        }
-
-        let decoded = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
-        guard let content = decoded.choices.first?.message.content else {
+        let choice = try await transport.complete(request: req, profile: profile, apiKey: apiKey)
+        guard let content = choice.content else {
             throw AIServiceError.invalidResponse
         }
         return content
     }
-}
 
-private struct ChatCompletionRequest: Encodable {
-    struct Message: Encodable {
-        let role: String
-        let content: String
-    }
-
-    let model: String
-    let messages: [Message]
-    let temperature: Double
-}
-
-private struct ChatCompletionResponse: Decodable {
-    struct Choice: Decodable {
-        struct Message: Decodable {
-            let content: String?
+    private func applyAuthAndHeaders(
+        to request: inout URLRequest,
+        protocolKind: AIProtocolKind,
+        apiKey: String?,
+        customHeaders: [String: String]
+    ) {
+        if let apiKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty {
+            switch protocolKind {
+            case .openAIChatCompletions:
+                request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            case .anthropicMessages:
+                request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+                request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            }
         }
-        let message: Message
+        for (key, value) in customHeaders {
+            let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKey.isEmpty {
+                request.setValue(value, forHTTPHeaderField: trimmedKey)
+            }
+        }
     }
-    let choices: [Choice]
+}
+
+private struct OpenAIModelsResponse: Decodable {
+    struct ModelItem: Decodable {
+        let id: String
+    }
+    let data: [ModelItem]
+}
+
+private struct OllamaTagsResponse: Decodable {
+    struct ModelItem: Decodable {
+        let name: String
+    }
+    let models: [ModelItem]
 }
