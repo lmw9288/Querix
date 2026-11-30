@@ -48,11 +48,20 @@ struct WorkspaceView: View {
                 if appState.activeConnection == nil {
                     welcomeView
                 } else {
-                    tabBar
-                    Divider()
-                    activeTabContent
-                    Divider()
-                    workspaceStatusBar
+                    HSplitView {
+                        VStack(spacing: 0) {
+                            tabBar
+                            Divider()
+                            activeTabContent
+                            Divider()
+                            workspaceStatusBar
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if appState.showAIAgentPanel {
+                            AIAgentView()
+                        }
+                    }
                 }
             }
         }
@@ -114,6 +123,14 @@ struct WorkspaceView: View {
                         Label("New SQL Tab", systemImage: "terminal")
                     }
                     .keyboardShortcut("t", modifiers: .command)
+
+                    Button {
+                        appState.showAIAgentPanel.toggle()
+                    } label: {
+                        Label("AI Agent", systemImage: "sparkles")
+                    }
+                    .tint(appState.showAIAgentPanel ? .accentColor : .secondary)
+                    .help("Toggle Autonomous AI Agent Panel (⌘I)")
 
                     Button {
                         appState.editingProfile = profile

@@ -10,6 +10,7 @@
 		04B5B30DC948F72B3D045277 /* TableForgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F9441E2AA7C325FE771033C /* TableForgeApp.swift */; };
 		0C3E64A116DD60C277E8F5DC /* DriverPostgres in Frameworks */ = {isa = PBXBuildFile; productRef = E55F653D5CEFA1333A65CF1C /* DriverPostgres */; };
 		259E856EC5D8799582999211 /* DriverMySQL in Frameworks */ = {isa = PBXBuildFile; productRef = 41FC53D94FC6A0ED1B6820D0 /* DriverMySQL */; };
+		33EB52022195B32393BC1BFE /* AIAgentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80EE740B3C347251CE2680B2 /* AIAgentView.swift */; };
 		35CD4828A35CE0BDA5511956 /* LogViewerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCBFC94D520FD1A12C1F73DC /* LogViewerSheet.swift */; };
 		3CBE36572EEBEA15F3A07C96 /* FastDataGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF1077CA90CE589F710C9336 /* FastDataGridView.swift */; };
 		489E4DB3DA6C4524C320B493 /* SQLConsoleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 362DAFAAD5CA12243AA7ACF3 /* SQLConsoleView.swift */; };
@@ -44,6 +45,7 @@
 		5878B855DF460B1993A6F951 /* AIAssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAssistantView.swift; sourceTree = "<group>"; };
 		5F9441E2AA7C325FE771033C /* TableForgeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableForgeApp.swift; sourceTree = "<group>"; };
 		80774B89CCCEA3A2356BCA37 /* QuickOpenPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickOpenPalette.swift; sourceTree = "<group>"; };
+		80EE740B3C347251CE2680B2 /* AIAgentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAgentView.swift; sourceTree = "<group>"; };
 		96B1CC5C94C5DAA72558D375 /* TableMetadataListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableMetadataListView.swift; sourceTree = "<group>"; };
 		9F4FD741D9DF8E7F33E57205 /* SchemaSidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchemaSidebarView.swift; sourceTree = "<group>"; };
 		A471D869AC502D486E5CEC8C /* TableStructureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableStructureView.swift; sourceTree = "<group>"; };
@@ -109,6 +111,7 @@
 		833F1F25AF70FD75CE3B317F /* AI */ = {
 			isa = PBXGroup;
 			children = (
+				80EE740B3C347251CE2680B2 /* AIAgentView.swift */,
 				5878B855DF460B1993A6F951 /* AIAssistantView.swift */,
 			);
 			path = AI;
@@ -299,6 +302,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				33EB52022195B32393BC1BFE /* AIAgentView.swift in Sources */,
 				6954691CFA29A0E148798499 /* AIAssistantView.swift in Sources */,
 				E2A31BB0B8AA1FCBB309960E /* AppState.swift in Sources */,
 				7D1FC756BD1520112D3B3B19 /* CellTransformBar.swift in Sources */,

@@ -54,6 +54,12 @@ struct TableForgeApp: App {
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(appState.activeConnection == nil)
 
+                Button("Toggle AI Agent Panel") {
+                    appState.showAIAgentPanel.toggle()
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(appState.activeConnection == nil)
+
                 Button("Refresh Schema") {
                     Task { await appState.refreshSchema() }
                 }

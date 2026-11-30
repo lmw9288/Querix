@@ -45,4 +45,184 @@ struct AIAssistantTests {
         let loaded = await store.load()
         #expect(loaded == cfg)
     }
+
+    @Test("AgentRunner executes multi-step tool calling, enforces read-only & schema-only rules, and records proposals")
+    func agentRunnerMultiStepAndSafety() async throws {
+        let conn = MockAgentDatabaseConnection()
+        let exploreCtx = AgentRuntimeContext(
+            dialectKind: .sqlite,
+            databaseName: "main",
+            activeDatabases: ["main"],
+            mode: .readOnlyExplore
+        )
+        let toolbox = DatabaseAgentToolbox(context: exploreCtx) { _ in conn }
+
+        // Test 1: Multi-step native tool_calls loop (list_tables -> run_readonly_query -> propose_mutation -> final answer)
+        let transport = ScriptedAgentTransport(choices: [
+            AgentChatChoice(
+                content: nil,
+                toolCalls: [AgentWireToolCall(id: "c1", function: .init(name: "list_tables", arguments: "{}"))]
+            ),
+            AgentChatChoice(
+                content: nil,
+                toolCalls: [AgentWireToolCall(id: "c2", function: .init(name: "run_readonly_query", arguments: #"{"sql":"SELECT COUNT(*) AS cnt FROM orders;"}"#))]
+            ),
+            AgentChatChoice(
+                content: nil,
+                toolCalls: [AgentWireToolCall(id: "c3", function: .init(name: "propose_mutation", arguments: #"{"sql":"DELETE FROM orders WHERE status = 'expired';","reason":"Clean up expired orders"}"#))]
+            ),
+            AgentChatChoice(
+                content: "Found 42 orders. Suggested cleanup is ready for approval:\n```sql\nSELECT COUNT(*) AS cnt FROM orders;\n```",
+                toolCalls: []
+            )
+        ])
+
+        let runner = AgentRunner(transport: transport)
+        let res = try await runner.run(
+            prompt: "Check orders and propose cleanup",
+            context: exploreCtx,
+            toolbox: toolbox,
+            config: AIConfiguration(),
+            apiKey: nil
+        )
+        #expect(res.toolSteps.count == 3)
+        #expect(res.toolSteps[0].succeeded)
+        #expect(res.toolSteps[1].succeeded)
+        #expect(res.queryPreviews.count == 1)
+        #expect(res.proposals.count == 1)
+        #expect(res.proposals[0].risk == .mutating(verb: "DELETE"))
+        #expect(!res.proposals[0].isDestructive)
+        #expect(res.proposals[0].status == .pending)
+        #expect(await conn.executedSQLs.count == 1) // Only the SELECT ran; DELETE was never executed.
+
+        // Test 2: run_readonly_query blocks mutating SQL directly
+        let writeBlock = await toolbox.execute(
+            toolName: "run_readonly_query",
+            argumentsJSON: #"{"sql":"DROP TABLE orders;"}"#
+        )
+        #expect(!writeBlock.step.succeeded)
+        #expect(writeBlock.step.rawOutput.contains("Blocked"))
+
+        // Test 3: Schema Only mode blocks row queries while permitting describe_table
+        let schemaCtx = AgentRuntimeContext(
+            dialectKind: .sqlite,
+            databaseName: "main",
+            activeDatabases: ["main"],
+            mode: .schemaOnly
+        )
+        let schemaToolbox = DatabaseAgentToolbox(context: schemaCtx) { _ in conn }
+        let blockedQuery = await schemaToolbox.execute(
+            toolName: "run_readonly_query",
+            argumentsJSON: #"{"sql":"SELECT * FROM orders;"}"#
+        )
+        #expect(!blockedQuery.step.succeeded)
+        let allowedDescribe = await schemaToolbox.execute(
+            toolName: "describe_table",
+            argumentsJSON: #"{"table":"orders"}"#
+        )
+        #expect(allowedDescribe.step.succeeded)
+        #expect(allowedDescribe.step.rawOutput.contains("total_cents"))
+    }
+
+    @Test("AgentRunner falls back to JSON action mode on HTTP 400 tool error")
+    func agentRunnerJSONFallback() async throws {
+        let conn = MockAgentDatabaseConnection()
+        let ctx = AgentRuntimeContext(
+            dialectKind: .sqlite,
+            databaseName: "main",
+            activeDatabases: ["main"],
+            mode: .readOnlyExplore
+        )
+        let toolbox = DatabaseAgentToolbox(context: ctx) { _ in conn }
+        let transport = FallbackMockTransport()
+        let runner = AgentRunner(transport: transport)
+
+        let res = try await runner.run(
+            prompt: "List all tables",
+            context: ctx,
+            toolbox: toolbox,
+            config: AIConfiguration(),
+            apiKey: nil
+        )
+        #expect(res.toolSteps.count == 1)
+        #expect(res.toolSteps[0].toolName == "list_tables")
+        #expect(res.answer.contains("orders"))
+    }
+}
+
+private actor ScriptedAgentTransport: AgentChatTransport {
+    private var queue: [AgentChatChoice]
+
+    init(choices: [AgentChatChoice]) {
+        self.queue = choices
+    }
+
+    func complete(request: AgentChatRequest, config: AIConfiguration, apiKey: String?) async throws -> AgentChatChoice {
+        guard !queue.isEmpty else { return AgentChatChoice(content: "Done") }
+        return queue.removeFirst()
+    }
+}
+
+private actor FallbackMockTransport: AgentChatTransport {
+    private var step = 0
+
+    func complete(request: AgentChatRequest, config: AIConfiguration, apiKey: String?) async throws -> AgentChatChoice {
+        if request.tools != nil {
+            throw AIServiceError.httpError(statusCode: 400, body: "This model does not support tools")
+        }
+        step += 1
+        if step == 1 {
+            return AgentChatChoice(content: #"{"tool": "list_tables", "arguments": {}}"#)
+        }
+        return AgentChatChoice(content: "Available table: orders")
+    }
+}
+
+private actor MockAgentDatabaseConnection: DatabaseConnection {
+    let profile = ConnectionProfile(name: "Mock", kind: .sqlite, filePath: ":memory:")
+    let dialect: any SQLDialect = MockAgentDialect()
+    var executedSQLs: [String] = []
+
+    func testConnection() async throws {}
+    func listDatabases() async throws -> [String] { ["main"] }
+    func listObjects(database: String?) async throws -> [DatabaseObjectSummary] {
+        [DatabaseObjectSummary(schema: "main", name: "orders", kind: .table, rowCountEstimate: 42)]
+    }
+    func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {
+        [TableMetadataSummary(database: "main", schema: "main", name: "orders", kind: .table, engine: "SQLite", rowCountEstimate: 42, columnCount: 2)]
+    }
+    func describeTable(database: String?, table: String) async throws -> TableStructure {
+        TableStructure(
+            schema: "main",
+            name: table,
+            columns: [
+                ColumnMetadata(name: "id", declaredType: "INTEGER", isNullable: false, isPrimaryKey: true),
+                ColumnMetadata(name: "total_cents", declaredType: "INTEGER", isNullable: false)
+            ]
+        )
+    }
+    func fetchTableData(database: String?, table: String, page: PageRequest, sort: TableSortOrder?, filter: TableFilter?) async throws -> QueryResult {
+        QueryResult(columns: [], rows: [])
+    }
+    func execute(sql: String) async throws -> QueryResult {
+        executedSQLs.append(sql)
+        return QueryResult(
+            columns: [ColumnMetadata(name: "cnt", declaredType: "INTEGER")],
+            rows: [[.integer(42)]],
+            executionTimeMs: 1.5,
+            executedSQL: sql
+        )
+    }
+    func executeBatch(statements: [String], inTransaction: Bool) async throws -> Int { 0 }
+    func cancelCurrentQuery() async {}
+    func close() async {}
+}
+
+private struct MockAgentDialect: SQLDialect {
+    let kind: DatabaseKind = .sqlite
+    func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
+    func qualifiedTableName(table: String, schema: String?) -> String { quoteIdentifier(table) }
+    func formatLiteral(_ value: CellValue) -> String { value.displayText }
+    func buildSelectQuery(table: String, schema: String?, filter: TableFilter?, sort: TableSortOrder?, page: PageRequest) -> String { "" }
+    func buildCountQuery(table: String, schema: String?, filter: TableFilter?) -> String { "" }
 }

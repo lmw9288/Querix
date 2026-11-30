@@ -13,6 +13,7 @@ struct QuickOpenPalette: View {
         case openTableData(database: String?, name: String)
         case openTableStructure(database: String?, name: String)
         case openTableMetadata(database: String?)
+        case toggleAIAgent
         case newSQLConsole
         case erDiagram
         case viewLogs
@@ -166,6 +167,15 @@ struct QuickOpenPalette: View {
             )
             list.append(
                 PaletteItem(
+                    id: "cmd.ai_agent",
+                    title: appState.showAIAgentPanel ? "Hide AI Agent Panel" : "Open AI Agent Panel",
+                    subtitle: "Autonomous SQL & Schema Agent (⌘I)",
+                    icon: "sparkles",
+                    target: .toggleAIAgent
+                )
+            )
+            list.append(
+                PaletteItem(
                     id: "cmd.new_sql",
                     title: "New SQL Query Tab",
                     subtitle: "Command (⌘T)",
@@ -228,6 +238,8 @@ struct QuickOpenPalette: View {
             appState.openTableStructure(name, database: db)
         case .openTableMetadata(let db):
             appState.openTableMetadataList(database: db)
+        case .toggleAIAgent:
+            appState.showAIAgentPanel.toggle()
         case .newSQLConsole:
             appState.openNewSQLConsole()
         case .erDiagram:

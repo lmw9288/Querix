@@ -123,9 +123,19 @@ final class AppState {
     var showConnectionSheet: Bool = false
     var showLogViewerSheet: Bool = false
     var showQuickOpenPalette: Bool = false
+    var showAIAgentPanel: Bool = false
     var editingProfile: ConnectionProfile?
     var dangerPrompt: PendingDangerPrompt?
     var initialSQLByConsoleID: [UUID: String] = [:]
+
+    // AI Agent state
+    var agentMode: AgentExecutionMode = .readOnlyExplore
+    var agentMessages: [AgentChatMessage] = []
+    var isAgentRunning: Bool = false
+    var agentLiveSteps: [AgentToolStep] = []
+    var agentCurrentStepText: String?
+    private var agentTask: Task<Void, Never>?
+    private let agentRunner = AgentRunner()
 
     private let profileStore = ProfileStore()
     private let secretStore: any SecretStore = VaultSecretStore()
@@ -403,6 +413,8 @@ final class AppState {
         sqlSessions = [:]
         tableDataStates = [:]
         pendingChangeCountsByTab = [:]
+        stopAgentRun()
+        agentMessages = []
     }
 
     func toggleMountedDatabase(_ databaseName: String) async {
@@ -753,6 +765,176 @@ final class AppState {
             history = Array(history.prefix(200))
         }
         try? await profileStore.appendHistory(item)
+    }
+
+    // MARK: - AI Agent Actions
+
+    func sendAgentMessage(_ text: String, includeTabContext: Bool = true) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isAgentRunning, activeConnection != nil else { return }
+
+        let userMsg = AgentChatMessage(role: .user, content: trimmed)
+        let priorHistory: [AgentConversationTurn] = agentMessages.compactMap { msg in
+            switch msg.role {
+            case .user: return AgentConversationTurn(role: .user, content: msg.content)
+            case .assistant: return AgentConversationTurn(role: .assistant, content: msg.content)
+            case .error: return nil
+            }
+        }
+        agentMessages.append(userMsg)
+        isAgentRunning = true
+        agentLiveSteps = []
+        agentCurrentStepText = "Thinking..."
+
+        let ctx = AgentRuntimeContext(
+            dialectKind: activeProfile?.kind ?? .sqlite,
+            databaseName: activeDatabases.first ?? activeProfile?.databaseName,
+            activeDatabases: activeDatabases,
+            mode: agentMode,
+            isConnectionReadOnly: isReadOnlyEffective,
+            isProduction: activeProfile?.environment == .production,
+            activeTabSummary: includeTabContext ? activeTabContextSummary() : nil
+        )
+        let toolbox = DatabaseAgentToolbox(context: ctx) { [weak self] db in
+            await MainActor.run {
+                self?.connection(for: db)
+            }
+        }
+        let cfg = aiConfig
+        let apiKey = loadAIApiKey()
+
+        agentTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await agentRunner.run(
+                    prompt: trimmed,
+                    history: priorHistory,
+                    context: ctx,
+                    toolbox: toolbox,
+                    config: cfg,
+                    apiKey: apiKey,
+                    maxSteps: 8,
+                    onProgress: { [weak self] event in
+                        await MainActor.run {
+                            guard let self else { return }
+                            switch event {
+                            case .stepStarted(let toolName, let summary):
+                                self.agentCurrentStepText = "\(toolName): \(summary)"
+                            case .stepCompleted(let step):
+                                self.agentLiveSteps.append(step)
+                            }
+                        }
+                    }
+                )
+                guard !Task.isCancelled else { return }
+                let assistantMsg = AgentChatMessage(
+                    role: .assistant,
+                    content: result.answer,
+                    toolSteps: result.toolSteps,
+                    extractedSQL: result.extractedSQL,
+                    queryPreviews: result.queryPreviews,
+                    proposals: result.proposals
+                )
+                self.agentMessages.append(assistantMsg)
+            } catch is CancellationError {
+                self.agentMessages.append(
+                    AgentChatMessage(role: .error, content: "Stopped by user.", toolSteps: self.agentLiveSteps)
+                )
+            } catch {
+                AppLogger.shared.error("AIAgent", "Agent run failed: \(error.localizedDescription)")
+                self.agentMessages.append(
+                    AgentChatMessage(role: .error, content: error.localizedDescription, toolSteps: self.agentLiveSteps)
+                )
+            }
+            self.isAgentRunning = false
+            self.agentCurrentStepText = nil
+            self.agentLiveSteps = []
+            self.agentTask = nil
+        }
+    }
+
+    func stopAgentRun() {
+        agentTask?.cancel()
+        agentTask = nil
+        if isAgentRunning {
+            isAgentRunning = false
+            agentCurrentStepText = nil
+        }
+    }
+
+    func clearAgentChat() {
+        stopAgentRun()
+        agentMessages.removeAll()
+        agentLiveSteps.removeAll()
+    }
+
+    func approveMutationProposal(messageID: UUID, proposalID: UUID, editedSQL: String? = nil) async {
+        guard let msgIdx = agentMessages.firstIndex(where: { $0.id == messageID }),
+              let propIdx = agentMessages[msgIdx].proposals.firstIndex(where: { $0.id == proposalID }) else {
+            return
+        }
+        let proposal = agentMessages[msgIdx].proposals[propIdx]
+        let finalSQL = (editedSQL ?? proposal.sql).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !finalSQL.isEmpty else { return }
+
+        guard !isReadOnlyEffective else {
+            agentMessages[msgIdx].proposals[propIdx].status = .failed("Connection is Read-Only locked.")
+            return
+        }
+        guard let conn = connection(for: proposal.database) else {
+            agentMessages[msgIdx].proposals[propIdx].status = .failed("No active connection.")
+            return
+        }
+
+        do {
+            if activeProfile?.kind == .mysql, let db = proposal.database, !db.isEmpty {
+                _ = try? await conn.execute(sql: "USE \(conn.dialect.quoteIdentifier(db));")
+            }
+            let stmts = SQLStatementSplitter.split(finalSQL)
+            let affected = try await conn.executeBatch(statements: stmts.isEmpty ? [finalSQL] : stmts, inTransaction: true)
+            agentMessages[msgIdx].proposals[propIdx].sql = finalSQL
+            agentMessages[msgIdx].proposals[propIdx].status = .executed(affectedRows: affected)
+            statusMessage = "Agent mutation applied (\(affected) affected rows)"
+            await recordHistory(sql: finalSQL, durationMs: 0, succeeded: true, errorMessage: nil, rowCount: affected)
+            await refreshSchema()
+        } catch {
+            agentMessages[msgIdx].proposals[propIdx].status = .failed(error.localizedDescription)
+        }
+    }
+
+    func rejectMutationProposal(messageID: UUID, proposalID: UUID) {
+        guard let msgIdx = agentMessages.firstIndex(where: { $0.id == messageID }),
+              let propIdx = agentMessages[msgIdx].proposals.firstIndex(where: { $0.id == proposalID }) else {
+            return
+        }
+        agentMessages[msgIdx].proposals[propIdx].status = .rejected
+    }
+
+    func activeTabContextSummary() -> String? {
+        guard let selectedTabID, let tab = tabs.first(where: { $0.id == selectedTabID }) else {
+            return nil
+        }
+        switch tab {
+        case .tableData(_, let db, let tableName):
+            return "Active Tab: Table Data '\(db.map { "\($0)." } ?? "")\(tableName)'"
+        case .tableStructure(_, let db, let tableName):
+            return "Active Tab: Table Structure '\(db.map { "\($0)." } ?? "")\(tableName)'"
+        case .tableMetadata(_, let db):
+            return "Active Tab: Table Metadata Overview (\(db ?? "All Mounted DBs"))"
+        case .erDiagram(_, let db):
+            return "Active Tab: ER Diagram (\(db ?? "default"))"
+        case .sqlConsole(let id, let db, _):
+            let session = sqlSessions[id]
+            let targetDB = session?.database ?? db ?? "default"
+            var parts = ["Active Tab: SQL Console (DB: \(targetDB))"]
+            if let sql = session?.sqlText.trimmingCharacters(in: .whitespacesAndNewlines), !sql.isEmpty {
+                parts.append("Editor SQL:\n```sql\n\(String(sql.prefix(1500)))\n```")
+            }
+            if let err = session?.errorMessage, !err.isEmpty {
+                parts.append("Latest SQL Error: \(err)")
+            }
+            return parts.joined(separator: "\n")
+        }
     }
 
     func createAndConnectSampleDatabase() async {
