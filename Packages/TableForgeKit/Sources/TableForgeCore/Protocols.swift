@@ -111,6 +111,7 @@ public protocol DatabaseConnection: Sendable {
     func testConnection() async throws
     func listDatabases() async throws -> [String]
     func listObjects(database: String?) async throws -> [DatabaseObjectSummary]
+    func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]]
     func describeTable(database: String?, table: String) async throws -> TableStructure
     func fetchTableData(
         database: String?,
@@ -123,6 +124,20 @@ public protocol DatabaseConnection: Sendable {
     func executeBatch(statements: [String], inTransaction: Bool) async throws -> Int
     func cancelCurrentQuery() async
     func close() async
+}
+
+public extension DatabaseConnection {
+    func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]] {
+        let objects = try await listObjects(database: database)
+        var result: [String: [ColumnMetadata]] = [:]
+        for obj in objects where obj.kind == .table {
+            if result.count >= 40 { break }
+            if let structure = try? await describeTable(database: database, table: obj.name) {
+                result[obj.name] = structure.columns
+            }
+        }
+        return result
+    }
 }
 
 public protocol DatabaseDriver: Sendable {

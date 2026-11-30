@@ -273,15 +273,7 @@ final class AppState {
         do {
             let fetched = try await conn.listObjects(database: activeProfile?.databaseName)
             objects = fetched
-            // Preload column metadata for autocomplete (capped to first 40 tables for instant UX).
-            var newCache: [String: [ColumnMetadata]] = [:]
-            for obj in fetched where obj.kind == .table {
-                if newCache.count >= 40 { break }
-                if let structure = try? await conn.describeTable(database: activeProfile?.databaseName, table: obj.name) {
-                    newCache[obj.name] = structure.columns
-                }
-            }
-            cachedColumnsByTable = newCache
+            cachedColumnsByTable = (try? await conn.listAllColumns(database: activeProfile?.databaseName)) ?? [:]
         } catch {
             AppLogger.shared.error("AppState", "refreshSchema failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription

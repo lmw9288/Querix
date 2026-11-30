@@ -193,7 +193,40 @@ public actor MySQLDriverConnection: DatabaseConnection {
         return objects
     }
 
-    public func describeTable(database: String?, table: String) async throws -> TableStructure {
+    public func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]] {
+        let targetDB = database ?? profile.databaseName
+        let dbClause: String = {
+            if let targetDB, !targetDB.isEmpty {
+                return "TABLE_SCHEMA = \(dialect.formatLiteral(.text(targetDB)))"
+            }
+            return "TABLE_SCHEMA = DATABASE()"
+        }()
+        let sql = """
+        SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT
+        FROM information_schema.COLUMNS
+        WHERE \(dbClause)
+        ORDER BY TABLE_NAME, ORDINAL_POSITION;
+        """
+        let res = try await executeInternal(sql: sql)
+        var map: [String: [ColumnMetadata]] = [:]
+        for row in res.rows {
+            guard row.count >= 6 else { continue }
+            let tableName = row[0].displayText
+            let isNullable = row[3].displayText.uppercased() == "YES"
+            let isPK = row[4].displayText.uppercased() == "PRI"
+            let col = ColumnMetadata(
+                name: row[1].displayText,
+                declaredType: row[2].displayText,
+                isNullable: isNullable && !isPK,
+                isPrimaryKey: isPK,
+                defaultValue: row[5].isNull ? nil : row[5].displayText
+            )
+            map[tableName, default: []].append(col)
+        }
+        return map
+    }
+
+    private func fetchColumnMetadata(database: String?, table: String) async throws -> [ColumnMetadata] {
         let targetDB = database ?? profile.databaseName
         let dbClause: String = {
             if let targetDB, !targetDB.isEmpty {
@@ -202,7 +235,6 @@ public actor MySQLDriverConnection: DatabaseConnection {
             return "TABLE_SCHEMA = DATABASE()"
         }()
         let tableLiteral = dialect.formatLiteral(.text(table))
-
         let colSQL = """
         SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT
         FROM information_schema.COLUMNS
@@ -211,7 +243,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
         ORDER BY ORDINAL_POSITION;
         """
         let colRes = try await executeInternal(sql: colSQL)
-        let columns: [ColumnMetadata] = colRes.rows.compactMap { row in
+        return colRes.rows.compactMap { row in
             guard row.count >= 5 else { return nil }
             let name = row[0].displayText
             let declaredType = row[1].displayText
@@ -226,6 +258,12 @@ public actor MySQLDriverConnection: DatabaseConnection {
                 defaultValue: defaultVal
             )
         }
+    }
+
+    public func describeTable(database: String?, table: String) async throws -> TableStructure {
+        let targetDB = database ?? profile.databaseName
+        let tableLiteral = dialect.formatLiteral(.text(table))
+        let columns = try await fetchColumnMetadata(database: targetDB, table: table)
 
         let qualified = dialect.qualifiedTableName(table: table, schema: targetDB)
         let idxRes = (try? await executeInternal(sql: "SHOW INDEX FROM \(qualified);")) ?? QueryResult(columns: [], rows: [])
@@ -295,21 +333,43 @@ public actor MySQLDriverConnection: DatabaseConnection {
         filter: TableFilter?
     ) async throws -> QueryResult {
         let targetDB = database ?? profile.databaseName
-        let structure = try await describeTable(database: targetDB, table: table)
-        let pkCols = structure.columns.filter(\.isPrimaryKey).map(\.name)
+        let columns = try await fetchColumnMetadata(database: targetDB, table: table)
+        let pkCols = columns.filter(\.isPrimaryKey).map(\.name)
 
-        let countSQL = dialect.buildCountQuery(table: table, schema: targetDB, filter: filter)
-        let countRes = try await executeInternal(sql: countSQL)
-        let totalCount: Int64? = {
-            if let first = countRes.rows.first?.first {
-                switch first {
+        let totalCount: Int64?
+        if filter == nil {
+            // Use O(1) InnoDB table row estimate for unfiltered browsing to avoid multi-second full scans.
+            let dbClause: String = {
+                if let targetDB, !targetDB.isEmpty {
+                    return "TABLE_SCHEMA = \(dialect.formatLiteral(.text(targetDB)))"
+                }
+                return "TABLE_SCHEMA = DATABASE()"
+            }()
+            let estSQL = """
+            SELECT TABLE_ROWS
+            FROM information_schema.TABLES
+            WHERE \(dbClause)
+              AND TABLE_NAME = \(dialect.formatLiteral(.text(table)));
+            """
+            let estRes = try? await executeInternal(sql: estSQL)
+            totalCount = estRes?.rows.first?.first.flatMap { cell -> Int64? in
+                switch cell {
                 case .integer(let n): return n
                 case .text(let s): return Int64(s)
                 default: return nil
                 }
             }
-            return nil
-        }()
+        } else {
+            let countSQL = dialect.buildCountQuery(table: table, schema: targetDB, filter: filter)
+            let countRes = try await executeInternal(sql: countSQL)
+            totalCount = countRes.rows.first?.first.flatMap { cell -> Int64? in
+                switch cell {
+                case .integer(let n): return n
+                case .text(let s): return Int64(s)
+                default: return nil
+                }
+            }
+        }
 
         let selectSQL = dialect.buildSelectQuery(
             table: table,
@@ -319,7 +379,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
             page: page
         )
         var result = try await executeInternal(sql: selectSQL)
-        let schemaByName = Dictionary(uniqueKeysWithValues: structure.columns.map { ($0.name, $0) })
+        let schemaByName = Dictionary(uniqueKeysWithValues: columns.map { ($0.name, $0) })
         result.columns = result.columns.map { schemaByName[$0.name] ?? $0 }
         result.totalRowCount = totalCount
         result.sourceTable = table

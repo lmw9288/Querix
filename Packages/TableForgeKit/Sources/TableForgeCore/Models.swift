@@ -352,6 +352,7 @@ public struct PageRequest: Sendable, Hashable, Codable {
 }
 
 public struct QueryResult: Sendable, Hashable {
+    public let id: UUID
     public var columns: [ColumnMetadata]
     public var rows: [[CellValue]]
     public var totalRowCount: Int64?
@@ -366,6 +367,7 @@ public struct QueryResult: Sendable, Hashable {
     }
 
     public init(
+        id: UUID = UUID(),
         columns: [ColumnMetadata],
         rows: [[CellValue]],
         totalRowCount: Int64? = nil,
@@ -375,6 +377,7 @@ public struct QueryResult: Sendable, Hashable {
         sourceTable: String? = nil,
         primaryKeyColumns: [String] = []
     ) {
+        self.id = id
         self.columns = columns
         self.rows = rows
         self.totalRowCount = totalRowCount

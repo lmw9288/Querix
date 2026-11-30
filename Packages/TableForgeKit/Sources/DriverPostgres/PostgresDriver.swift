@@ -166,11 +166,35 @@ public actor PostgresDriverConnection: DatabaseConnection {
         return results
     }
 
-    public func describeTable(database: String?, table: String) async throws -> TableStructure {
-        let (schema, rawTable) = splitSchemaAndTable(table)
+    public func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]] {
+        let sql = """
+        SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default
+        FROM information_schema.columns
+        WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+        ORDER BY table_schema, table_name, ordinal_position;
+        """
+        let res = try await executeInternal(sql: sql)
+        var map: [String: [ColumnMetadata]] = [:]
+        for row in res.rows {
+            guard row.count >= 6 else { continue }
+            let schema = row[0].displayText
+            let rawTable = row[1].displayText
+            let key = (schema == "public") ? rawTable : "\(schema).\(rawTable)"
+            let col = ColumnMetadata(
+                name: row[2].displayText,
+                declaredType: row[3].isNull ? "" : row[3].displayText,
+                isNullable: row[4].displayText.uppercased() == "YES",
+                isPrimaryKey: false,
+                defaultValue: row[5].isNull ? nil : row[5].displayText
+            )
+            map[key, default: []].append(col)
+        }
+        return map
+    }
+
+    private func fetchColumnMetadata(schema: String, rawTable: String) async throws -> [ColumnMetadata] {
         let schemaLiteral = dialect.formatLiteral(.text(schema))
         let tableLiteral = dialect.formatLiteral(.text(rawTable))
-
         let colSQL = """
         SELECT
             c.column_name,
@@ -194,7 +218,7 @@ public actor PostgresDriverConnection: DatabaseConnection {
         ORDER BY c.ordinal_position;
         """
         let colRes = try await executeInternal(sql: colSQL)
-        let columns: [ColumnMetadata] = colRes.rows.compactMap { row in
+        return colRes.rows.compactMap { row in
             guard row.count >= 5, case .text(let name) = row[0] else { return nil }
             let declaredType = row[1].isNull ? "" : row[1].displayText
             let isNullable = row[2].displayText.uppercased() == "YES"
@@ -211,6 +235,13 @@ public actor PostgresDriverConnection: DatabaseConnection {
                 defaultValue: defaultVal
             )
         }
+    }
+
+    public func describeTable(database: String?, table: String) async throws -> TableStructure {
+        let (schema, rawTable) = splitSchemaAndTable(table)
+        let schemaLiteral = dialect.formatLiteral(.text(schema))
+        let tableLiteral = dialect.formatLiteral(.text(rawTable))
+        let columns = try await fetchColumnMetadata(schema: schema, rawTable: rawTable)
 
         let idxSQL = """
         SELECT indexname, indexdef
@@ -279,8 +310,8 @@ public actor PostgresDriverConnection: DatabaseConnection {
         filter: TableFilter?
     ) async throws -> QueryResult {
         let (schema, rawTable) = splitSchemaAndTable(table)
-        let structure = try await describeTable(database: database, table: table)
-        let pkCols = structure.columns.filter(\.isPrimaryKey).map(\.name)
+        let columns = try await fetchColumnMetadata(schema: schema, rawTable: rawTable)
+        let pkCols = columns.filter(\.isPrimaryKey).map(\.name)
 
         let countSQL = dialect.buildCountQuery(table: rawTable, schema: schema, filter: filter)
         let countRes = try await executeInternal(sql: countSQL)
@@ -299,7 +330,7 @@ public actor PostgresDriverConnection: DatabaseConnection {
             page: page
         )
         var result = try await executeInternal(sql: selectSQL)
-        let schemaByName = Dictionary(uniqueKeysWithValues: structure.columns.map { ($0.name, $0) })
+        let schemaByName = Dictionary(uniqueKeysWithValues: columns.map { ($0.name, $0) })
         result.columns = result.columns.map { schemaByName[$0.name] ?? $0 }
         result.totalRowCount = totalCount
         result.sourceTable = table

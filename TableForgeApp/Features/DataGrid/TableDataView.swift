@@ -8,11 +8,11 @@ struct TableDataView: View {
     let tableName: String
 
     @State private var result: QueryResult?
-    @State private var structure: TableStructure?
+    @State private var columns: [ColumnMetadata] = []
     @State private var pendingChanges: PendingChangeSet
     @State private var sortOrder: TableSortOrder?
     @State private var pageIndex: Int = 0
-    @State private var pageSize: Int = 500
+    @State private var pageSize: Int = 200
 
     @State private var filterColumn: String = ""
     @State private var filterOperator: FilterOperator = .contains
@@ -94,8 +94,8 @@ struct TableDataView: View {
             }
         }
         .sheet(isPresented: $showAddRowSheet) {
-            if let structure {
-                AddRowSheet(tableName: tableName, columns: structure.columns) { values in
+            if !columns.isEmpty {
+                AddRowSheet(tableName: tableName, columns: columns) { values in
                     _ = pendingChanges.addInsert(defaults: values)
                 }
             }
@@ -104,7 +104,7 @@ struct TableDataView: View {
 
     private var filterAndActionBar: some View {
         HStack(spacing: 8) {
-            if let columns = structure?.columns, !columns.isEmpty {
+            if !columns.isEmpty {
                 Picker("Column", selection: $filterColumn) {
                     ForEach(columns) { col in
                         Text(col.name).tag(col.name)
@@ -232,6 +232,7 @@ struct TableDataView: View {
 
             Picker("Page Size", selection: $pageSize) {
                 Text("100 / page").tag(100)
+                Text("200 / page").tag(200)
                 Text("500 / page").tag(500)
                 Text("1000 / page").tag(1000)
             }
@@ -280,12 +281,6 @@ struct TableDataView: View {
         defer { isLoading = false }
 
         do {
-            let desc = try await conn.describeTable(database: appState.activeProfile?.databaseName, table: tableName)
-            structure = desc
-            if filterColumn.isEmpty, let first = desc.columns.first?.name {
-                filterColumn = first
-            }
-
             let fetched = try await conn.fetchTableData(
                 database: appState.activeProfile?.databaseName,
                 table: tableName,
@@ -294,7 +289,14 @@ struct TableDataView: View {
                 filter: activeFilter
             )
             result = fetched
+            if !fetched.columns.isEmpty {
+                columns = fetched.columns
+                if filterColumn.isEmpty, let first = fetched.columns.first?.name {
+                    filterColumn = first
+                }
+            }
         } catch {
+            AppLogger.shared.error("TableDataView", "Failed to load \(tableName): \(error.localizedDescription)")
             localError = error.localizedDescription
         }
     }

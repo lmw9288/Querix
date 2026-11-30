@@ -21,6 +21,8 @@ struct FastDataGridView: NSViewRepresentable {
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = .controlBackgroundColor
 
         let tableView = NSTableView()
         tableView.style = .plain
@@ -28,6 +30,7 @@ struct FastDataGridView: NSViewRepresentable {
         tableView.gridStyleMask = [.solidVerticalGridLineMask, .solidHorizontalGridLineMask]
         tableView.allowsColumnReordering = true
         tableView.allowsColumnResizing = true
+        tableView.columnAutoresizingStyle = .noColumnAutoresizing
         tableView.allowsMultipleSelection = false
         tableView.rowHeight = 24
         tableView.intercellSpacing = NSSize(width: 6, height: 2)
@@ -42,73 +45,128 @@ struct FastDataGridView: NSViewRepresentable {
 
         scrollView.documentView = tableView
         context.coordinator.tableView = tableView
-        context.coordinator.syncColumnsAndReload(with: self)
+        context.coordinator.syncIfNeeded(with: self)
         return scrollView
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
-        context.coordinator.parent = self
-        context.coordinator.syncColumnsAndReload(with: self)
+        context.coordinator.syncIfNeeded(with: self)
     }
 
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
+        private static let rowNumFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        private static let regularCellFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        private static let blobCellFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        private static let italicNullFont = NSFontManager.shared.convert(
+            NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            toHaveTrait: .italicFontMask
+        )
+        private static let dirtyBackgroundColor = NSColor.systemOrange.withAlphaComponent(0.14)
+        private static let deletedBackgroundColor = NSColor.systemRed.withAlphaComponent(0.12)
+        private static let maxPreviewChars = 512
+
         var parent: FastDataGridView
         weak var tableView: NSTableView?
+
+        private var lastResultID: UUID?
+        private var lastPendingChanges: PendingChangeSet?
+        private var lastSortOrder: TableSortOrder?
+        private var lastIsEditable: Bool?
         private var currentColumnSignature: [String] = []
+        private var columnIndexByName: [String: Int] = [:]
 
         init(parent: FastDataGridView) {
             self.parent = parent
         }
 
-        func syncColumnsAndReload(with newParent: FastDataGridView) {
+        func syncIfNeeded(with newParent: FastDataGridView) {
+            self.parent = newParent
             guard let tableView else { return }
-            let signature = newParent.result.columns.map { "\($0.name)|\($0.isPrimaryKey)" }
-            if signature != currentColumnSignature {
-                for existing in tableView.tableColumns {
-                    tableView.removeTableColumn(existing)
+
+            let resultChanged = lastResultID != newParent.result.id
+            let changesChanged = lastPendingChanges != newParent.pendingChanges
+            let sortChanged = lastSortOrder != newParent.sortOrder
+            let editableChanged = lastIsEditable != newParent.isEditable
+
+            guard resultChanged || changesChanged || sortChanged || editableChanged else {
+                return
+            }
+
+            if resultChanged {
+                var idxMap: [String: Int] = [:]
+                idxMap.reserveCapacity(newParent.result.columns.count)
+                for (index, col) in newParent.result.columns.enumerated() {
+                    idxMap[col.name] = index
                 }
+                columnIndexByName = idxMap
 
-                // Leading row number / status column
-                let rowNumCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("__row_num__"))
-                rowNumCol.title = "#"
-                rowNumCol.width = 44
-                rowNumCol.minWidth = 36
-                rowNumCol.maxWidth = 72
-                tableView.addTableColumn(rowNumCol)
-
-                for col in newParent.result.columns {
-                    let tableCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(col.name))
-                    let pkPrefix = col.isPrimaryKey ? "🔑 " : ""
-                    let sortSuffix: String
-                    if let sort = newParent.sortOrder, sort.column == col.name {
-                        sortSuffix = sort.ascending ? " ▲" : " ▼"
-                    } else {
-                        sortSuffix = ""
+                let signature = newParent.result.columns.map { "\($0.name)|\($0.isPrimaryKey)" }
+                if signature != currentColumnSignature {
+                    for existing in tableView.tableColumns {
+                        tableView.removeTableColumn(existing)
                     }
-                    tableCol.title = "\(pkPrefix)\(col.name)\(sortSuffix)"
-                    tableCol.width = max(110, min(260, CGFloat(col.name.count * 10 + 48)))
-                    tableCol.minWidth = 60
-                    tableView.addTableColumn(tableCol)
+
+                    let rowNumCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("__row_num__"))
+                    rowNumCol.title = "#"
+                    rowNumCol.width = 48
+                    rowNumCol.minWidth = 36
+                    rowNumCol.maxWidth = 80
+                    tableView.addTableColumn(rowNumCol)
+
+                    for col in newParent.result.columns {
+                        let tableCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(col.name))
+                        tableCol.title = headerTitle(for: col, sortOrder: newParent.sortOrder)
+                        tableCol.width = max(110, min(260, CGFloat(col.name.count * 10 + 48)))
+                        tableCol.minWidth = 60
+                        tableCol.headerToolTip = "\(col.name) (\(col.declaredType.isEmpty ? "ANY" : col.declaredType))"
+                        tableView.addTableColumn(tableCol)
+                    }
+                    currentColumnSignature = signature
+                } else if sortChanged {
+                    updateHeaderTitles(in: tableView, with: newParent)
                 }
-                currentColumnSignature = signature
+
+                tableView.reloadData()
             } else {
-                // Update sort indicators on headers without rebuilding columns
-                for tableCol in tableView.tableColumns where tableCol.identifier.rawValue != "__row_num__" {
-                    let colName = tableCol.identifier.rawValue
-                    let isPK = newParent.result.columns.first(where: { $0.name == colName })?.isPrimaryKey ?? false
-                    let pkPrefix = isPK ? "🔑 " : ""
-                    let sortSuffix: String
-                    if let sort = newParent.sortOrder, sort.column == colName {
-                        sortSuffix = sort.ascending ? " ▲" : " ▼"
-                    } else {
-                        sortSuffix = ""
-                    }
-                    tableCol.title = "\(pkPrefix)\(colName)\(sortSuffix)"
+                if sortChanged {
+                    updateHeaderTitles(in: tableView, with: newParent)
+                }
+                if changesChanged || editableChanged {
+                    // Only reload currently visible rows/columns to preserve scroll offset and avoid full reload lag.
+                    let visibleRows = tableView.rows(in: tableView.visibleRect)
+                    let rowIndexes = visibleRows.length > 0
+                        ? IndexSet(integersIn: visibleRows.location..<(visibleRows.location + visibleRows.length))
+                        : IndexSet(integersIn: 0..<tableView.numberOfRows)
+                    let colIndexes = IndexSet(integersIn: 0..<tableView.numberOfColumns)
+                    tableView.reloadData(forRowIndexes: rowIndexes, columnIndexes: colIndexes)
                 }
             }
 
-            tableView.reloadData()
+            lastResultID = newParent.result.id
+            lastPendingChanges = newParent.pendingChanges
+            lastSortOrder = newParent.sortOrder
+            lastIsEditable = newParent.isEditable
+        }
+
+        private func updateHeaderTitles(in tableView: NSTableView, with newParent: FastDataGridView) {
+            for tableCol in tableView.tableColumns where tableCol.identifier.rawValue != "__row_num__" {
+                let colName = tableCol.identifier.rawValue
+                if let colIdx = columnIndexByName[colName], colIdx < newParent.result.columns.count {
+                    tableCol.title = headerTitle(for: newParent.result.columns[colIdx], sortOrder: newParent.sortOrder)
+                }
+            }
+        }
+
+        private func headerTitle(for col: ColumnMetadata, sortOrder: TableSortOrder?) -> String {
+            let pkPrefix = col.isPrimaryKey ? "🔑 " : ""
+            let sortSuffix: String
+            if let sortOrder, sortOrder.column == col.name {
+                sortSuffix = sortOrder.ascending ? " ▲" : " ▼"
+            } else {
+                sortSuffix = ""
+            }
+            return "\(pkPrefix)\(col.name)\(sortSuffix)"
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int {
@@ -121,23 +179,23 @@ struct FastDataGridView: NSViewRepresentable {
 
             if colIdentifier == "__row_num__" {
                 let id = NSUserInterfaceItemIdentifier("RowNumCell")
-                let cell = (tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView) ?? makeTextCellView(identifier: id, editable: false)
+                let cell = (tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView)
+                    ?? makeTextCellView(identifier: id, width: tableColumn.width, editable: false)
                 if let tf = cell.textField {
                     tf.stringValue = "\(row + 1)"
                     tf.alignment = .right
-                    tf.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+                    tf.font = Self.rowNumFont
                     let markedDelete = parent.pendingChanges?.isRowMarkedForDelete(row) ?? false
                     tf.textColor = markedDelete ? .systemRed : .secondaryLabelColor
                 }
                 return cell
             }
 
-            guard let colIdx = parent.result.columns.firstIndex(where: { $0.name == colIdentifier }),
+            guard let colIdx = columnIndexByName[colIdentifier],
                   colIdx < parent.result.rows[row].count else {
                 return nil
             }
 
-            let colMeta = parent.result.columns[colIdx]
             let originalVal = parent.result.rows[row][colIdx]
             let effectiveVal = parent.pendingChanges?.effectiveValue(
                 rowIndex: row,
@@ -154,48 +212,70 @@ struct FastDataGridView: NSViewRepresentable {
 
             let id = NSUserInterfaceItemIdentifier("DataCell")
             let cell = (tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView)
-                ?? makeTextCellView(identifier: id, editable: true)
+                ?? makeTextCellView(identifier: id, width: tableColumn.width, editable: true)
 
             if let tf = cell.textField {
                 tf.tag = (row << 16) | (colIdx & 0xFFFF)
                 tf.isEditable = canEditCell
-                tf.delegate = self
+                tf.delegate = canEditCell ? self : nil
                 tf.alignment = .left
-                tf.lineBreakMode = .byTruncatingTail
 
                 if effectiveVal.isNull {
                     tf.stringValue = "NULL"
-                    tf.font = NSFontManager.shared.convert(.monospacedSystemFont(ofSize: 12, weight: .regular), toHaveTrait: .italicFontMask)
+                    tf.font = Self.italicNullFont
                     tf.textColor = .tertiaryLabelColor
                 } else if case .blob(let data) = effectiveVal {
                     tf.stringValue = "<BLOB \(data.count) B>"
-                    tf.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+                    tf.font = Self.blobCellFont
                     tf.textColor = .systemPurple
                 } else {
-                    tf.stringValue = effectiveVal.displayText
-                    tf.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+                    tf.stringValue = previewText(for: effectiveVal)
+                    tf.font = Self.regularCellFont
                     tf.textColor = isDeletedRow ? .systemRed : (isDirty ? .systemOrange : .labelColor)
                 }
 
-                tf.toolTip = "\(colMeta.name) (\(colMeta.declaredType.isEmpty ? "ANY" : colMeta.declaredType))"
-            }
-
-            cell.wantsLayer = true
-            if isDeletedRow {
-                cell.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.10).cgColor
-            } else if isDirty {
-                cell.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.12).cgColor
-            } else {
-                cell.layer?.backgroundColor = NSColor.clear.cgColor
+                if isDeletedRow {
+                    tf.drawsBackground = true
+                    tf.backgroundColor = Self.deletedBackgroundColor
+                } else if isDirty {
+                    tf.drawsBackground = true
+                    tf.backgroundColor = Self.dirtyBackgroundColor
+                } else {
+                    tf.drawsBackground = false
+                }
             }
 
             return cell
+        }
+
+        private func previewText(for value: CellValue) -> String {
+            let full = value.displayText
+            if full.count <= Self.maxPreviewChars {
+                return full
+            }
+            return String(full.prefix(Self.maxPreviewChars)) + "…"
         }
 
         func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
             let colID = tableColumn.identifier.rawValue
             guard colID != "__row_num__" else { return }
             parent.onSortColumn?(colID)
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            // Populate the full untruncated string when the user enters inline editing.
+            guard let tf = obj.object as? NSTextField else { return }
+            let row = tf.tag >> 16
+            let colIdx = tf.tag & 0xFFFF
+            guard row >= 0, row < parent.result.rows.count,
+                  colIdx >= 0, colIdx < parent.result.columns.count else { return }
+            let colName = parent.result.columns[colIdx].name
+            let val = parent.pendingChanges?.effectiveValue(
+                rowIndex: row,
+                column: colName,
+                original: parent.result.rows[row][colIdx]
+            ) ?? parent.result.rows[row][colIdx]
+            tf.stringValue = val.isNull ? "NULL" : val.editableString
         }
 
         func controlTextDidEndEditing(_ obj: Notification) {
@@ -296,23 +376,22 @@ struct FastDataGridView: NSViewRepresentable {
             parent.onToggleDeleteRow?(sender.tag)
         }
 
-        private func makeTextCellView(identifier: NSUserInterfaceItemIdentifier, editable: Bool) -> NSTableCellView {
-            let cell = NSTableCellView()
+        private func makeTextCellView(identifier: NSUserInterfaceItemIdentifier, width: CGFloat, editable: Bool) -> NSTableCellView {
+            let cell = NSTableCellView(frame: NSRect(x: 0, y: 0, width: width, height: 24))
             cell.identifier = identifier
-            let tf = NSTextField()
+            cell.autoresizesSubviews = true
+
+            let tf = NSTextField(frame: NSRect(x: 4, y: 3, width: max(10, width - 8), height: 18))
             tf.isBordered = false
             tf.drawsBackground = false
             tf.isEditable = editable
             tf.isSelectable = true
-            tf.translatesAutoresizingMaskIntoConstraints = false
+            tf.lineBreakMode = .byTruncatingTail
+            tf.cell?.truncatesLastVisibleLine = true
+            tf.cell?.usesSingleLineMode = true
+            tf.autoresizingMask = [.width]
             cell.addSubview(tf)
             cell.textField = tf
-
-            NSLayoutConstraint.activate([
-                tf.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
-                tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-                tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
-            ])
             return cell
         }
     }
