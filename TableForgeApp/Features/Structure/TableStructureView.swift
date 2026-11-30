@@ -9,6 +9,7 @@ struct TableStructureView: View {
 
     @State private var structure: TableStructure?
     @State private var selectedSection: SectionTab = .columns
+    @State private var columnSearchText: String = ""
     @State private var errorMessage: String?
     @State private var showAddColumnSheet: Bool = false
     @State private var renamingColumn: ColumnMetadata?
@@ -34,6 +35,34 @@ struct TableStructureView: View {
                 .frame(maxWidth: 420)
 
                 Spacer()
+
+                if let structure {
+                    Menu {
+                        Button("Copy Column Names (CSV)") {
+                            let text = structure.columns.map(\.name).joined(separator: ", ")
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                            appState.statusMessage = "Copied \(structure.columns.count) column names"
+                        }
+                        Button("Generate Explicit SELECT Query") {
+                            let conn = appState.connection(for: database)
+                            let cols = structure.columns.map { conn?.dialect.quoteIdentifier($0.name) ?? $0.name }.joined(separator: ",\n    ")
+                            let target: String = {
+                                if let conn, let db = database, appState.activeProfile?.kind == .mysql {
+                                    return conn.dialect.qualifiedTableName(table: tableName, schema: db)
+                                }
+                                return conn?.dialect.quoteIdentifier(tableName) ?? tableName
+                            }()
+                            appState.openNewSQLConsole(
+                                database: database,
+                                initialTitle: "SELECT \(tableName)",
+                                initialSQL: "SELECT\n    \(cols)\nFROM \(target)\nLIMIT 100;"
+                            )
+                        }
+                    } label: {
+                        Label("SQL Tools", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                }
 
                 if selectedSection == .columns && !appState.isReadOnlyEffective {
                     Button {
@@ -130,7 +159,34 @@ struct TableStructureView: View {
     }
 
     private func columnsView(_ columns: [ColumnMetadata]) -> some View {
-        Table(columns) {
+        let q = columnSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let visibleColumns = q.isEmpty ? columns : columns.filter {
+            $0.name.lowercased().contains(q) || $0.declaredType.lowercased().contains(q)
+        }
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("Filter \(columns.count) columns...", text: $columnSearchText)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                if !columnSearchText.isEmpty {
+                    Button {
+                        columnSearchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+            Divider()
+
+            Table(visibleColumns) {
             TableColumn("Name") { col in
                 HStack(spacing: 4) {
                     if col.isPrimaryKey {
@@ -178,6 +234,7 @@ struct TableStructureView: View {
                 }
             }
         }
+        }
     }
 
     private func indexesView(_ indexes: [IndexMetadata]) -> some View {
@@ -215,7 +272,18 @@ struct TableStructureView: View {
                         Text(fk.fromColumn).font(.system(.body, design: .monospaced))
                     }
                     TableColumn("References") { fk in
-                        Text("\(fk.toTable).\(fk.toColumn)").font(.system(.body, design: .monospaced))
+                        Button {
+                            appState.openTableData(fk.toTable, database: database)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("\(fk.toTable).\(fk.toColumn)")
+                                    .font(.system(.body, design: .monospaced))
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.caption2)
+                            }
+                        }
+                        .buttonStyle(.link)
+                        .help("Open \(fk.toTable) data")
                     }
                     TableColumn("On Update", value: \.onUpdate)
                     TableColumn("On Delete", value: \.onDelete)

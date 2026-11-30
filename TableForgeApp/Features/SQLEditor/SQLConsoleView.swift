@@ -160,6 +160,36 @@ struct SQLConsoleView: View {
             }
             .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
+            Menu {
+                Button("SELECT ... WHERE ... LIMIT") {
+                    insertSnippet("SELECT *\nFROM table_name\nWHERE condition = 'value'\nORDER BY id DESC\nLIMIT 100;\n")
+                }
+                Button("GROUP BY & COUNT") {
+                    insertSnippet("SELECT column_name, COUNT(*) AS cnt\nFROM table_name\nGROUP BY column_name\nORDER BY cnt DESC\nLIMIT 50;\n")
+                }
+                Button("LEFT JOIN Template") {
+                    insertSnippet("SELECT a.*, b.*\nFROM table_a a\nLEFT JOIN table_b b ON b.a_id = a.id\nLIMIT 100;\n")
+                }
+                Button("INSERT INTO ...") {
+                    insertSnippet("INSERT INTO table_name (col1, col2)\nVALUES ('val1', 'val2');\n")
+                }
+                Button("UPDATE ... WHERE ...") {
+                    insertSnippet("UPDATE table_name\nSET col1 = 'new_val'\nWHERE id = 1;\n")
+                }
+                Divider()
+                Button("Active Processes / Queries") {
+                    let kind = appState.activeProfile?.kind ?? .sqlite
+                    switch kind {
+                    case .mysql: insertSnippet("SHOW FULL PROCESSLIST;\n")
+                    case .postgresql: insertSnippet("SELECT pid, state, usename, query_start, left(query, 120) AS query FROM pg_stat_activity WHERE state != 'idle';\n")
+                    case .sqlite: insertSnippet("PRAGMA table_list;\n")
+                    }
+                }
+            } label: {
+                Label("Snippets", systemImage: "text.badge.plus")
+            }
+            .help("Insert SQL Snippet (⌘/ Toggle Comment)")
+
             Button {
                 showHistoryPopover.toggle()
             } label: {
@@ -470,6 +500,15 @@ struct SQLConsoleView: View {
 
     private var activeDatabase: String? {
         selectedDatabase ?? database
+    }
+
+    private func insertSnippet(_ snippet: String) {
+        if sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sqlText = snippet
+        } else {
+            let sep = sqlText.hasSuffix("\n") ? "\n" : "\n\n"
+            sqlText += sep + snippet
+        }
     }
 
     private func persistSession() {

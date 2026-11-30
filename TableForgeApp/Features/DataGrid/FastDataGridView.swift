@@ -264,12 +264,11 @@ struct FastDataGridView: NSViewRepresentable {
                 }
 
                 let isHighlighted = highlightedCell?.row == row && highlightedCell?.colID == colIdentifier
-                tf.wantsLayer = true
                 if isHighlighted {
                     tf.layer?.cornerRadius = 3
                     tf.layer?.borderWidth = 1.5
                     tf.layer?.borderColor = NSColor.controlAccentColor.cgColor
-                } else {
+                } else if tf.layer?.borderWidth != 0 {
                     tf.layer?.borderWidth = 0
                     tf.layer?.borderColor = nil
                 }
@@ -545,6 +544,7 @@ struct FastDataGridView: NSViewRepresentable {
             cell.autoresizesSubviews = true
 
             let tf = NSTextField(frame: NSRect(x: 4, y: 3, width: max(10, width - 8), height: 18))
+            tf.wantsLayer = true
             tf.isBordered = false
             tf.drawsBackground = false
             tf.isEditable = editable

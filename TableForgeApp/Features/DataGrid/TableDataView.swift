@@ -382,14 +382,24 @@ struct TableDataView: View {
             }
 
             Button {
+                pageIndex = 0
+                Task { await loadData() }
+            } label: {
+                Image(systemName: "chevron.left.to.line")
+            }
+            .disabled(pageIndex == 0 || isLoading)
+            .help("First Page")
+
+            Button {
                 pageIndex = max(0, pageIndex - 1)
                 Task { await loadData() }
             } label: {
                 Image(systemName: "chevron.left")
             }
             .disabled(pageIndex == 0 || isLoading)
+            .help("Previous Page")
 
-            Text("Page \(pageIndex + 1)")
+            Text(totalPagesText)
                 .font(.caption.monospacedDigit())
 
             Button {
@@ -399,14 +409,38 @@ struct TableDataView: View {
                 Image(systemName: "chevron.right")
             }
             .disabled(isLoading || !hasNextPage)
+            .help("Next Page")
+
+            if let lastPageIndex {
+                Button {
+                    pageIndex = lastPageIndex
+                    Task { await loadData() }
+                } label: {
+                    Image(systemName: "chevron.right.to.line")
+                }
+                .disabled(isLoading || pageIndex >= lastPageIndex)
+                .help("Last Page")
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
     }
 
+    private var lastPageIndex: Int? {
+        guard let total = exactTotalCount ?? result?.totalRowCount, total > 0 else { return nil }
+        return max(0, Int((total - 1) / Int64(pageSize)))
+    }
+
+    private var totalPagesText: String {
+        if let last = lastPageIndex {
+            return "Page \(pageIndex + 1) / \(last + 1)"
+        }
+        return "Page \(pageIndex + 1)"
+    }
+
     private var hasNextPage: Bool {
         guard let result else { return false }
-        if let total = result.totalRowCount {
+        if let total = exactTotalCount ?? result.totalRowCount {
             return Int64((pageIndex + 1) * pageSize) < total
         }
         return result.rows.count == pageSize

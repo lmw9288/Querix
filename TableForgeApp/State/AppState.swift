@@ -266,6 +266,31 @@ final class AppState {
         }
     }
 
+    func duplicateProfile(_ profile: ConnectionProfile) async {
+        let now = Date()
+        let copy = ConnectionProfile(
+            id: UUID(),
+            name: "\(profile.name) Copy",
+            kind: profile.kind,
+            environment: profile.environment,
+            isReadOnly: profile.isReadOnly,
+            filePath: profile.filePath,
+            host: profile.host,
+            port: profile.port,
+            databaseName: profile.databaseName,
+            selectedDatabases: profile.selectedDatabases,
+            username: profile.username,
+            useSSL: profile.useSSL,
+            sshTunnel: profile.sshTunnel,
+            groupName: profile.groupName,
+            createdAt: now,
+            updatedAt: now
+        )
+        let password = savedPassword(for: profile)
+        await saveProfile(copy, password: password)
+        statusMessage = "Duplicated connection '\(profile.name)'"
+    }
+
     func testConnection(profile: ConnectionProfile, password: String?) async -> Result<Void, Error> {
         do {
             let conn = try await makeDriver(for: profile.kind).connect(profile: profile, password: password)
@@ -425,39 +450,72 @@ final class AppState {
             var newColumnCache: [String: [ColumnMetadata]] = [:]
             let password = try? secretStore.getSecret(forKey: profile.id.uuidString)
 
+            var perDBConnections: [(db: String, conn: any DatabaseConnection)] = []
+            perDBConnections.reserveCapacity(targetDBs.count)
             for db in targetDBs {
-                let dbConn: any DatabaseConnection
                 if profile.kind == .postgresql {
                     if let existing = connectionsByDatabase[db] {
-                        dbConn = existing
+                        perDBConnections.append((db, existing))
                     } else if profile.databaseName == db {
                         connectionsByDatabase[db] = primaryConn
-                        dbConn = primaryConn
+                        perDBConnections.append((db, primaryConn))
                     } else {
                         var subProfile = profile
                         subProfile.databaseName = db
                         subProfile.selectedDatabases = [db]
                         let opened = try await postgresDriver.connect(profile: subProfile, password: password)
                         connectionsByDatabase[db] = opened
-                        dbConn = opened
+                        perDBConnections.append((db, opened))
                     }
                 } else {
-                    dbConn = primaryConn
+                    perDBConnections.append((db, primaryConn))
                 }
+            }
 
-                let dbObjects = try await dbConn.listObjects(database: db)
-                newByDB[db] = dbObjects
-                mergedObjects.append(contentsOf: dbObjects)
-
-                if let meta = try? await dbConn.listTableMetadata(database: db) {
+            if profile.kind == .postgresql && perDBConnections.count > 1 {
+                let results = try await withThrowingTaskGroup(
+                    of: (String, [DatabaseObjectSummary], [TableMetadataSummary], [String: [ColumnMetadata]]).self
+                ) { group in
+                    for (db, dbConn) in perDBConnections {
+                        group.addTask {
+                            async let objsTask = dbConn.listObjects(database: db)
+                            async let metaTask = try? dbConn.listTableMetadata(database: db)
+                            async let colsTask = try? dbConn.listAllColumns(database: db)
+                            let objs = try await objsTask
+                            let meta = await metaTask ?? []
+                            let cols = await colsTask ?? [:]
+                            return (db, objs, meta, cols)
+                        }
+                    }
+                    var collected: [(String, [DatabaseObjectSummary], [TableMetadataSummary], [String: [ColumnMetadata]])] = []
+                    for try await entry in group {
+                        collected.append(entry)
+                    }
+                    return collected
+                }
+                for (db, dbObjects, meta, colsMap) in results {
+                    newByDB[db] = dbObjects
+                    mergedObjects.append(contentsOf: dbObjects)
                     newMetadataByDB[db] = meta
-                }
-
-                if let colsMap = try? await dbConn.listAllColumns(database: db) {
                     for (tbl, cols) in colsMap {
                         newColumnCache[tbl] = cols
-                        if targetDBs.count > 1 {
-                            newColumnCache["\(db).\(tbl)"] = cols
+                        newColumnCache["\(db).\(tbl)"] = cols
+                    }
+                }
+            } else {
+                for (db, dbConn) in perDBConnections {
+                    let dbObjects = try await dbConn.listObjects(database: db)
+                    newByDB[db] = dbObjects
+                    mergedObjects.append(contentsOf: dbObjects)
+                    if let meta = try? await dbConn.listTableMetadata(database: db) {
+                        newMetadataByDB[db] = meta
+                    }
+                    if let colsMap = try? await dbConn.listAllColumns(database: db) {
+                        for (tbl, cols) in colsMap {
+                            newColumnCache[tbl] = cols
+                            if targetDBs.count > 1 {
+                                newColumnCache["\(db).\(tbl)"] = cols
+                            }
                         }
                     }
                 }
@@ -478,6 +536,28 @@ final class AppState {
             return tableMetadataByDatabase[database] ?? []
         }
         return activeDatabases.flatMap { tableMetadataByDatabase[$0] ?? [] }
+    }
+
+    func cachedColumns(database: String?, table: String) -> [ColumnMetadata]? {
+        if let database, let scoped = cachedColumnsByTable["\(database).\(table)"] {
+            return scoped
+        }
+        return cachedColumnsByTable[table]
+    }
+
+    func loadColumnsIfNeeded(database: String?, table: String) async -> [ColumnMetadata] {
+        if let existing = cachedColumns(database: database, table: table) {
+            return existing
+        }
+        guard let conn = connection(for: database) else { return [] }
+        if let desc = try? await conn.describeTable(database: database, table: table) {
+            if let database {
+                cachedColumnsByTable["\(database).\(table)"] = desc.columns
+            }
+            cachedColumnsByTable[table] = desc.columns
+            return desc.columns
+        }
+        return []
     }
 
     func refreshTableMetadata(for database: String?) async {

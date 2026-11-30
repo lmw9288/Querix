@@ -74,6 +74,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         var parent: SQLEditorTextView
         weak var textView: ShortcutAwareSQLTextView?
         var isUpdatingFromDelegate = false
+        private var highlightTask: Task<Void, Never>?
 
         private static let sqlKeywords: [String] = [
             "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET",
@@ -107,7 +108,21 @@ struct SQLEditorTextView: NSViewRepresentable {
             isUpdatingFromDelegate = true
             parent.text = textView.string
             isUpdatingFromDelegate = false
-            applySyntaxHighlighting()
+            scheduleSyntaxHighlighting()
+        }
+
+        private func scheduleSyntaxHighlighting() {
+            highlightTask?.cancel()
+            guard let textView else { return }
+            if textView.string.utf16.count <= 3_000 {
+                applySyntaxHighlighting()
+                return
+            }
+            highlightTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 45_000_000)
+                guard !Task.isCancelled else { return }
+                self?.applySyntaxHighlighting()
+            }
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -203,6 +218,90 @@ final class ShortcutAwareSQLTextView: NSTextView {
             }
             return
         }
+
+        // Cmd+/ toggles "-- " SQL line comments on selected lines (keyCode 44 is '/').
+        if event.keyCode == 44 && flags.contains(.command) {
+            toggleLineComments()
+            return
+        }
+
+        // Tab indents selected lines or inserts 2 spaces.
+        if event.keyCode == 48 && !flags.contains(.command) && !flags.contains(.control) {
+            if flags.contains(.shift) {
+                indentSelectedLines(outdent: true)
+            } else if selectedRange().length > 0 {
+                indentSelectedLines(outdent: false)
+            } else {
+                insertText("  ", replacementRange: selectedRange())
+            }
+            return
+        }
+
         super.keyDown(with: event)
+    }
+
+    private func toggleLineComments() {
+        let nsText = string as NSString
+        let sel = selectedRange()
+        let lineRange = nsText.lineRange(for: sel)
+        let block = nsText.substring(with: lineRange)
+        let hadTrailingNewline = block.hasSuffix("\n")
+        var lines = block.components(separatedBy: "\n")
+        if hadTrailingNewline { lines.removeLast() }
+        guard !lines.isEmpty else { return }
+
+        let allCommented = lines.allSatisfy {
+            let trimmed = $0.trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty || trimmed.hasPrefix("--")
+        }
+
+        let updatedLines: [String] = lines.map { line in
+            if allCommented {
+                if let range = line.range(of: "-- ") {
+                    return line.replacingCharacters(in: range, with: "")
+                }
+                if let range = line.range(of: "--") {
+                    return line.replacingCharacters(in: range, with: "")
+                }
+                return line
+            } else {
+                return line.isEmpty ? line : "-- " + line
+            }
+        }
+
+        let replacement = updatedLines.joined(separator: "\n") + (hadTrailingNewline ? "\n" : "")
+        if shouldChangeText(in: lineRange, replacementString: replacement) {
+            replaceCharacters(in: lineRange, with: replacement)
+            didChangeText()
+            setSelectedRange(NSRange(location: lineRange.location, length: (replacement as NSString).length))
+        }
+    }
+
+    private func indentSelectedLines(outdent: Bool) {
+        let nsText = string as NSString
+        let sel = selectedRange()
+        let lineRange = nsText.lineRange(for: sel)
+        let block = nsText.substring(with: lineRange)
+        let hadTrailingNewline = block.hasSuffix("\n")
+        var lines = block.components(separatedBy: "\n")
+        if hadTrailingNewline { lines.removeLast() }
+        guard !lines.isEmpty else { return }
+
+        let updatedLines: [String] = lines.map { line in
+            if outdent {
+                if line.hasPrefix("  ") { return String(line.dropFirst(2)) }
+                if line.hasPrefix("\t") || line.hasPrefix(" ") { return String(line.dropFirst()) }
+                return line
+            } else {
+                return "  " + line
+            }
+        }
+
+        let replacement = updatedLines.joined(separator: "\n") + (hadTrailingNewline ? "\n" : "")
+        if shouldChangeText(in: lineRange, replacementString: replacement) {
+            replaceCharacters(in: lineRange, with: replacement)
+            didChangeText()
+            setSelectedRange(NSRange(location: lineRange.location, length: (replacement as NSString).length))
+        }
     }
 }
