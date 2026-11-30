@@ -13,6 +13,8 @@ struct SQLConsoleView: View {
     @State private var cursorOffset: Int = 0
     @State private var results: [QueryResult] = []
     @State private var selectedResultIndex: Int = 0
+    @State private var selectedCell: (row: Int, column: String)?
+    @State private var showCellTransformBar: Bool = true
     @State private var isRunning: Bool = false
     @State private var errorMessage: String?
     @State private var statusBanner: String?
@@ -242,8 +244,31 @@ struct SQLConsoleView: View {
                         isEditable: false,
                         onSortColumn: nil,
                         onEditCell: nil,
-                        onToggleDeleteRow: nil
+                        onToggleDeleteRow: nil,
+                        onSelectCell: { rowIdx, columnName in
+                            selectedCell = (rowIdx, columnName)
+                            showCellTransformBar = true
+                        }
                     )
+
+                    if showCellTransformBar,
+                       let cell = selectedCell,
+                       cell.row >= 0,
+                       cell.row < activeResult.rows.count,
+                       let colIdx = activeResult.columns.firstIndex(where: { $0.name == cell.column }),
+                       colIdx < activeResult.rows[cell.row].count {
+                        Divider()
+                        CellTransformBar(
+                            rowIndex: cell.row,
+                            column: activeResult.columns[colIdx],
+                            value: activeResult.rows[cell.row][colIdx],
+                            isEditable: false,
+                            onApplyValue: nil,
+                            onClose: {
+                                showCellTransformBar = false
+                            }
+                        )
+                    }
                 }
             } else if isRunning {
                 Spacer()
@@ -385,6 +410,7 @@ struct SQLConsoleView: View {
 
         isRunning = true
         errorMessage = nil
+        selectedCell = nil
         statusBanner = "Executing \(statements.count) statement(s)..."
         defer { isRunning = false }
 

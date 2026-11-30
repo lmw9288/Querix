@@ -11,6 +11,7 @@ struct FastDataGridView: NSViewRepresentable {
     let onEditCell: ((_ rowIndex: Int, _ columnName: String, _ newValue: CellValue) -> Void)?
     let onToggleDeleteRow: ((_ rowIndex: Int) -> Void)?
     var onSelectRow: ((Int?) -> Void)? = nil
+    var onSelectCell: ((_ rowIndex: Int, _ columnName: String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -25,7 +26,7 @@ struct FastDataGridView: NSViewRepresentable {
         scrollView.drawsBackground = true
         scrollView.backgroundColor = .controlBackgroundColor
 
-        let tableView = NSTableView()
+        let tableView = DataGridTableView()
         tableView.style = .plain
         tableView.usesAlternatingRowBackgroundColors = true
         tableView.gridStyleMask = [.solidVerticalGridLineMask, .solidHorizontalGridLineMask]
@@ -39,6 +40,9 @@ struct FastDataGridView: NSViewRepresentable {
 
         tableView.dataSource = context.coordinator
         tableView.delegate = context.coordinator
+        tableView.onCellClicked = { [weak coordinator = context.coordinator] row, col in
+            coordinator?.handleCellClick(row: row, tableColumnIndex: col)
+        }
 
         let menu = NSMenu()
         menu.delegate = context.coordinator
@@ -279,6 +283,15 @@ struct FastDataGridView: NSViewRepresentable {
             parent.onSelectRow?(row >= 0 ? row : nil)
         }
 
+        func handleCellClick(row: Int, tableColumnIndex: Int) {
+            guard let tableView,
+                  row >= 0, row < parent.result.rows.count,
+                  tableColumnIndex >= 0, tableColumnIndex < tableView.tableColumns.count else { return }
+            let colID = tableView.tableColumns[tableColumnIndex].identifier.rawValue
+            guard colID != "__row_num__", columnIndexByName[colID] != nil else { return }
+            parent.onSelectCell?(row, colID)
+        }
+
         func controlTextDidBeginEditing(_ obj: Notification) {
             // Populate the full untruncated string when the user enters inline editing.
             guard let tf = obj.object as? NSTextField else { return }
@@ -287,6 +300,7 @@ struct FastDataGridView: NSViewRepresentable {
             guard row >= 0, row < parent.result.rows.count,
                   colIdx >= 0, colIdx < parent.result.columns.count else { return }
             let colName = parent.result.columns[colIdx].name
+            parent.onSelectCell?(row, colName)
             let val = parent.pendingChanges?.effectiveValue(
                 rowIndex: row,
                 column: colName,
@@ -314,26 +328,71 @@ struct FastDataGridView: NSViewRepresentable {
             let clickedCol = tableView.clickedColumn
             guard clickedRow >= 0, clickedRow < parent.result.rows.count else { return }
 
-            if clickedCol >= 1 && (clickedCol - 1) < parent.result.columns.count {
-                let colMeta = parent.result.columns[clickedCol - 1]
-                let cellValue = parent.pendingChanges?.effectiveValue(
-                    rowIndex: clickedRow,
-                    column: colMeta.name,
-                    original: parent.result.rows[clickedRow][clickedCol - 1]
-                ) ?? parent.result.rows[clickedRow][clickedCol - 1]
+            if clickedCol >= 0 && clickedCol < tableView.tableColumns.count {
+                let colID = tableView.tableColumns[clickedCol].identifier.rawValue
+                if colID != "__row_num__",
+                   let dataColIdx = columnIndexByName[colID],
+                   dataColIdx < parent.result.columns.count,
+                   dataColIdx < parent.result.rows[clickedRow].count {
+                    let colMeta = parent.result.columns[dataColIdx]
+                    let cellValue = parent.pendingChanges?.effectiveValue(
+                        rowIndex: clickedRow,
+                        column: colMeta.name,
+                        original: parent.result.rows[clickedRow][dataColIdx]
+                    ) ?? parent.result.rows[clickedRow][dataColIdx]
 
-                let copyCell = NSMenuItem(title: "Copy Cell Value", action: #selector(copyClickedCell(_:)), keyEquivalent: "")
-                copyCell.target = self
-                copyCell.representedObject = cellValue.displayText
-                menu.addItem(copyCell)
+                    parent.onSelectCell?(clickedRow, colMeta.name)
 
-                if parent.isEditable {
-                    let setNull = NSMenuItem(title: "Set to NULL", action: #selector(setClickedCellNull(_:)), keyEquivalent: "")
-                    setNull.target = self
-                    setNull.representedObject = (clickedRow, colMeta.name)
-                    menu.addItem(setNull)
+                    let copyCell = NSMenuItem(title: "Copy Cell Value", action: #selector(copyClickedCell(_:)), keyEquivalent: "")
+                    copyCell.target = self
+                    copyCell.representedObject = cellValue.displayText
+                    menu.addItem(copyCell)
+
+                    let analysis = CellDataTransformer.analyze(cellValue, columnHintType: colMeta.declaredType)
+                    if !analysis.targets.isEmpty {
+                        let transformItem = NSMenuItem(title: "Transform (\(analysis.primaryKind.rawValue))", action: nil, keyEquivalent: "")
+                        let subMenu = NSMenu()
+                        let header = NSMenuItem(title: "Detected: \(analysis.detectedKinds.map(\.rawValue).joined(separator: " · "))", action: nil, keyEquivalent: "")
+                        header.isEnabled = false
+                        subMenu.addItem(header)
+                        subMenu.addItem(.separator())
+
+                        for target in analysis.targets.prefix(12) {
+                            let shortPreview = target.previewText
+                                .replacingOccurrences(of: "\n", with: " ")
+                                .prefix(36)
+                            let copyTarget = NSMenuItem(
+                                title: "Copy \(target.title) → \(shortPreview)",
+                                action: #selector(copyClickedCell(_:)),
+                                keyEquivalent: ""
+                            )
+                            copyTarget.target = self
+                            copyTarget.representedObject = target.targetValue.displayText
+                            subMenu.addItem(copyTarget)
+
+                            if parent.isEditable {
+                                let applyTarget = NSMenuItem(
+                                    title: "Apply \(target.title)",
+                                    action: #selector(applyTransformedCell(_:)),
+                                    keyEquivalent: ""
+                                )
+                                applyTarget.target = self
+                                applyTarget.representedObject = (clickedRow, colMeta.name, target.targetValue)
+                                subMenu.addItem(applyTarget)
+                            }
+                        }
+                        transformItem.submenu = subMenu
+                        menu.addItem(transformItem)
+                    }
+
+                    if parent.isEditable {
+                        let setNull = NSMenuItem(title: "Set to NULL", action: #selector(setClickedCellNull(_:)), keyEquivalent: "")
+                        setNull.target = self
+                        setNull.representedObject = (clickedRow, colMeta.name)
+                        menu.addItem(setNull)
+                    }
+                    menu.addItem(.separator())
                 }
-                menu.addItem(.separator())
             }
 
             let copyJSON = NSMenuItem(title: "Copy Row as JSON", action: #selector(copyRowJSON(_:)), keyEquivalent: "")
@@ -369,6 +428,11 @@ struct FastDataGridView: NSViewRepresentable {
         @objc private func setClickedCellNull(_ sender: NSMenuItem) {
             guard let info = sender.representedObject as? (Int, String) else { return }
             parent.onEditCell?(info.0, info.1, .null)
+        }
+
+        @objc private func applyTransformedCell(_ sender: NSMenuItem) {
+            guard let info = sender.representedObject as? (Int, String, CellValue) else { return }
+            parent.onEditCell?(info.0, info.1, info.2)
         }
 
         @objc private func copyRowJSON(_ sender: NSMenuItem) {
@@ -410,6 +474,20 @@ struct FastDataGridView: NSViewRepresentable {
             cell.addSubview(tf)
             cell.textField = tf
             return cell
+        }
+    }
+}
+
+private final class DataGridTableView: NSTableView {
+    var onCellClicked: ((_ row: Int, _ column: Int) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let clickedRow = row(at: point)
+        let clickedCol = column(at: point)
+        super.mouseDown(with: event)
+        if clickedRow >= 0 && clickedCol >= 0 {
+            onCellClicked?(clickedRow, clickedCol)
         }
     }
 }

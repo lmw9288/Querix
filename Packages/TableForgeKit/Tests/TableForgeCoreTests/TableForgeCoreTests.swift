@@ -221,4 +221,52 @@ struct TableForgeCoreTests {
         #expect(multi.databaseName == "db1")
         #expect(multi.subtitle.contains("(2 DBs)"))
     }
+
+    @Test("CellDataTransformer auto-detects source formats and generates target conversions")
+    func cellDataTransformerDetectionAndConversion() {
+        // Unix timestamp (ms)
+        let tsAnalysis = CellDataTransformer.analyze(.integer(1_700_000_000_000))
+        #expect(tsAnalysis.primaryKind == .unixMilliseconds)
+        #expect(tsAnalysis.detectedKinds.contains(.integer))
+        #expect(tsAnalysis.targets.contains { $0.id == "ts.iso_utc" && $0.targetValue == .text("2023-11-14T22:13:20Z") })
+        #expect(tsAnalysis.targets.contains { $0.id == "ts.sec" && $0.targetValue == .integer(1_700_000_000) })
+
+        // ISO 8601 date string
+        let isoAnalysis = CellDataTransformer.analyze(.text("2023-11-14T22:13:20Z"))
+        #expect(isoAnalysis.primaryKind == .iso8601)
+        #expect(isoAnalysis.targets.contains { $0.id == "dt.unix_s" && $0.targetValue == .integer(1_700_000_000) })
+
+        // JSON object
+        let jsonAnalysis = CellDataTransformer.analyze(.text("{\"b\":2,\"a\":1}"))
+        #expect(jsonAnalysis.primaryKind == .jsonObject)
+        #expect(jsonAnalysis.targets.contains { $0.id == "json.pretty" && $0.targetValue.displayText.contains("\n") })
+
+        // Base64 encoded JSON
+        let rawB64 = Data("{\"ok\":true}".utf8).base64EncodedString()
+        let b64Analysis = CellDataTransformer.analyze(.text(rawB64))
+        #expect(b64Analysis.detectedKinds.contains(.base64))
+        #expect(b64Analysis.targets.contains { $0.id == "b64.utf8" && $0.targetValue == .text("{\"ok\":true}") })
+        #expect(b64Analysis.targets.contains { $0.id == "b64.json" })
+
+        // Hex string
+        let hexAnalysis = CellDataTransformer.analyze(.text("0x48656c6c6f"))
+        #expect(hexAnalysis.primaryKind == .hex)
+        #expect(hexAnalysis.targets.contains { $0.id == "hex.utf8" && $0.targetValue == .text("Hello") })
+
+        // UUID
+        let uuidAnalysis = CellDataTransformer.analyze(.text("550e8400-e29b-41d4-a716-446655440000"))
+        #expect(uuidAnalysis.primaryKind == .uuid)
+        #expect(uuidAnalysis.targets.contains { $0.id == "uuid.compact" && $0.targetValue == .text("550e8400e29b41d4a716446655440000") })
+
+        // JWT token (HS256 header + {"sub":"123"} + sig)
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.signature"
+        let jwtAnalysis = CellDataTransformer.analyze(.text(jwt))
+        #expect(jwtAnalysis.primaryKind == .jwt)
+        #expect(jwtAnalysis.targets.contains { $0.id == "jwt.payload" && $0.targetValue.displayText.contains("\"sub\" : \"123\"") })
+
+        // NULL quick generators
+        let nullAnalysis = CellDataTransformer.analyze(.null)
+        #expect(nullAnalysis.primaryKind == .nullValue)
+        #expect(nullAnalysis.targets.contains { $0.id == "gen.uuid" })
+    }
 }

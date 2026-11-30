@@ -12,6 +12,7 @@ struct RowInspectorView: View {
 
     @State private var prettyPrintJSON: Bool = true
     @State private var editingColumn: String?
+    @State private var transformColumn: String?
     @State private var draftText: String = ""
 
     var body: some View {
@@ -93,6 +94,20 @@ struct RowInspectorView: View {
                 .buttonStyle(.borderless)
                 .help("Copy Value")
 
+                Button {
+                    if transformColumn == col.name {
+                        transformColumn = nil
+                    } else {
+                        transformColumn = col.name
+                    }
+                } label: {
+                    Image(systemName: "wand.and.stars")
+                        .font(.caption)
+                        .foregroundStyle(transformColumn == col.name ? Color.accentColor : .secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Auto-Detect & Transform Value")
+
                 if isEditable, !isBlob(value) {
                     Button {
                         if editingColumn == col.name {
@@ -143,6 +158,56 @@ struct RowInspectorView: View {
                     .padding(7)
                     .background(Color(nsColor: .textBackgroundColor))
                     .clipShape(RoundedRectangle(cornerRadius: 5))
+            }
+
+            if transformColumn == col.name {
+                let analysis = CellDataTransformer.analyze(value, columnHintType: col.declaredType)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 4) {
+                        Text("Source:")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        ForEach(analysis.detectedKinds.prefix(2), id: \.self) { kind in
+                            Text(kind.rawValue)
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.accentColor.opacity(0.14))
+                                .foregroundStyle(Color.accentColor)
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    ForEach(analysis.targets.prefix(8)) { target in
+                        HStack(spacing: 6) {
+                            Text(target.title)
+                                .font(.caption2.weight(.medium))
+                                .frame(width: 112, alignment: .leading)
+                                .lineLimit(1)
+                            Text(target.previewText.replacingOccurrences(of: "\n", with: " "))
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(target.targetValue.displayText, forType: .string)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.borderless)
+                            if isEditable {
+                                Button("Apply") {
+                                    onUpdateCell?(col.name, target.targetValue)
+                                    transformColumn = nil
+                                }
+                                .controlSize(.mini)
+                            }
+                        }
+                    }
+                }
+                .padding(.top, 4)
             }
         }
         .padding(8)

@@ -18,6 +18,7 @@
 		6954691CFA29A0E148798499 /* AIAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5878B855DF460B1993A6F951 /* AIAssistantView.swift */; };
 		6E1A7CD5DF8C681FAF3B3F2F /* DriverSQLite in Frameworks */ = {isa = PBXBuildFile; productRef = ACBF22324A2B9D92259BAD0E /* DriverSQLite */; };
 		76931DCF482EF85B8092BAEB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 104E7512875403F9412A2112 /* Assets.xcassets */; };
+		7D1FC756BD1520112D3B3B19 /* CellTransformBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14290E4CEC826DDEDF00D748 /* CellTransformBar.swift */; };
 		812536EF5D6DE14482802B46 /* ERDiagramView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C023139DFAB2B33FA2CDB3CA /* ERDiagramView.swift */; };
 		8F2631324A2CDA910D542F3C /* TableMetadataListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B1CC5C94C5DAA72558D375 /* TableMetadataListView.swift */; };
 		9688340DCE0CFD8DA2CA483D /* SchemaSidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F4FD741D9DF8E7F33E57205 /* SchemaSidebarView.swift */; };
@@ -34,6 +35,7 @@
 
 /* Begin PBXFileReference section */
 		104E7512875403F9412A2112 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		14290E4CEC826DDEDF00D748 /* CellTransformBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CellTransformBar.swift; sourceTree = "<group>"; };
 		362DAFAAD5CA12243AA7ACF3 /* SQLConsoleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLConsoleView.swift; sourceTree = "<group>"; };
 		3D299756FB9583222C9A73A5 /* SQLEditorTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLEditorTextView.swift; sourceTree = "<group>"; };
 		42B84E632723E7A896A3DC4A /* TableForgeKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = TableForgeKit; path = Packages/TableForgeKit; sourceTree = SOURCE_ROOT; };
@@ -161,6 +163,7 @@
 		C4FDB6B9EEE01A79D96BB6A3 /* DataGrid */ = {
 			isa = PBXGroup;
 			children = (
+				14290E4CEC826DDEDF00D748 /* CellTransformBar.swift */,
 				FF1077CA90CE589F710C9336 /* FastDataGridView.swift */,
 				5202AE48C17B8BABED4087B2 /* RowInspectorView.swift */,
 				C4145A83B9FC1E0C8515182F /* TableDataView.swift */,
@@ -298,6 +301,7 @@
 			files = (
 				6954691CFA29A0E148798499 /* AIAssistantView.swift in Sources */,
 				E2A31BB0B8AA1FCBB309960E /* AppState.swift in Sources */,
+				7D1FC756BD1520112D3B3B19 /* CellTransformBar.swift in Sources */,
 				E0C7418A962D420AC19171BA /* ConnectionSheet.swift in Sources */,
 				812536EF5D6DE14482802B46 /* ERDiagramView.swift in Sources */,
 				3CBE36572EEBEA15F3A07C96 /* FastDataGridView.swift in Sources */,

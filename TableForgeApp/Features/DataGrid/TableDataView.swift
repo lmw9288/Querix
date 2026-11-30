@@ -26,6 +26,8 @@ struct TableDataView: View {
     @State private var previewSQLText: String = ""
     @State private var showAddRowSheet: Bool = false
     @State private var selectedRowIndex: Int?
+    @State private var selectedCellColumn: String?
+    @State private var showCellTransformBar: Bool = true
     @State private var showRowInspector: Bool = false
 
     init(database: String?, tableName: String, isMySQLMultiDB: Bool = false) {
@@ -77,6 +79,11 @@ struct TableDataView: View {
                         },
                         onSelectRow: { rowIdx in
                             selectedRowIndex = rowIdx
+                        },
+                        onSelectCell: { rowIdx, columnName in
+                            selectedRowIndex = rowIdx
+                            selectedCellColumn = columnName
+                            showCellTransformBar = true
                         }
                     )
 
@@ -104,6 +111,36 @@ struct TableDataView: View {
                 Text("No data loaded.")
                     .foregroundStyle(.secondary)
                 Spacer()
+            }
+
+            if let result,
+               showCellTransformBar,
+               let rowIdx = selectedRowIndex,
+               let colName = selectedCellColumn,
+               rowIdx >= 0,
+               rowIdx < result.rows.count,
+               let colIdx = result.columns.firstIndex(where: { $0.name == colName }),
+               colIdx < result.rows[rowIdx].count {
+                let colMeta = result.columns[colIdx]
+                let cellValue = pendingChanges.effectiveValue(
+                    rowIndex: rowIdx,
+                    column: colName,
+                    original: result.rows[rowIdx][colIdx]
+                )
+                let gridEditable = result.isEditable && !appState.isReadOnlyEffective && !pendingChanges.isRowMarkedForDelete(rowIdx)
+                Divider()
+                CellTransformBar(
+                    rowIndex: rowIdx,
+                    column: colMeta,
+                    value: cellValue,
+                    isEditable: gridEditable,
+                    onApplyValue: { newValue in
+                        stageCellEdit(rowIndex: rowIdx, columnName: colName, newValue: newValue)
+                    },
+                    onClose: {
+                        showCellTransformBar = false
+                    }
+                )
             }
 
             if !pendingChanges.isEmpty {
@@ -175,6 +212,14 @@ struct TableDataView: View {
                     Label("Add Row", systemImage: "plus")
                 }
             }
+
+            Button {
+                showCellTransformBar.toggle()
+            } label: {
+                Label("Transform", systemImage: "wand.and.stars")
+            }
+            .disabled(result == nil || selectedRowIndex == nil || selectedCellColumn == nil)
+            .help("Toggle Cell Data Converter")
 
             Button {
                 showRowInspector.toggle()
