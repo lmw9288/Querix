@@ -233,6 +233,9 @@ public actor ProfileStore {
     private let savedQueriesFileURL: URL
     private let sessionsFileURL: URL
     private let maskingRulesFileURL: URL
+    private let undoSnapshotsFileURL: URL
+    private let changeTicketsFileURL: URL
+    private let sqlLocalHistoryFileURL: URL
     private let historyDB: HistorySQLiteStore
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
@@ -253,6 +256,9 @@ public actor ProfileStore {
         self.savedQueriesFileURL = resolvedDir.appendingPathComponent("saved_queries.json")
         self.sessionsFileURL = resolvedDir.appendingPathComponent("workspace_sessions.json")
         self.maskingRulesFileURL = resolvedDir.appendingPathComponent("masking_rules.json")
+        self.undoSnapshotsFileURL = resolvedDir.appendingPathComponent("row_undo_snapshots.json")
+        self.changeTicketsFileURL = resolvedDir.appendingPathComponent("change_tickets.json")
+        self.sqlLocalHistoryFileURL = resolvedDir.appendingPathComponent("sql_local_history.json")
         self.historyDB = HistorySQLiteStore(databaseURL: resolvedDir.appendingPathComponent("history.sqlite"))
 
         let enc = JSONEncoder()
@@ -370,6 +376,45 @@ public actor ProfileStore {
         try ensureDirectoryExists()
         let data = try encoder.encode(sessions)
         try data.write(to: sessionsFileURL, options: .atomic)
+    }
+
+    public func loadUndoSnapshots() throws -> [RowUndoSnapshot] {
+        guard FileManager.default.fileExists(atPath: undoSnapshotsFileURL.path) else { return [] }
+        let data = try Data(contentsOf: undoSnapshotsFileURL)
+        return try decoder.decode([RowUndoSnapshot].self, from: data)
+    }
+
+    public func saveUndoSnapshots(_ snapshots: [RowUndoSnapshot]) throws {
+        try ensureDirectoryExists()
+        let clipped = Array(snapshots.prefix(100))
+        let data = try encoder.encode(clipped)
+        try data.write(to: undoSnapshotsFileURL, options: .atomic)
+    }
+
+    public func loadChangeTickets() throws -> [ChangeTicket] {
+        guard FileManager.default.fileExists(atPath: changeTicketsFileURL.path) else { return [] }
+        let data = try Data(contentsOf: changeTicketsFileURL)
+        return try decoder.decode([ChangeTicket].self, from: data)
+    }
+
+    public func saveChangeTickets(_ tickets: [ChangeTicket]) throws {
+        try ensureDirectoryExists()
+        let clipped = Array(tickets.prefix(100))
+        let data = try encoder.encode(clipped)
+        try data.write(to: changeTicketsFileURL, options: .atomic)
+    }
+
+    public func loadSQLLocalHistory() throws -> [SQLLocalHistoryEntry] {
+        guard FileManager.default.fileExists(atPath: sqlLocalHistoryFileURL.path) else { return [] }
+        let data = try Data(contentsOf: sqlLocalHistoryFileURL)
+        return try decoder.decode([SQLLocalHistoryEntry].self, from: data)
+    }
+
+    public func saveSQLLocalHistory(_ entries: [SQLLocalHistoryEntry]) throws {
+        try ensureDirectoryExists()
+        let clipped = Array(entries.prefix(500))
+        let data = try encoder.encode(clipped)
+        try data.write(to: sqlLocalHistoryFileURL, options: .atomic)
     }
 
     private func ensureDirectoryExists() throws {

@@ -27,6 +27,8 @@ public struct AgentRuntimeContext: Sendable {
     public let activeTabSummary: String?
     public let pinnedTables: [String]
     public let pinnedSchemaText: String?
+    public let maskQueryResultsForLLM: Bool
+    public let maskingRules: [DataMaskingRule]
 
     public init(
         dialectKind: DatabaseKind,
@@ -37,7 +39,9 @@ public struct AgentRuntimeContext: Sendable {
         isProduction: Bool = false,
         activeTabSummary: String? = nil,
         pinnedTables: [String] = [],
-        pinnedSchemaText: String? = nil
+        pinnedSchemaText: String? = nil,
+        maskQueryResultsForLLM: Bool = false,
+        maskingRules: [DataMaskingRule] = DataMaskingEngine.defaultRules
     ) {
         self.dialectKind = dialectKind
         self.databaseName = databaseName
@@ -48,6 +52,8 @@ public struct AgentRuntimeContext: Sendable {
         self.activeTabSummary = activeTabSummary
         self.pinnedTables = pinnedTables
         self.pinnedSchemaText = pinnedSchemaText
+        self.maskQueryResultsForLLM = maskQueryResultsForLLM
+        self.maskingRules = maskingRules
     }
 }
 

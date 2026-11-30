@@ -255,7 +255,10 @@ public struct DatabaseAgentToolbox: Sendable {
                     executionTimeMs: result.executionTimeMs,
                     executedSQL: singleSQL
                 )
-                let formatted = formatResultForLLM(result, maxRows: maxModelRows)
+                let outboundResult = context.maskQueryResultsForLLM
+                    ? DataMaskingEngine.mask(result: result, rules: context.maskingRules)
+                    : result
+                let formatted = formatResultForLLM(outboundResult, maxRows: maxModelRows)
                 return finish(
                     output: formatted,
                     outputSummary: "\(result.rows.count) row(s) in \(String(format: "%.1f", result.executionTimeMs)) ms",

@@ -569,3 +569,69 @@ private struct OllamaTagsResponse: Decodable {
     }
     let models: [ModelItem]
 }
+
+public struct DiscoveredLocalModel: Identifiable, Sendable, Hashable {
+    public var id: String { "\(provider):\(endpointURL):\(modelName)" }
+    public let provider: String
+    public let endpointURL: String
+    public let modelName: String
+
+    public init(provider: String, endpointURL: String, modelName: String) {
+        self.provider = provider
+        self.endpointURL = endpointURL
+        self.modelName = modelName
+    }
+}
+
+public enum LocalLLMDetector {
+    /// Probes local Ollama (11434) and LM Studio (1234) endpoints with a short timeout.
+    public static func discover() async -> [DiscoveredLocalModel] {
+        await withTaskGroup(of: [DiscoveredLocalModel].self) { group in
+            group.addTask { await probeOllama() }
+            group.addTask { await probeLMStudio() }
+            var merged: [DiscoveredLocalModel] = []
+            for await batch in group {
+                merged.append(contentsOf: batch)
+            }
+            return merged
+        }
+    }
+
+    private static func probeOllama() async -> [DiscoveredLocalModel] {
+        guard let url = URL(string: "http://127.0.0.1:11434/api/tags") else { return [] }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.5
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(OllamaTagsResponse.self, from: data) else {
+            return []
+        }
+        return decoded.models.map {
+            DiscoveredLocalModel(
+                provider: "Ollama",
+                endpointURL: "http://127.0.0.1:11434/v1/chat/completions",
+                modelName: $0.name
+            )
+        }
+    }
+
+    private static func probeLMStudio() async -> [DiscoveredLocalModel] {
+        guard let url = URL(string: "http://127.0.0.1:1234/v1/models") else { return [] }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.5
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(OpenAIModelsResponse.self, from: data) else {
+            return []
+        }
+        return decoded.data.map {
+            DiscoveredLocalModel(
+                provider: "LM Studio",
+                endpointURL: "http://127.0.0.1:1234/v1/chat/completions",
+                modelName: $0.id
+            )
+        }
+    }
+}

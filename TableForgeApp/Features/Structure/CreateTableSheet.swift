@@ -22,7 +22,8 @@ struct CreateTableSheet: View {
         case .sqlite: return ["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC"]
         case .mysql: return ["BIGINT", "INT", "VARCHAR(255)", "TEXT", "DOUBLE", "DECIMAL(10,2)", "TINYINT(1)", "DATETIME", "JSON"]
         case .postgresql, .duckdb: return ["BIGINT", "INTEGER", "TEXT", "VARCHAR(255)", "DOUBLE PRECISION", "NUMERIC(10,2)", "BOOLEAN", "TIMESTAMPTZ", "JSONB", "UUID"]
-        case .redis: return ["TEXT", "INTEGER", "DOUBLE"]
+        case .clickhouse: return ["UInt64", "Int64", "Int32", "String", "Float64", "Decimal(10,2)", "Bool", "DateTime", "UUID"]
+        case .redis, .mongodb: return ["TEXT", "INTEGER", "DOUBLE"]
         }
     }
 

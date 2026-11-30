@@ -7,19 +7,22 @@ public struct SSHConfigHostEntry: Identifiable, Sendable, Hashable {
     public var port: Int
     public var username: String
     public var identityFile: String?
+    public var proxyJump: String?
 
     public init(
         alias: String,
         hostName: String,
         port: Int = 22,
         username: String = "",
-        identityFile: String? = nil
+        identityFile: String? = nil,
+        proxyJump: String? = nil
     ) {
         self.alias = alias
         self.hostName = hostName
         self.port = port
         self.username = username
         self.identityFile = identityFile
+        self.proxyJump = proxyJump
     }
 }
 
@@ -37,6 +40,7 @@ public enum SSHConfigParser {
         var port = 22
         var username = ""
         var identityFile: String?
+        var proxyJump: String?
 
         func flush() {
             guard let alias = currentAlias, !alias.contains("*"), !alias.isEmpty else { return }
@@ -47,7 +51,8 @@ public enum SSHConfigParser {
                     hostName: resolvedHost,
                     port: port,
                     username: username,
-                    identityFile: identityFile
+                    identityFile: identityFile,
+                    proxyJump: proxyJump
                 )
             )
         }
@@ -69,6 +74,7 @@ public enum SSHConfigParser {
                 port = 22
                 username = ""
                 identityFile = nil
+                proxyJump = nil
             case "hostname":
                 hostName = value
             case "port":
@@ -77,6 +83,8 @@ public enum SSHConfigParser {
                 username = value
             case "identityfile":
                 identityFile = value
+            case "proxyjump":
+                proxyJump = value
             default:
                 break
             }

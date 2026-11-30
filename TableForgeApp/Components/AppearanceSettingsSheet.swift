@@ -7,7 +7,7 @@ struct AppearanceSettingsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Label(appState.t("外观与排版设置", "Appearance & Typography"), systemImage: "paintbrush")
+                Label(appState.t("外观、查询安全与 AI 隐私设置", "Appearance, Query Safety & AI Privacy"), systemImage: "paintbrush")
                     .font(.headline)
                 Spacer()
                 Button(appState.t("完成", "Done")) { dismiss() }
@@ -73,10 +73,45 @@ struct AppearanceSettingsSheet: View {
                         )
                     }
                 }
+
+                Section(appState.t("安全护栏与 AI 出站脱敏", "Query Safety & AI Privacy")) {
+                    Picker(appState.t("无 LIMIT 查询默认安全截断", "Default Safe LIMIT for Unbounded SELECT"), selection: Binding(
+                        get: { appState.defaultQueryRowLimit },
+                        set: { appState.setDefaultQueryRowLimit($0) }
+                    )) {
+                        Text("500").tag(500)
+                        Text("1,000").tag(1000)
+                        Text("5,000").tag(5000)
+                        Text(appState.t("不限制", "Unlimited")).tag(0)
+                    }
+
+                    Toggle(
+                        appState.t("UPDATE / DELETE 执行前自动备份旧行 (Row Undo)", "Auto-Backup Rows Before UPDATE / DELETE (Row Undo)"),
+                        isOn: Binding(
+                            get: { appState.enableAutoRowUndoBackup },
+                            set: { appState.setEnableAutoRowUndoBackup($0) }
+                        )
+                    )
+
+                    Toggle(
+                        appState.t("AI 查询结果出站前强制脱敏（不向云端模型泄露明文）", "Mask Query Results Before Sending to LLM"),
+                        isOn: Binding(
+                            get: { appState.maskQueryResultsForLLM },
+                            set: { appState.setMaskQueryResultsForLLM($0) }
+                        )
+                    )
+                }
+
+                Section(appState.t("常用快捷键速查", "Keyboard Shortcuts")) {
+                    LabeledContent("⌘N / ⇧⌘N", value: appState.t("新建连接 / 新建独立工作区窗口", "New Connection / New Window"))
+                    LabeledContent("⌘T / ⌘P", value: appState.t("新建 SQL 页签 / 快速跳转表或命令", "New SQL Tab / Quick Open Palette"))
+                    LabeledContent("⌘↩ / ⇧⌘↩", value: appState.t("执行当前语句 / 执行全部语句", "Run Current Statement / Run All"))
+                    LabeledContent("⌘F / ⌘/", value: appState.t("查找替换 / 注释切换；Tab 展开 sf, selc, agg, lj, cte", "Find & Replace / Comment; Tab expands sf, selc, lj, cte"))
+                }
             }
             .formStyle(.grouped)
         }
         .padding()
-        .frame(width: 480, height: 370)
+        .frame(width: 560, height: 560)
     }
 }

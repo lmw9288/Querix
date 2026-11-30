@@ -30,7 +30,9 @@ struct ConnectionSheet: View {
     @State private var sshPort: String = "22"
     @State private var sshUsername: String = ""
     @State private var sshKeyPath: String = ""
+    @State private var sshProxyJump: String = ""
     @State private var sshSecret: String = ""
+    @State private var queryTimeoutSeconds: String = ""
     @State private var sshConfigHosts: [SSHConfigHostEntry] = []
     @State private var groupName: String = ""
     @State private var tags: [String] = []
@@ -66,6 +68,8 @@ struct ConnectionSheet: View {
             _sshPort = State(initialValue: p.sshTunnel.map { String($0.port) } ?? "22")
             _sshUsername = State(initialValue: p.sshTunnel?.username ?? "")
             _sshKeyPath = State(initialValue: p.sshTunnel?.privateKeyPath ?? "")
+            _sshProxyJump = State(initialValue: p.sshTunnel?.proxyJump ?? "")
+            _queryTimeoutSeconds = State(initialValue: p.queryTimeoutSeconds.map(String.init) ?? "")
             _groupName = State(initialValue: p.groupName ?? "")
             _tags = State(initialValue: p.tags)
         } else {
@@ -241,6 +245,8 @@ struct ConnectionSheet: View {
                                 Button("...") { pickFileInto($sslClientKeyPath) }
                             }
                         }
+
+                        TextField(appState.t("查询超时秒数（可选，如 30）", "Query Timeout Seconds (optional, e.g. 30)"), text: $queryTimeoutSeconds)
                     }
 
                     Section(appState.t("数据库（可选 • 支持多选）", "Databases (Optional • Multi-Select)")) {
@@ -326,6 +332,7 @@ struct ConnectionSheet: View {
                                             sshPort = String(entry.port)
                                             if !entry.username.isEmpty { sshUsername = entry.username }
                                             if let key = entry.identityFile { sshKeyPath = key }
+                                            if let jump = entry.proxyJump { sshProxyJump = jump }
                                         }
                                     }
                                 } label: {
@@ -343,6 +350,7 @@ struct ConnectionSheet: View {
                                 TextField(appState.t("私钥路径（可选）", "Private Key (Optional)"), text: $sshKeyPath, prompt: Text("~/.ssh/id_ed25519"))
                                 Button(appState.t("浏览...", "Browse...")) { pickSSHKeyFile() }
                             }
+                            TextField(appState.t("ProxyJump 多跳跳板（可选）", "ProxyJump Bastion (Optional, user@jump)"), text: $sshProxyJump)
                             SecureField(appState.t("SSH 密码 / 私钥密码短语（可选，加密保存）", "SSH Password / Passphrase (Optional, Encrypted)"), text: $sshSecret)
                         }
                     }
@@ -458,7 +466,8 @@ struct ConnectionSheet: View {
             return !filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         let hasHost = !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasUser = kind == .redis || !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let userOptional = (kind == .redis || kind == .clickhouse || kind == .mongodb)
+        let hasUser = userOptional || !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if useSSHTunnel {
             return hasHost && hasUser
                 && !sshHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -479,7 +488,8 @@ struct ConnectionSheet: View {
                 port: Int(sshPort) ?? 22,
                 username: sshUsername.trimmingCharacters(in: .whitespacesAndNewlines),
                 privateKeyPath: sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines),
-                usesPassphraseOrPassword: !sshSecret.trimmingCharacters(in: .newlines).isEmpty
+                usesPassphraseOrPassword: !sshSecret.trimmingCharacters(in: .newlines).isEmpty,
+                proxyJump: sshProxyJump.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : sshProxyJump.trimmingCharacters(in: .whitespacesAndNewlines)
             )
             : nil
 
@@ -501,6 +511,7 @@ struct ConnectionSheet: View {
             sslClientCertPath: sslClientCertPath,
             sslClientKeyPath: sslClientKeyPath,
             sshTunnel: tunnelConfig,
+            queryTimeoutSeconds: Int(queryTimeoutSeconds.trimmingCharacters(in: .whitespacesAndNewlines)),
             groupName: groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : groupName,
             tags: tags,
             createdAt: existingProfile?.createdAt ?? Date(),

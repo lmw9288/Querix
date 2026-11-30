@@ -27,6 +27,10 @@ struct QuickOpenPalette: View {
         case dataMasking
         case auditLog
         case databaseDump
+        case rowUndo
+        case schemaLinter
+        case visualQueryBuilder
+        case mcpSetup
     }
 
     private struct PaletteItem: Identifiable {
@@ -278,6 +282,45 @@ struct QuickOpenPalette: View {
 
         list.append(
             PaletteItem(
+                id: "cmd.row_undo",
+                title: appState.t("行级闪回备份与变更单", "Row Undo Snapshots & Change Tickets"),
+                subtitle: appState.t("安全护栏", "Security"),
+                icon: "clock.arrow.2.circlepath",
+                target: .rowUndo
+            )
+        )
+        if appState.activeConnection != nil {
+            list.append(
+                PaletteItem(
+                    id: "cmd.schema_linter",
+                    title: appState.t("结构巡检与索引建议", "Schema Linter & Index Advisor"),
+                    subtitle: appState.t("性能与规范", "Performance"),
+                    icon: "checkmark.shield",
+                    target: .schemaLinter
+                )
+            )
+            list.append(
+                PaletteItem(
+                    id: "cmd.visual_query_builder",
+                    title: appState.t("可视化查询构造器", "Visual Query Builder"),
+                    subtitle: appState.t("SQL 工程", "SQL Engineering"),
+                    icon: "square.grid.2x2",
+                    target: .visualQueryBuilder
+                )
+            )
+        }
+        list.append(
+            PaletteItem(
+                id: "cmd.mcp_setup",
+                title: appState.t("MCP Server 配置指南", "MCP Server Setup"),
+                subtitle: appState.t("AI 集成", "AI Integration"),
+                icon: "cable.connector",
+                target: .mcpSetup
+            )
+        )
+
+        list.append(
+            PaletteItem(
                 id: "cmd.appearance",
                 title: appState.t("外观、主题与字号设置", "Appearance & Typography Settings"),
                 subtitle: appState.t("设置", "Settings"),
@@ -358,6 +401,14 @@ struct QuickOpenPalette: View {
             appState.showAuditLogSheet = true
         case .databaseDump:
             appState.showDatabaseDumpSheet = true
+        case .rowUndo:
+            appState.showRowUndoSheet = true
+        case .schemaLinter:
+            appState.showSchemaLinterSheet = true
+        case .visualQueryBuilder:
+            appState.showVisualQueryBuilderSheet = true
+        case .mcpSetup:
+            appState.showMCPSetupSheet = true
         }
     }
 }

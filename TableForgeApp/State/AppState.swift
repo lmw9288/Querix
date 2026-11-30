@@ -7,6 +7,8 @@ import DriverPostgres
 import DriverMySQL
 import DriverRedis
 import DriverDuckDB
+import DriverClickHouse
+import DriverMongoDB
 import SecurityStore
 import AIAssistant
 
@@ -185,6 +187,11 @@ final class AppState {
     var showAuditLogSheet: Bool = false
     var showDataMaskingSheet: Bool = false
     var showDatabaseDumpSheet: Bool = false
+    var showRowUndoSheet: Bool = false
+    var showSchemaLinterSheet: Bool = false
+    var showVisualQueryBuilderSheet: Bool = false
+    var showMCPSetupSheet: Bool = false
+    var showChangeTicketsSheet: Bool = false
     var mockDataTarget: MockDataTarget?
     var objectDefinitionTarget: ObjectDefinitionTarget?
     var editingProfile: ConnectionProfile?
@@ -199,7 +206,29 @@ final class AppState {
         }
         return UserDefaults.standard.bool(forKey: "tableforge.masking_enabled")
     }()
+    var maskQueryResultsForLLM: Bool = {
+        if UserDefaults.standard.object(forKey: "tableforge.mask_llm_outbound") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "tableforge.mask_llm_outbound")
+    }()
+    var defaultQueryRowLimit: Int = {
+        if UserDefaults.standard.object(forKey: "tableforge.default_row_limit") == nil {
+            return 1000
+        }
+        return UserDefaults.standard.integer(forKey: "tableforge.default_row_limit")
+    }()
+    var enableAutoRowUndoBackup: Bool = {
+        if UserDefaults.standard.object(forKey: "tableforge.auto_row_undo") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "tableforge.auto_row_undo")
+    }()
     var auditEntries: [WriteAuditEntry] = []
+    var rowUndoSnapshots: [RowUndoSnapshot] = []
+    var changeTickets: [ChangeTicket] = []
+    var sqlLocalHistory: [SQLLocalHistoryEntry] = []
+    var workspaceScriptsFolderPath: String? = UserDefaults.standard.string(forKey: "tableforge.scripts_folder")
 
     var savedQueries: [SavedQuery] = []
     var workspaceSessions: [WorkspaceSessionSnapshot] = []
@@ -238,6 +267,8 @@ final class AppState {
     private let mysqlDriver = MySQLDriver()
     private let redisDriver = RedisDriver()
     private let duckdbDriver = DuckDBDriver()
+    private let clickhouseDriver = ClickHouseDriver()
+    private let mongoDriver = MongoDriver()
     private var consoleCounter = 1
 
     init() {
@@ -341,9 +372,158 @@ final class AppState {
             workspaceSessions = try await profileStore.loadWorkspaceSessions()
             maskingRules = try await profileStore.loadMaskingRules()
             auditEntries = await profileStore.loadAuditEntries(limit: 500)
+            rowUndoSnapshots = (try? await profileStore.loadUndoSnapshots()) ?? []
+            changeTickets = (try? await profileStore.loadChangeTickets()) ?? []
+            sqlLocalHistory = (try? await profileStore.loadSQLLocalHistory()) ?? []
         } catch {
             AppLogger.shared.error("AppState", "Failed to load initial data: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func setMaskQueryResultsForLLM(_ enabled: Bool) {
+        maskQueryResultsForLLM = enabled
+        UserDefaults.standard.set(enabled, forKey: "tableforge.mask_llm_outbound")
+    }
+
+    func setDefaultQueryRowLimit(_ limit: Int) {
+        defaultQueryRowLimit = max(0, limit)
+        UserDefaults.standard.set(defaultQueryRowLimit, forKey: "tableforge.default_row_limit")
+    }
+
+    func setEnableAutoRowUndoBackup(_ enabled: Bool) {
+        enableAutoRowUndoBackup = enabled
+        UserDefaults.standard.set(enabled, forKey: "tableforge.auto_row_undo")
+    }
+
+    func setWorkspaceScriptsFolder(_ path: String?) {
+        workspaceScriptsFolderPath = path
+        if let path {
+            UserDefaults.standard.set(path, forKey: "tableforge.scripts_folder")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "tableforge.scripts_folder")
+        }
+    }
+
+    func recordSQLLocalHistory(consoleID: UUID, sqlText: String, label: String = "Snapshot") async {
+        let trimmed = sqlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let latest = sqlLocalHistory.first(where: { $0.consoleID == consoleID }),
+           latest.sqlText == sqlText {
+            return
+        }
+        let entry = SQLLocalHistoryEntry(
+            consoleID: consoleID,
+            connectionID: activeProfile?.id,
+            sqlText: sqlText,
+            label: label
+        )
+        sqlLocalHistory.insert(entry, at: 0)
+        if sqlLocalHistory.count > 500 {
+            sqlLocalHistory = Array(sqlLocalHistory.prefix(500))
+        }
+        try? await profileStore.saveSQLLocalHistory(sqlLocalHistory)
+    }
+
+    func captureUndoBackupIfNeeded(database: String?, sql: String) async {
+        guard enableAutoRowUndoBackup,
+              let profile = activeProfile,
+              let conn = connection(for: database) else {
+            return
+        }
+        if let snapshot = await RowUndoBackupEngine.captureSnapshotIfApplicable(
+            connection: conn,
+            connectionID: profile.id,
+            connectionName: profile.name,
+            database: database,
+            sql: sql
+        ) {
+            rowUndoSnapshots.insert(snapshot, at: 0)
+            if rowUndoSnapshots.count > 100 {
+                rowUndoSnapshots = Array(rowUndoSnapshots.prefix(100))
+            }
+            try? await profileStore.saveUndoSnapshots(rowUndoSnapshots)
+        }
+    }
+
+    func saveChangeTicket(_ ticket: ChangeTicket) async {
+        changeTickets.insert(ticket, at: 0)
+        if changeTickets.count > 100 {
+            changeTickets = Array(changeTickets.prefix(100))
+        }
+        try? await profileStore.saveChangeTickets(changeTickets)
+    }
+
+    /// Zero-dependency instant query support when dropping `.csv`, `.json`, `.jsonl`, `.sqlite`, `.duckdb`, `.parquet` files!
+    func handleDroppedDataFiles(_ urls: [URL]) async {
+        guard let url = urls.first else { return }
+        let ext = url.pathExtension.lowercased()
+        if ["sqlite", "sqlite3", "db"].contains(ext) {
+            let p = ConnectionProfile(name: url.lastPathComponent, kind: .sqlite, filePath: url.path, groupName: "Dropped Files")
+            await saveProfile(p, password: nil)
+            await connect(to: p)
+            return
+        }
+        if ["duckdb", "ddb", "parquet"].contains(ext) {
+            let p = ConnectionProfile(name: url.lastPathComponent, kind: .duckdb, filePath: url.path, groupName: "Dropped Files")
+            await saveProfile(p, password: nil)
+            await connect(to: p)
+            return
+        }
+        if ["csv", "tsv", "json", "jsonl"].contains(ext) {
+            do {
+                let rawData = try Data(contentsOf: url)
+                let parsed: ParsedImportDataset
+                if ext == "json" || ext == "jsonl" {
+                    parsed = try CSVJSONImporter.parseJSON(rawData)
+                } else {
+                    let rawStr = String(data: rawData, encoding: .utf8) ?? ""
+                    parsed = try CSVJSONImporter.parseCSV(rawStr)
+                }
+                let tableName = url.deletingPathExtension().lastPathComponent
+                    .replacingOccurrences(of: "[^A-Za-z0-9_]", with: "_", options: .regularExpression)
+                let resolvedTable = tableName.isEmpty ? "imported_data" : tableName
+
+                let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                    ?? FileManager.default.temporaryDirectory
+                let dir = appSupport.appendingPathComponent("TableForge/DroppedFiles", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dbURL = dir.appendingPathComponent("\(resolvedTable)_\(Int(Date().timeIntervalSince1970)).sqlite")
+
+                let profile = ConnectionProfile(
+                    name: "File: \(url.lastPathComponent)",
+                    kind: .sqlite,
+                    environment: .development,
+                    filePath: dbURL.path,
+                    groupName: "Dropped Files"
+                )
+                let conn = try await sqliteDriver.connect(profile: profile, password: nil)
+                let drafts = parsed.columns.map { col in
+                    TableColumnDraft(name: col, dataType: "TEXT")
+                }
+                let createSQL = try TableCreateSQLBuilder.buildCreateTableSQL(
+                    table: resolvedTable,
+                    columns: drafts,
+                    dialect: conn.dialect,
+                    kind: .sqlite
+                )
+                let inserts = try CSVJSONImporter.buildInsertStatements(
+                    table: resolvedTable,
+                    targetColumns: parsed.columns,
+                    rows: parsed.rows,
+                    dialect: conn.dialect,
+                    batchSize: 200
+                )
+                _ = try await conn.executeBatch(statements: [createSQL] + inserts, inTransaction: true)
+                await conn.close()
+
+                await saveProfile(profile, password: nil)
+                await connect(to: profile)
+                openTableData(resolvedTable, database: "main")
+                statusMessage = t("已导入文件 \(url.lastPathComponent)（\(parsed.rows.count) 行）并直接打开查询", "Loaded \(url.lastPathComponent) (\(parsed.rows.count) rows) for instant SQL query")
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -1312,7 +1492,9 @@ final class AppState {
             isProduction: activeProfile?.environment == .production,
             activeTabSummary: includeTabContext ? activeTabContextSummary() : nil,
             pinnedTables: mentionedTables,
-            pinnedSchemaText: pinnedSchemaText
+            pinnedSchemaText: pinnedSchemaText,
+            maskQueryResultsForLLM: maskQueryResultsForLLM,
+            maskingRules: maskingRules
         )
         let toolbox = DatabaseAgentToolbox(context: ctx) { [weak self] db in
             await MainActor.run {
@@ -1545,8 +1727,22 @@ final class AppState {
                     isWaiting: waiting
                 )
             }
-        case .sqlite, .duckdb:
+        case .sqlite, .duckdb, .mongodb:
             return []
+        case .clickhouse:
+            let sql = "SELECT query_id, user, current_database, toString(round(elapsed, 2)) || 's', left(query, 180) FROM system.processes LIMIT 100;"
+            let res = try await conn.execute(sql: sql)
+            return res.rows.compactMap { row in
+                guard row.count >= 5 else { return nil }
+                return ServerActivityItem(
+                    pid: row[0].displayText,
+                    user: row[1].displayText,
+                    database: row[2].displayText,
+                    state: "running",
+                    durationText: row[3].displayText,
+                    query: row[4].displayText
+                )
+            }
         case .redis:
             let res = try await conn.execute(sql: "CLIENT LIST")
             let rawText = res.rows.first?.first?.displayText ?? ""
@@ -1569,17 +1765,32 @@ final class AppState {
     }
 
     func killServerSession(pid: String) async throws {
-        guard let profile = activeProfile, let conn = activeConnection, let pidInt = Int64(pid) else { return }
+        guard let profile = activeProfile, let conn = activeConnection else { return }
         switch profile.kind {
         case .mysql:
-            _ = try await conn.execute(sql: "KILL \(pidInt);")
+            if let pidInt = Int64(pid) { _ = try await conn.execute(sql: "KILL \(pidInt);") }
         case .postgresql:
-            _ = try await conn.execute(sql: "SELECT pg_terminate_backend(\(pidInt));")
+            if let pidInt = Int64(pid) { _ = try await conn.execute(sql: "SELECT pg_terminate_backend(\(pidInt));") }
         case .redis:
-            _ = try await conn.execute(sql: "CLIENT KILL ID \(pidInt)")
-        case .sqlite, .duckdb:
+            if let pidInt = Int64(pid) { _ = try await conn.execute(sql: "CLIENT KILL ID \(pidInt)") }
+        case .clickhouse:
+            _ = try await conn.execute(sql: "KILL QUERY WHERE query_id = \(conn.dialect.formatLiteral(.text(pid))) SYNC")
+        case .sqlite, .duckdb, .mongodb:
             break
         }
+    }
+
+    func streamExportTableToURL(database: String?, tableName: String, format: ExportFormat, destinationURL: URL) async throws -> Int {
+        guard let conn = connection(for: database) else {
+            throw DatabaseError.closed
+        }
+        return try await StreamingExporter.streamExportTable(
+            connection: conn,
+            database: database,
+            tableName: tableName,
+            format: format,
+            destinationURL: destinationURL
+        )
     }
 
     func fetchSQLiteMaintenanceInfo() async throws -> SQLiteMaintenanceInfo {
@@ -1689,7 +1900,11 @@ final class AppState {
                 _ = try? await conn.execute(sql: "USE \(conn.dialect.quoteIdentifier(db));")
             }
             let stmts = SQLStatementSplitter.split(finalSQL)
-            let affected = try await conn.executeBatch(statements: stmts.isEmpty ? [finalSQL] : stmts, inTransaction: true)
+            let effectiveStmts = stmts.isEmpty ? [finalSQL] : stmts
+            for s in effectiveStmts {
+                await captureUndoBackupIfNeeded(database: proposal.database, sql: s)
+            }
+            let affected = try await conn.executeBatch(statements: effectiveStmts, inTransaction: true)
             agentMessages[msgIdx].proposals[propIdx].sql = finalSQL
             agentMessages[msgIdx].proposals[propIdx].status = .executed(affectedRows: affected)
             statusMessage = "Agent mutation applied (\(affected) affected rows)"
@@ -1832,6 +2047,10 @@ final class AppState {
             return redisDriver
         case .duckdb:
             return duckdbDriver
+        case .clickhouse:
+            return clickhouseDriver
+        case .mongodb:
+            return mongoDriver
         }
     }
 }

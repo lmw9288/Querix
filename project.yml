@@ -29,6 +29,10 @@ targets:
       - package: TableForgeKit
         product: DriverDuckDB
       - package: TableForgeKit
+        product: DriverClickHouse
+      - package: TableForgeKit
+        product: DriverMongoDB
+      - package: TableForgeKit
         product: SecurityStore
       - package: TableForgeKit
         product: AIAssistant

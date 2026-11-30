@@ -534,11 +534,77 @@ struct TableForgeCoreTests {
         let upsertMySQL = ResultExporter.export(result: sampleResult, format: .sqlUpsert, tableName: "users", primaryKeys: ["id"], dialect: TestDialect(), kind: .mysql)
         #expect(upsertMySQL.contains("ON DUPLICATE KEY UPDATE"))
 
-        // 6. URI parsing for redis & duckdb
+        // 6. URI parsing for redis, duckdb, clickhouse, mongodb
         let redisURI = ParsedConnectionURI.parse("rediss://user:pw@cache.local:6380/2")
         #expect(redisURI?.kind == .redis)
         #expect(redisURI?.useSSL == true)
         #expect(redisURI?.port == 6380)
         #expect(ParsedConnectionURI.parse("/tmp/events.parquet")?.kind == .duckdb)
+        #expect(ParsedConnectionURI.parse("clickhouse://default@ch.local:8123/analytics")?.kind == .clickhouse)
+        #expect(ParsedConnectionURI.parse("mongodb://root:pass@mongo.local:27017/app")?.kind == .mongodb)
+    }
+
+    @Test("RowUndoBackupEngine, SchemaLinterEngine, SmartLimit, LiveTemplates, and ProxyJump")
+    func enterpriseCoreHelpers() throws {
+        // 1. RowUndoBackupEngine
+        let delTarget = RowUndoBackupEngine.parseTarget(from: "DELETE FROM orders WHERE status = 'void';")
+        #expect(delTarget?.verb == "DELETE")
+        #expect(delTarget?.tableName == "orders")
+        let backupSQL = RowUndoBackupEngine.buildBackupSelectSQL(target: delTarget!, schema: nil, dialect: TestDialect(), maxRows: 500)
+        #expect(backupSQL == "SELECT * FROM \"orders\" WHERE status = 'void' LIMIT 500;")
+        let restoreSQL = RowUndoBackupEngine.buildRestoreSQL(
+            target: delTarget!,
+            schema: nil,
+            result: QueryResult(
+                columns: [ColumnMetadata(name: "id", isPrimaryKey: true), ColumnMetadata(name: "total")],
+                rows: [[.integer(99), .real(12.5)]]
+            ),
+            primaryKeys: ["id"],
+            dialect: TestDialect()
+        )
+        #expect(restoreSQL == "INSERT INTO \"orders\" (\"id\", \"total\") VALUES (99, 12.5);")
+
+        // 2. SchemaLinterEngine
+        let structures = [
+            TableStructure(
+                name: "audit_logs",
+                columns: [ColumnMetadata(name: "msg", declaredType: "TEXT")]
+            ),
+            TableStructure(
+                name: "order_items",
+                columns: [
+                    ColumnMetadata(name: "id", declaredType: "INT", isPrimaryKey: true),
+                    ColumnMetadata(name: "order_id", declaredType: "INT")
+                ],
+                indexes: [
+                    IndexMetadata(name: "idx_order_id", isUnique: false, columns: ["order_id"]),
+                    IndexMetadata(name: "idx_order_id_created", isUnique: false, columns: ["order_id", "id"])
+                ],
+                foreignKeys: [
+                    ForeignKeyMetadata(fromColumn: "order_id", toTable: "orders", toColumn: "id", onUpdate: "NO ACTION", onDelete: "CASCADE")
+                ]
+            )
+        ]
+        let findings = SchemaLinterEngine.analyze(structures: structures, dialect: TestDialect())
+        #expect(findings.contains(where: { $0.ruleCode == "MISSING_PK" && $0.tableName == "audit_logs" }))
+        #expect(findings.contains(where: { $0.ruleCode == "REDUNDANT_INDEX" && $0.tableName == "order_items" }))
+
+        // 3. Smart Limit & Live Templates
+        let limited = SQLSmartLimitAndTemplates.applyDefaultRowLimitIfNeeded(sql: "SELECT * FROM users;", defaultLimit: 1000, kind: .postgresql)
+        #expect(limited.wasAutoLimited)
+        #expect(limited.sql == "SELECT * FROM users LIMIT 1000;")
+        let alreadyLimited = SQLSmartLimitAndTemplates.applyDefaultRowLimitIfNeeded(sql: "SELECT * FROM users LIMIT 10;", defaultLimit: 1000, kind: .postgresql)
+        #expect(!alreadyLimited.wasAutoLimited)
+        #expect(SQLSmartLimitAndTemplates.expandAbbreviation("sf")?.contains("SELECT *") == true)
+
+        // 4. SSH ProxyJump parse
+        let jumpCfg = """
+        Host internal-db
+            HostName 10.2.0.9
+            User admin
+            ProxyJump bastion.corp:22
+        """
+        let parsedHosts = SSHConfigParser.parse(jumpCfg)
+        #expect(parsedHosts.first?.proxyJump == "bastion.corp:22")
     }
 }

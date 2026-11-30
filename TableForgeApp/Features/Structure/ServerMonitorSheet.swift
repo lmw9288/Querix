@@ -1,11 +1,22 @@
 import SwiftUI
+import Charts
 import TableForgeCore
 
 struct ServerMonitorSheet: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
 
+    enum MonitorTab: String, CaseIterable, Identifiable {
+        case processes = "Processes"
+        case metrics = "Live Metrics"
+        case locks = "Lock Waits"
+        var id: String { rawValue }
+    }
+
+    @State private var selectedTab: MonitorTab = .processes
     @State private var activities: [ServerActivityItem] = []
+    @State private var lockWaits: [LockWaitItem] = []
+    @State private var metricsHistory: [ServerMetricsSample] = []
     @State private var sqliteInfo: SQLiteMaintenanceInfo?
     @State private var maintenanceOutput: String?
     @State private var isLoading: Bool = false
@@ -18,7 +29,7 @@ struct ServerMonitorSheet: View {
                 Label(
                     appState.activeProfile?.kind == .sqlite
                         ? appState.t("SQLite 维护与健康检查", "SQLite Maintenance & Health")
-                        : appState.t("活跃会话与进程监控", "Server Activity & Processes"),
+                        : appState.t("服务器监控、实时趋势与锁等待", "Server Monitor, Metrics & Lock Waits"),
                     systemImage: "waveform.path.ecg"
                 )
                 .font(.headline)
@@ -26,7 +37,15 @@ struct ServerMonitorSheet: View {
                 Spacer()
 
                 if appState.activeProfile?.kind != .sqlite {
-                    Toggle(appState.t("每 3 秒自动刷新", "Auto-Refresh (3s)"), isOn: $autoRefresh)
+                    Picker("", selection: $selectedTab) {
+                        Text(appState.t("进程列表", "Processes")).tag(MonitorTab.processes)
+                        Text(appState.t("实时指标", "Live Metrics")).tag(MonitorTab.metrics)
+                        Text(appState.t("锁等待 (\(lockWaits.count))", "Locks (\(lockWaits.count))")).tag(MonitorTab.locks)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 270)
+
+                    Toggle(appState.t("3s 自动刷新", "Auto (3s)"), isOn: $autoRefresh)
                         .toggleStyle(.checkbox)
                 }
 
@@ -54,10 +73,17 @@ struct ServerMonitorSheet: View {
             if appState.activeProfile?.kind == .sqlite {
                 sqliteMaintenancePane
             } else {
-                serverProcessPane
+                switch selectedTab {
+                case .processes:
+                    serverProcessPane
+                case .metrics:
+                    liveMetricsPane
+                case .locks:
+                    lockWaitsPane
+                }
             }
         }
-        .frame(width: 820, height: 500)
+        .frame(width: 860, height: 540)
         .onAppear {
             Task { await reload() }
         }
@@ -68,6 +94,101 @@ struct ServerMonitorSheet: View {
                 if !Task.isCancelled {
                     await reload()
                 }
+            }
+        }
+    }
+
+    private var liveMetricsPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            let latest = metricsHistory.last
+            HStack(spacing: 12) {
+                metricCard(appState.t("总会话", "Total Sessions"), value: "\(latest?.totalSessions ?? activities.count)")
+                metricCard(appState.t("活跃查询", "Active Queries"), value: "\(latest?.activeSessions ?? 0)")
+                metricCard(appState.t("锁/事件等待", "Waiting"), value: "\(latest?.waitingSessions ?? 0)")
+                if let hit = latest?.cacheHitRatio {
+                    metricCard(appState.t("缓存命中率", "Cache Hit Ratio"), value: String(format: "%.2f%%", hit))
+                }
+            }
+
+            if metricsHistory.isEmpty {
+                ContentUnavailableView(
+                    appState.t("点击刷新或开启 3s 自动刷新收集指标趋势", "Click Refresh or enable 3s Auto-Refresh to plot metrics"),
+                    systemImage: "chart.xyaxis.line"
+                )
+            } else {
+                Chart {
+                    ForEach(metricsHistory) { sample in
+                        LineMark(
+                            x: .value("Time", sample.timestamp),
+                            y: .value("Count", sample.activeSessions),
+                            series: .value("Metric", appState.t("活跃", "Active"))
+                        )
+                        .foregroundStyle(.blue)
+                        .interpolationMethod(.catmullRom)
+
+                        LineMark(
+                            x: .value("Time", sample.timestamp),
+                            y: .value("Count", sample.waitingSessions),
+                            series: .value("Metric", appState.t("等待", "Waiting"))
+                        )
+                        .foregroundStyle(.orange)
+                        .interpolationMethod(.catmullRom)
+                    }
+                }
+                .chartLegend(position: .top)
+                .frame(height: 290)
+                .padding()
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+            Spacer()
+        }
+        .padding()
+    }
+
+    private var lockWaitsPane: some View {
+        Group {
+            if lockWaits.isEmpty {
+                ContentUnavailableView(
+                    appState.t("当前没有阻塞锁等待", "No Blocking Lock Waits"),
+                    systemImage: "lock.open.fill",
+                    description: Text(appState.t("当发生行锁/表锁阻塞时，会在此列出阻塞源 PID 与被阻塞 SQL。", "When blocking locks occur, the blocker PID and waiting queries appear here."))
+                )
+            } else {
+                List(lockWaits) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label("Blocking PID \(item.blockingPID) (\(item.blockingUser))", systemImage: "hand.raised.fill")
+                                .font(.caption.bold())
+                                .foregroundStyle(.red)
+                            Image(systemName: "arrow.right")
+                                .font(.caption2)
+                            Text("Waiting PID \(item.waitingPID) (\(item.waitingUser))")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            if !item.lockDetail.isEmpty {
+                                Text(item.lockDetail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button(appState.t("终止阻塞源", "Kill Blocker"), role: .destructive) {
+                                Task { await killSession(pid: item.blockingPID) }
+                            }
+                            .controlSize(.mini)
+                            .disabled(appState.isReadOnlyEffective)
+                        }
+                        Text("Blocking SQL: \(item.blockingQuery)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .lineLimit(2)
+                        Text("Waiting SQL:  \(item.waitingQuery)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    .padding(.vertical, 4)
+                }
+                .listStyle(.bordered)
             }
         }
     }
@@ -207,6 +328,13 @@ struct ServerMonitorSheet: View {
                 sqliteInfo = try await appState.fetchSQLiteMaintenanceInfo()
             } else {
                 activities = try await appState.fetchServerActivity()
+                if let conn = appState.activeConnection {
+                    lockWaits = (try? await conn.fetchLockWaits()) ?? []
+                    if let sample = try? await conn.fetchServerMetrics() {
+                        metricsHistory.append(sample)
+                        if metricsHistory.count > 40 { metricsHistory.removeFirst() }
+                    }
+                }
             }
         } catch {
             errorMessage = error.localizedDescription

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import TableForgeCore
 
 struct WorkspaceView: View {
@@ -120,10 +121,23 @@ struct WorkspaceView: View {
                     Button(appState.t("写操作审计流水...", "Write Audit Log...")) {
                         appState.showAuditLogSheet = true
                     }
+                    Button(appState.t("行级闪回备份与变更单...", "Row Undo & Change Tickets...")) {
+                        appState.showRowUndoSheet = true
+                    }
                     if appState.activeConnection != nil {
+                        Button(appState.t("结构巡检与索引建议...", "Schema Linter & Index Advisor...")) {
+                            appState.showSchemaLinterSheet = true
+                        }
+                        Button(appState.t("可视化查询构造器...", "Visual Query Builder...")) {
+                            appState.showVisualQueryBuilderSheet = true
+                        }
                         Button(appState.t("备份导出与跨库迁移...", "Backup Dump & Migrate...")) {
                             appState.showDatabaseDumpSheet = true
                         }
+                    }
+                    Divider()
+                    Button(appState.t("MCP Server 配置指南...", "MCP Server Setup...")) {
+                        appState.showMCPSetupSheet = true
                     }
                 } label: {
                     Label(appState.language == .zhHans ? "中文" : "EN", systemImage: "globe")
@@ -233,6 +247,32 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $state.showDatabaseDumpSheet) {
             DatabaseDumpSheet()
+        }
+        .sheet(isPresented: $state.showRowUndoSheet) {
+            RowUndoSheet()
+        }
+        .sheet(isPresented: $state.showSchemaLinterSheet) {
+            SchemaLinterSheet()
+        }
+        .sheet(isPresented: $state.showVisualQueryBuilderSheet) {
+            VisualQueryBuilderSheet()
+        }
+        .sheet(isPresented: $state.showMCPSetupSheet) {
+            MCPSetupSheet()
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            Task { @MainActor in
+                var urls: [URL] = []
+                for provider in providers {
+                    if let url = await loadDroppedFileURL(from: provider) {
+                        urls.append(url)
+                    }
+                }
+                if !urls.isEmpty {
+                    await appState.handleDroppedDataFiles(urls)
+                }
+            }
+            return true
         }
         .sheet(item: $state.mockDataTarget) { target in
             MockDataGeneratorSheet(database: target.database, tableName: target.tableName)
@@ -516,6 +556,31 @@ struct WorkspaceView: View {
         case .system: return nil
         case .light: return .light
         case .dark: return .dark
+        }
+    }
+
+    private func loadDroppedFileURL(from provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    if let data = item as? Data,
+                       let url = URL(dataRepresentation: data, relativeTo: nil) {
+                        continuation.resume(returning: url)
+                        return
+                    }
+                    if let url = item as? URL {
+                        continuation.resume(returning: url)
+                        return
+                    }
+                    if let str = item as? String, let url = URL(string: str) {
+                        continuation.resume(returning: url)
+                        return
+                    }
+                    continuation.resume(returning: nil)
+                }
+            } else {
+                continuation.resume(returning: nil)
+            }
         }
     }
 }

@@ -111,6 +111,10 @@ public struct MySQLDriver: DatabaseDriver, Sendable {
             let cmd = SafeMySQLTextQueryCommand(sql: "SET SESSION TRANSACTION READ ONLY;")
             _ = try? await conn.send(cmd, logger: logger).get()
         }
+        if let timeoutSec = profile.queryTimeoutSeconds, timeoutSec > 0 {
+            let cmd = SafeMySQLTextQueryCommand(sql: "SET SESSION max_execution_time = \(timeoutSec * 1000);")
+            _ = try? await conn.send(cmd, logger: logger).get()
+        }
         return conn
     }
 }
@@ -278,6 +282,51 @@ public actor MySQLDriverConnection: DatabaseConnection {
         case .sequence, .enumType, .key:
             return "-- \(object.kind.rawValue.uppercased()) \(object.name)"
         }
+    }
+
+    public func fetchLockWaits() async throws -> [LockWaitItem] {
+        // Works on MySQL 8.0+ performance_schema.
+        let sql = """
+        SELECT
+            CAST(w.BLOCKING_THREAD_ID AS CHAR),
+            COALESCE(b.PROCESSLIST_USER, ''),
+            COALESCE(LEFT(b.PROCESSLIST_INFO, 180), ''),
+            CAST(w.REQUESTING_THREAD_ID AS CHAR),
+            COALESCE(r.PROCESSLIST_USER, ''),
+            COALESCE(LEFT(r.PROCESSLIST_INFO, 180), ''),
+            'INNODB_DATA_LOCK_WAIT'
+        FROM performance_schema.data_lock_waits w
+        LEFT JOIN performance_schema.threads b ON b.THREAD_ID = w.BLOCKING_THREAD_ID
+        LEFT JOIN performance_schema.threads r ON r.THREAD_ID = w.REQUESTING_THREAD_ID
+        LIMIT 50;
+        """
+        guard let res = try? await executeInternal(sql: sql) else { return [] }
+        return res.rows.compactMap { row in
+            guard row.count >= 7 else { return nil }
+            return LockWaitItem(
+                blockingPID: row[0].displayText,
+                blockingUser: row[1].displayText,
+                blockingQuery: row[2].displayText,
+                waitingPID: row[3].displayText,
+                waitingUser: row[4].displayText,
+                waitingQuery: row[5].displayText,
+                lockDetail: row[6].displayText
+            )
+        }
+    }
+
+    public func fetchServerMetrics() async throws -> ServerMetricsSample? {
+        let procRes = try await executeInternal(sql: "SHOW FULL PROCESSLIST;")
+        let total = procRes.rows.count
+        var active = 0
+        var waiting = 0
+        for row in procRes.rows where row.count >= 7 {
+            let cmd = row[4].displayText.lowercased()
+            let state = row[6].displayText.lowercased()
+            if cmd != "sleep" { active += 1 }
+            if state.contains("lock") || state.contains("wait") { waiting += 1 }
+        }
+        return ServerMetricsSample(activeSessions: active, waitingSessions: waiting, totalSessions: total)
     }
 
     public func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {

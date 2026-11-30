@@ -208,25 +208,26 @@ public enum LogicalDumpEngine {
             switch kind {
             case .mysql: return "TINYINT(1)"
             case .postgresql, .duckdb: return "BOOLEAN"
-            case .sqlite, .redis: return "INTEGER"
+            case .clickhouse: return "Bool"
+            case .sqlite, .redis, .mongodb: return "INTEGER"
             }
         }
         if upper.contains("JSON") {
             switch kind {
             case .postgresql: return "JSONB"
             case .mysql, .duckdb: return "JSON"
-            case .sqlite, .redis: return "TEXT"
+            case .sqlite, .redis, .clickhouse, .mongodb: return "TEXT"
             }
         }
         if upper.contains("TIMESTAMP") || upper.contains("DATETIME") {
             switch kind {
             case .postgresql, .duckdb: return "TIMESTAMP"
-            case .mysql: return "DATETIME"
-            case .sqlite, .redis: return "TEXT"
+            case .mysql, .clickhouse: return "DateTime"
+            case .sqlite, .redis, .mongodb: return "TEXT"
             }
         }
         if upper.contains("DOUBLE") || upper.contains("FLOAT") || upper.contains("REAL") {
-            return (kind == .postgresql || kind == .duckdb) ? "DOUBLE PRECISION" : (kind == .mysql ? "DOUBLE" : "REAL")
+            return (kind == .postgresql || kind == .duckdb) ? "DOUBLE PRECISION" : (kind == .mysql || kind == .clickhouse ? "DOUBLE" : "REAL")
         }
         if upper.contains("VARCHAR") {
             return kind == .sqlite ? "TEXT" : raw

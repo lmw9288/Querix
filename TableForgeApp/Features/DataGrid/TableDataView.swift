@@ -47,6 +47,7 @@ struct TableDataView: View {
     @State private var fkPeekTarget: FKPeekTarget?
     @State private var fkPeekResult: QueryResult?
     @State private var isLoadingFKPeek: Bool = false
+    @State private var isTransposeMode: Bool = false
 
     private struct QuickLookTarget: Identifiable {
         let id = UUID()
@@ -101,63 +102,73 @@ struct TableDataView: View {
                 let gridEditable = result.isEditable && !appState.isReadOnlyEffective
                 let displayedResult = pendingChanges.isEmpty ? appState.applyMaskingIfNeeded(result) : result
                 HSplitView {
-                    FastDataGridView(
-                        result: displayedResult,
-                        pendingChanges: pendingChanges,
-                        sortOrder: sortOrders.first,
-                        sortOrders: sortOrders,
-                        isEditable: gridEditable,
-                        hiddenColumns: hiddenColumns,
-                        pinnedColumns: pinnedColumns,
-                        foreignKeys: foreignKeys,
-                        rowHeight: appState.gridDensity.rowHeight,
-                        fontSize: CGFloat(appState.gridFontSize),
-                        onMultiSortColumn: { column, extend in
-                            toggleSort(column, extend: extend)
-                        },
-                        onEditCell: { rowIndex, columnName, newValue in
-                            stageCellEdit(rowIndex: rowIndex, columnName: columnName, newValue: newValue)
-                        },
-                        onToggleDeleteRow: { rowIndex in
-                            stageToggleDelete(rowIndex: rowIndex)
-                        },
-                        onSelectRow: { rowIdx in
-                            selectedRowIndex = rowIdx
-                        },
-                        onSelectionChanged: { rows, activeCol in
-                            selectedRowIndices = rows
-                            if let activeCol { selectedCellColumn = activeCol }
-                        },
-                        onSelectCell: { rowIdx, columnName in
-                            selectedRowIndex = rowIdx
-                            selectedCellColumn = columnName
-                            showCellTransformBar = true
-                        },
-                        onQuickLookCell: { rowIdx, columnName in
-                            openQuickLook(rowIndex: rowIdx, columnName: columnName)
-                        },
-                        onDuplicateRow: { rowIdx in
-                            duplicateRow(rowIdx)
-                        },
-                        onFilterByValue: { columnName, value in
-                            filterByCellValue(column: columnName, value: value)
-                        },
-                        onPeekForeignKey: { fk, value in
-                            startFKPeek(fk: fk, value: value)
-                        },
-                        onJumpForeignKey: { fk, value in
-                            jumpToForeignKey(fk: fk, value: value)
-                        },
-                        onTogglePinColumn: { colName in
-                            togglePinColumn(colName)
-                        },
-                        onHideColumn: { colName in
-                            hiddenColumns.insert(colName)
-                            persistTabState()
-                        },
-                        dialect: appState.connection(for: database)?.dialect,
-                        language: appState.language
-                    )
+                    if isTransposeMode {
+                        TransposeGridView(
+                            result: displayedResult,
+                            language: appState.language,
+                            onQuickLook: { rIdx, col, _ in
+                                openQuickLook(rowIndex: rIdx, columnName: col.name)
+                            }
+                        )
+                    } else {
+                        FastDataGridView(
+                            result: displayedResult,
+                            pendingChanges: pendingChanges,
+                            sortOrder: sortOrders.first,
+                            sortOrders: sortOrders,
+                            isEditable: gridEditable,
+                            hiddenColumns: hiddenColumns,
+                            pinnedColumns: pinnedColumns,
+                            foreignKeys: foreignKeys,
+                            rowHeight: appState.gridDensity.rowHeight,
+                            fontSize: CGFloat(appState.gridFontSize),
+                            onMultiSortColumn: { column, extend in
+                                toggleSort(column, extend: extend)
+                            },
+                            onEditCell: { rowIndex, columnName, newValue in
+                                stageCellEdit(rowIndex: rowIndex, columnName: columnName, newValue: newValue)
+                            },
+                            onToggleDeleteRow: { rowIndex in
+                                stageToggleDelete(rowIndex: rowIndex)
+                            },
+                            onSelectRow: { rowIdx in
+                                selectedRowIndex = rowIdx
+                            },
+                            onSelectionChanged: { rows, activeCol in
+                                selectedRowIndices = rows
+                                if let activeCol { selectedCellColumn = activeCol }
+                            },
+                            onSelectCell: { rowIdx, columnName in
+                                selectedRowIndex = rowIdx
+                                selectedCellColumn = columnName
+                                showCellTransformBar = true
+                            },
+                            onQuickLookCell: { rowIdx, columnName in
+                                openQuickLook(rowIndex: rowIdx, columnName: columnName)
+                            },
+                            onDuplicateRow: { rowIdx in
+                                duplicateRow(rowIdx)
+                            },
+                            onFilterByValue: { columnName, value in
+                                filterByCellValue(column: columnName, value: value)
+                            },
+                            onPeekForeignKey: { fk, value in
+                                startFKPeek(fk: fk, value: value)
+                            },
+                            onJumpForeignKey: { fk, value in
+                                jumpToForeignKey(fk: fk, value: value)
+                            },
+                            onTogglePinColumn: { colName in
+                                togglePinColumn(colName)
+                            },
+                            onHideColumn: { colName in
+                                hiddenColumns.insert(colName)
+                                persistTabState()
+                            },
+                            dialect: appState.connection(for: database)?.dialect,
+                            language: appState.language
+                        )
+                    }
 
                     if showRowInspector, let selectedRowIndex {
                         RowInspectorView(
@@ -366,6 +377,14 @@ struct TableDataView: View {
                 }
                 .help(appState.t("批量生成模拟测试数据", "Generate Mock Test Rows"))
             }
+
+            Button {
+                isTransposeMode.toggle()
+            } label: {
+                Image(systemName: "arrow.up.arrow.down.square")
+            }
+            .tint(isTransposeMode ? .accentColor : .secondary)
+            .help(appState.t("行列转置视图（适合宽表）", "Transpose Record View (for wide tables)"))
 
             Button {
                 appState.setMaskingEnabled(!appState.isMaskingEnabled)
@@ -1000,16 +1019,20 @@ struct TableDataView: View {
     }
 
     private func exportFullTable(format: ExportFormat) async {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(tableName)_full.\(format.fileExtension)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
         isExportingFull = true
         defer { isExportingFull = false }
         do {
-            let data = try await appState.exportFullTableDataBytes(database: database, tableName: tableName, format: format)
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = "\(tableName)_full.\(format.fileExtension)"
-            if panel.runModal() == .OK, let url = panel.url {
-                try data.write(to: url, options: .atomic)
-                appState.statusMessage = appState.t("已导出整表 \(tableName)", "Exported full table \(tableName)")
-            }
+            let count = try await appState.streamExportTableToURL(
+                database: database,
+                tableName: tableName,
+                format: format,
+                destinationURL: url
+            )
+            appState.statusMessage = appState.t("已流式导出 \(tableName)（共 \(count) 行）", "Stream-exported \(tableName) (\(count) rows)")
         } catch {
             localError = error.localizedDescription
         }

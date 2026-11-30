@@ -47,6 +47,12 @@ struct SQLConsoleView: View {
     @State private var lastParameterValues: [String: String] = [:]
     @State private var isInlineEditEnabled: Bool = false
     @State private var inlinePendingChanges = PendingChangeSet(table: "", schema: nil)
+    @State private var isTransposeMode: Bool = false
+    @State private var wasAutoLimited: Bool = false
+    @State private var bypassSmartLimitOnce: Bool = false
+    @State private var showLocalHistoryPopover: Bool = false
+    @State private var showScriptsDrawer: Bool = false
+    @State private var scriptFiles: [URL] = []
 
     private struct ParameterRunRequest: Identifiable {
         let id = UUID()
@@ -60,6 +66,10 @@ struct SQLConsoleView: View {
             Divider()
 
             HSplitView {
+                if showScriptsDrawer {
+                    scriptsDrawerPane
+                }
+
                 VSplitView {
                     SQLEditorTextView(
                         text: $sqlText,
@@ -122,6 +132,7 @@ struct SQLConsoleView: View {
                     persistSession()
                 }
             }
+            refreshScriptFiles()
         }
         .onChange(of: sqlText) { _, _ in persistSession() }
         .onChange(of: selectedDatabase) { _, _ in persistSession() }
@@ -194,6 +205,20 @@ struct SQLConsoleView: View {
             return """
             PING
             INFO keyspace
+            """
+        case .clickhouse:
+            return """
+            \(appState.t("-- ClickHouse HTTP 查询示例", "-- ClickHouse HTTP query example"))
+            SELECT database, name, engine, total_rows, formatReadableSize(total_bytes) AS size
+            FROM system.tables
+            WHERE database NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema')
+            ORDER BY total_bytes DESC
+            LIMIT 100;
+            """
+        case .mongodb:
+            return """
+            \(appState.t("-- MongoDB 支持 JSON 命令或 collection.find({}) 语法", "-- MongoDB supports JSON commands or collection.find({}) syntax"))
+            {"listCollections": 1}
             """
         }
     }
@@ -325,12 +350,29 @@ struct SQLConsoleView: View {
                     case .sqlite: insertSnippet("PRAGMA table_list;\n")
                     case .duckdb: insertSnippet("SELECT * FROM duckdb_memory();\n")
                     case .redis: insertSnippet("INFO clients\n")
+                    case .clickhouse: insertSnippet("SELECT query_id, user, elapsed, read_rows, left(query, 120) AS query FROM system.processes;\n")
+                    case .mongodb: insertSnippet("{\"currentOp\": true}\n")
                     }
                 }
             } label: {
                 Image(systemName: "text.badge.plus")
             }
-            .help(appState.t("插入 SQL 模板片段（⌘/ 切换注释）", "Insert SQL Snippet (⌘/ Toggle Comment)"))
+            .help(appState.t("插入 SQL 模板片段（Tab 展开缩写 sf/selc/agg/lj/cte/ins/upd，⌘/ 切换注释）", "Insert SQL Snippet (Tab expands sf/selc/agg/lj/cte/ins/upd, ⌘/ Toggle Comment)"))
+
+            Button {
+                appState.showVisualQueryBuilderSheet = true
+            } label: {
+                Image(systemName: "square.grid.2x2")
+            }
+            .disabled(appState.activeConnection == nil || appState.activeProfile?.kind == .redis || appState.activeProfile?.kind == .mongodb)
+            .help(appState.t("可视化查询构造器", "Visual Query Builder"))
+
+            Button {
+                appState.showRowUndoSheet = true
+            } label: {
+                Image(systemName: "clock.arrow.2.circlepath")
+            }
+            .help(appState.t("行级闪回备份与变更单", "Row Undo Snapshots & Change Tickets"))
 
             Button {
                 showSavedQueriesPopover.toggle()
@@ -365,6 +407,27 @@ struct SQLConsoleView: View {
                 Image(systemName: "doc")
             }
             .help(appState.t("打开 / 保存 .sql 文件", "Open / Save .sql File"))
+
+            Button {
+                showScriptsDrawer.toggle()
+                if showScriptsDrawer {
+                    refreshScriptFiles()
+                }
+            } label: {
+                Image(systemName: "folder.badge.gearshape")
+            }
+            .tint(showScriptsDrawer ? .accentColor : .secondary)
+            .help(appState.t("工作区 .sql 脚本文件夹", "Workspace .sql Scripts Folder"))
+
+            Button {
+                showLocalHistoryPopover.toggle()
+            } label: {
+                Image(systemName: "clock.badge.checkmark")
+            }
+            .help(appState.t("本地编辑器历史快照", "Local Editor History Snapshots"))
+            .popover(isPresented: $showLocalHistoryPopover, arrowEdge: .bottom) {
+                localHistoryPopover
+            }
 
             Button {
                 showHistoryPopover.toggle()
@@ -539,6 +602,29 @@ struct SQLConsoleView: View {
                 Divider()
             }
 
+            if wasAutoLimited {
+                HStack(spacing: 8) {
+                    Image(systemName: "shield.lefthalf.filled")
+                        .foregroundStyle(.orange)
+                    Text(appState.t(
+                        "已安全截断前 \(appState.defaultQueryRowLimit) 行以防止大表拖慢内存",
+                        "Safe-limited to \(appState.defaultQueryRowLimit) rows to protect memory"
+                    ))
+                    .font(.caption)
+                    Spacer()
+                    Button(appState.t("突破限制加载全部", "Load All Rows")) {
+                        bypassSmartLimitOnce = true
+                        triggerRun(selectionOnly: false)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.10))
+                Divider()
+            }
+
             if let displayedPair = activeResultPair {
                 let rawResult = displayedPair.raw
                 let filteredRaw = displayedPair.filtered
@@ -629,6 +715,16 @@ struct SQLConsoleView: View {
                         }
 
                         Button {
+                            isTransposeMode.toggle()
+                        } label: {
+                            Label(appState.t("转置", "Transpose"), systemImage: isTransposeMode ? "tablecells" : "arrow.up.arrow.down.square")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(isTransposeMode ? .accentColor : .secondary)
+                        .controlSize(.mini)
+
+                        Button {
                             showChartMode.toggle()
                         } label: {
                             Label(appState.t("图表", "Chart"), systemImage: showChartMode ? "tablecells" : "chart.bar")
@@ -676,6 +772,14 @@ struct SQLConsoleView: View {
                         }
                     } else if showChartMode {
                         ResultChartView(result: activeResult)
+                    } else if isTransposeMode {
+                        TransposeGridView(
+                            result: activeResult,
+                            language: appState.language,
+                            onQuickLook: { rowIdx, colMeta, val in
+                                quickLookTarget = (rowIdx, colMeta, val)
+                            }
+                        )
                     } else {
                         FastDataGridView(
                             result: activeResult,
@@ -959,10 +1063,13 @@ struct SQLConsoleView: View {
             explainSQL = "EXPLAIN FORMAT=JSON \(stmt)"
         case .postgresql, .duckdb:
             explainSQL = "EXPLAIN (FORMAT JSON) \(stmt)"
-        case .redis:
+        case .clickhouse:
+            explainSQL = "EXPLAIN PLAN \(stmt)"
+        case .redis, .mongodb:
             return
         }
         Task {
+            bypassSmartLimitOnce = true
             await executeStatements([explainSQL])
             if let first = results.first {
                 visualExplainSummary = ExplainPlanParser.parse(result: first, kind: kind)
@@ -1162,11 +1269,16 @@ struct SQLConsoleView: View {
 
         isRunning = true
         errorMessage = nil
+        wasAutoLimited = false
         selectedCell = nil
         inlinePendingChanges.clear()
         isInlineEditEnabled = false
+        let skipLimitThisRun = bypassSmartLimitOnce
+        bypassSmartLimitOnce = false
         statusBanner = appState.t("正在执行 \(statements.count) 条语句...", "Executing \(statements.count) statement(s)...")
         defer { isRunning = false }
+
+        await appState.recordSQLLocalHistory(consoleID: consoleID, sqlText: sqlText)
 
         if appState.activeProfile?.kind == .mysql, let db = activeDatabase, !db.isEmpty {
             _ = try? await conn.execute(sql: "USE \(conn.dialect.quoteIdentifier(db));")
@@ -1188,7 +1300,23 @@ struct SQLConsoleView: View {
 
         for stmt in statements {
             do {
-                var res = try await conn.execute(sql: stmt)
+                let effectiveStmt: String
+                if !skipLimitThisRun {
+                    let limited = SQLSmartLimitAndTemplates.applyDefaultRowLimitIfNeeded(
+                        sql: stmt,
+                        defaultLimit: appState.defaultQueryRowLimit,
+                        kind: appState.activeProfile?.kind ?? .sqlite
+                    )
+                    effectiveStmt = limited.sql
+                    if limited.wasAutoLimited {
+                        wasAutoLimited = true
+                    }
+                } else {
+                    effectiveStmt = stmt
+                }
+
+                await appState.captureUndoBackupIfNeeded(database: activeDatabase, sql: effectiveStmt)
+                var res = try await conn.execute(sql: effectiveStmt)
                 // Enrich single-table SELECT with sourceTable & primaryKeyColumns for inline editing!
                 if appState.activeProfile?.kind != .redis,
                    let targetTable = SQLSafetyAnalyzer.extractSingleSelectTargetTable(from: stmt) {
@@ -1266,5 +1394,194 @@ struct SQLConsoleView: View {
             )
             try? data.write(to: url, options: .atomic)
         }
+    }
+
+    private var localHistoryPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(appState.t("编辑器本地快照", "Local Editor History"))
+                    .font(.headline)
+                Spacer()
+                Button(appState.t("手动保存快照", "Save Snapshot")) {
+                    Task {
+                        await appState.recordSQLLocalHistory(
+                            consoleID: consoleID,
+                            sqlText: sqlText,
+                            label: appState.t("手动快照", "Manual")
+                        )
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+
+            let entries = appState.sqlLocalHistory.filter {
+                $0.consoleID == consoleID || $0.connectionID == appState.activeProfile?.id
+            }
+            if entries.isEmpty {
+                Text(appState.t("暂无本地快照。执行 SQL 或点击「手动保存快照」后将自动留存版本。", "No local snapshots yet. Snapshots are saved automatically when executing SQL."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(12)
+            } else {
+                List(entries.prefix(30)) { item in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(item.label)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.accentColor.opacity(0.14))
+                                    .clipShape(Capsule())
+                                Text(item.timestamp.formatted(date: .omitted, time: .standard))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(item.sqlText)
+                                .font(.system(.caption, design: .monospaced))
+                                .lineLimit(2)
+                        }
+                        Spacer()
+                        Button(appState.t("恢复", "Restore")) {
+                            sqlText = item.sqlText
+                            showLocalHistoryPopover = false
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    .padding(.vertical, 2)
+                }
+                .listStyle(.plain)
+            }
+        }
+        .frame(width: 440, height: 340)
+    }
+
+    private var scriptsDrawerPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "folder")
+                    .foregroundStyle(Color.accentColor)
+                Text(appState.t("SQL 脚本库", "SQL Scripts"))
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Button {
+                    chooseScriptsFolder()
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                }
+                .buttonStyle(.borderless)
+                .help(appState.t("选择本地脚本文件夹...", "Choose Local Scripts Folder..."))
+
+                Button {
+                    refreshScriptFiles()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .help(appState.t("刷新目录", "Refresh Folder"))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color(nsColor: .controlBackgroundColor))
+
+            Divider()
+
+            if let path = appState.workspaceScriptsFolderPath {
+                Text(path)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+
+                Divider()
+
+                if scriptFiles.isEmpty {
+                    VStack(spacing: 8) {
+                        Spacer()
+                        Text(appState.t("此文件夹下暂无 .sql 文件", "No .sql files found in folder"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    List(scriptFiles, id: \.self) { fileURL in
+                        Button {
+                            if let content = try? String(contentsOf: fileURL, encoding: .utf8) {
+                                sqlText = content
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.text")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(fileURL.lastPathComponent)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .listStyle(.plain)
+                }
+            } else {
+                VStack(spacing: 10) {
+                    Spacer()
+                    Text(appState.t("挂载本地 .sql 脚本目录，便于一键切换团队常用脚本。", "Mount a local .sql folder to browse team scripts."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                    Button(appState.t("选择文件夹...", "Choose Folder...")) {
+                        chooseScriptsFolder()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(minWidth: 190, idealWidth: 220, maxWidth: 280)
+    }
+
+    private func chooseScriptsFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = appState.t("选择本地 SQL 脚本文件夹", "Choose Local SQL Scripts Folder")
+        if panel.runModal() == .OK, let url = panel.url {
+            appState.setWorkspaceScriptsFolder(url.path)
+            refreshScriptFiles()
+        }
+    }
+
+    private func refreshScriptFiles() {
+        guard let folderPath = appState.workspaceScriptsFolderPath else {
+            scriptFiles = []
+            return
+        }
+        let folderURL = URL(fileURLWithPath: folderPath)
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: folderURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            scriptFiles = []
+            return
+        }
+        scriptFiles = items
+            .filter { $0.pathExtension.lowercased() == "sql" }
+            .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
     }
 }

@@ -22,7 +22,6 @@ private struct WorkspaceWindowRoot: View {
     }
 }
 
-@main
 struct TableForgeApp: App {
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.activeAppState) private var focusedAppState
@@ -90,8 +89,26 @@ struct TableForgeApp: App {
                     currentState.showDataMaskingSheet = true
                 }
 
-                Button(currentState.t("写操作审计流水...", "Write Operation Audit Log...")) {
+                Button(currentState.t("写操作审计流水...", "Write Audit Log...")) {
                     currentState.showAuditLogSheet = true
+                }
+
+                Button(currentState.t("行级 Undo 快照与变更工单...", "Row Undo Backups & Tickets...")) {
+                    currentState.showRowUndoSheet = true
+                }
+
+                Button(currentState.t("Schema 健康体检 (Linter)...", "Schema Health Linter...")) {
+                    currentState.showSchemaLinterSheet = true
+                }
+                .disabled(currentState.activeConnection == nil)
+
+                Button(currentState.t("可视化查询生成器...", "Visual Query Builder...")) {
+                    currentState.showVisualQueryBuilderSheet = true
+                }
+                .disabled(currentState.activeConnection == nil)
+
+                Button(currentState.t("本地只读 MCP Server 配置...", "MCP Server Setup...")) {
+                    currentState.showMCPSetupSheet = true
                 }
 
                 Button(currentState.t("外观与排版设置...", "Appearance & Typography...")) {

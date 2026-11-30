@@ -13,6 +13,8 @@ let package = Package(
         .library(name: "DriverMySQL", targets: ["DriverMySQL"]),
         .library(name: "DriverRedis", targets: ["DriverRedis"]),
         .library(name: "DriverDuckDB", targets: ["DriverDuckDB"]),
+        .library(name: "DriverClickHouse", targets: ["DriverClickHouse"]),
+        .library(name: "DriverMongoDB", targets: ["DriverMongoDB"]),
         .library(name: "SecurityStore", targets: ["SecurityStore"]),
         .library(name: "AIAssistant", targets: ["AIAssistant"])
     ],
@@ -78,6 +80,23 @@ let package = Package(
             dependencies: [
                 "TableForgeCore",
                 "ForgeLogBridge"
+            ]
+        ),
+        .target(
+            name: "DriverClickHouse",
+            dependencies: [
+                "TableForgeCore",
+                "ForgeLogBridge"
+            ]
+        ),
+        .target(
+            name: "DriverMongoDB",
+            dependencies: [
+                "TableForgeCore",
+                "ForgeLogBridge",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl")
             ]
         ),
         .target(

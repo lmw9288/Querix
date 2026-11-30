@@ -66,9 +66,9 @@ public enum TableCreateSQLBuilder {
                 case .postgresql:
                     let typeToken = rawType.uppercased().contains("BIG") ? "BIGSERIAL" : "SERIAL"
                     parts.append("\(typeToken) PRIMARY KEY")
-                case .duckdb:
+                case .duckdb, .clickhouse:
                     parts.append("\(rawType) PRIMARY KEY")
-                case .redis:
+                case .redis, .mongodb:
                     parts.append(rawType)
                 }
             } else {
@@ -171,13 +171,13 @@ public enum TableAlterSQLBuilder {
                 switch kind {
                 case .mysql:
                     return "DROP INDEX \(dialect.quoteIdentifier(idxName)) ON \(qualified);"
-                case .sqlite, .postgresql, .duckdb:
+                case .sqlite, .postgresql, .duckdb, .clickhouse:
                     let qualifiedIdx = (schema != nil && !(schema?.isEmpty ?? true) && kind == .postgresql)
                         ? dialect.qualifiedTableName(table: idxName, schema: schema)
                         : dialect.quoteIdentifier(idxName)
                     return "DROP INDEX IF EXISTS \(qualifiedIdx);"
-                case .redis:
-                    throw DatabaseError.unsupportedFeature("Unsupported on Redis.")
+                case .redis, .mongodb:
+                    throw DatabaseError.unsupportedFeature("Unsupported on \(kind.displayName).")
                 }
 
             case .addForeignKey(let constraintName, let column, let refTable, let refColumn, let onUpdate, let onDelete):
@@ -209,9 +209,9 @@ public enum TableAlterSQLBuilder {
                 switch kind {
                 case .mysql:
                     return "ALTER TABLE \(qualified) DROP FOREIGN KEY \(dialect.quoteIdentifier(cname));"
-                case .postgresql, .duckdb:
+                case .postgresql, .duckdb, .clickhouse:
                     return "ALTER TABLE \(qualified) DROP CONSTRAINT \(dialect.quoteIdentifier(cname));"
-                case .sqlite, .redis:
+                case .sqlite, .redis, .mongodb:
                     throw DatabaseError.unsupportedFeature("Unsupported on \(kind.displayName).")
                 }
             }

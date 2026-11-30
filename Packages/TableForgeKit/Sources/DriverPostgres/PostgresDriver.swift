@@ -98,6 +98,9 @@ public struct PostgresDriver: DatabaseDriver, Sendable {
             if profile.isReadOnly {
                 _ = try? await driverConn.execute(sql: "SET default_transaction_read_only = ON;")
             }
+            if let timeoutSec = profile.queryTimeoutSeconds, timeoutSec > 0 {
+                _ = try? await driverConn.execute(sql: "SET statement_timeout = \(timeoutSec * 1000);")
+            }
             return driverConn
         } catch {
             AppLogger.shared.error("DriverPostgres", "Connection failed: \(error.localizedDescription)")
@@ -353,6 +356,72 @@ public actor PostgresDriverConnection: DatabaseConnection {
             return (parts[0], parts[1])
         }
         return (fallbackSchema, raw)
+    }
+
+    public func fetchLockWaits() async throws -> [LockWaitItem] {
+        let sql = """
+        SELECT
+            blocking.pid::text AS blocking_pid,
+            COALESCE(blocking.usename, '') AS blocking_user,
+            COALESCE(left(blocking.query, 180), '') AS blocking_query,
+            blocked.pid::text AS blocked_pid,
+            COALESCE(blocked.usename, '') AS blocked_user,
+            COALESCE(left(blocked.query, 180), '') AS blocked_query,
+            COALESCE(blocked.wait_event_type || ':' || blocked.wait_event, 'Lock') AS lock_detail
+        FROM pg_stat_activity blocked
+        JOIN pg_stat_activity blocking ON blocking.pid = ANY(pg_blocking_pids(blocked.pid))
+        WHERE blocked.pid != blocking.pid
+        LIMIT 50;
+        """
+        let res = (try? await executeInternal(sql: sql)) ?? QueryResult(columns: [], rows: [])
+        return res.rows.compactMap { row in
+            guard row.count >= 7 else { return nil }
+            return LockWaitItem(
+                blockingPID: row[0].displayText,
+                blockingUser: row[1].displayText,
+                blockingQuery: row[2].displayText,
+                waitingPID: row[3].displayText,
+                waitingUser: row[4].displayText,
+                waitingQuery: row[5].displayText,
+                lockDetail: row[6].displayText
+            )
+        }
+    }
+
+    public func fetchServerMetrics() async throws -> ServerMetricsSample? {
+        let sql = """
+        SELECT
+            COUNT(*) FILTER (WHERE state = 'active')::int,
+            COUNT(*) FILTER (WHERE wait_event IS NOT NULL AND state = 'active')::int,
+            COUNT(*)::int
+        FROM pg_stat_activity;
+        """
+        let act = try await executeInternal(sql: sql)
+        let active = Int(act.rows.first?[0].int64Value ?? 0)
+        let waiting = Int(act.rows.first?[1].int64Value ?? 0)
+        let total = Int(act.rows.first?[2].int64Value ?? 0)
+
+        let cacheSQL = """
+        SELECT CASE WHEN SUM(blks_hit + blks_read) > 0
+            THEN ROUND((SUM(blks_hit)::numeric / SUM(blks_hit + blks_read)) * 100, 2)::float8
+            ELSE NULL END
+        FROM pg_stat_database;
+        """
+        let cacheRes = try? await executeInternal(sql: cacheSQL)
+        let hitRatio: Double? = {
+            if let cell = cacheRes?.rows.first?.first {
+                if case .real(let v) = cell { return v }
+                if case .text(let s) = cell { return Double(s) }
+            }
+            return nil
+        }()
+
+        return ServerMetricsSample(
+            activeSessions: active,
+            waitingSessions: waiting,
+            totalSessions: total,
+            cacheHitRatio: hitRatio
+        )
     }
 
     public func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {

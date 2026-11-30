@@ -236,7 +236,7 @@ public enum ResultExporter {
                     return "\(q) = VALUES(\(q))"
                 }.joined(separator: ", ")
                 return "INSERT INTO \(target) (\(colList)) VALUES (\(vals)) ON DUPLICATE KEY UPDATE \(assignments);"
-            case .postgresql, .sqlite, .duckdb, .redis:
+            case .postgresql, .sqlite, .duckdb, .redis, .clickhouse, .mongodb:
                 let pkClause = keyCols.map { quoteName($0, dialect: dialect) }.joined(separator: ", ")
                 let assignments = updateCols.map {
                     let q = quoteName($0, dialect: dialect)

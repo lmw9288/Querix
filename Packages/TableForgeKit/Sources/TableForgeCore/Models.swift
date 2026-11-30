@@ -6,6 +6,8 @@ public enum DatabaseKind: String, Codable, CaseIterable, Sendable, Hashable, Ide
     case mysql
     case redis
     case duckdb
+    case clickhouse
+    case mongodb
 
     public var id: String { rawValue }
 
@@ -16,6 +18,8 @@ public enum DatabaseKind: String, Codable, CaseIterable, Sendable, Hashable, Ide
         case .mysql: return "MySQL"
         case .redis: return "Redis"
         case .duckdb: return "DuckDB"
+        case .clickhouse: return "ClickHouse"
+        case .mongodb: return "MongoDB"
         }
     }
 
@@ -25,6 +29,8 @@ public enum DatabaseKind: String, Codable, CaseIterable, Sendable, Hashable, Ide
         case .postgresql: return 5432
         case .mysql: return 3306
         case .redis: return 6379
+        case .clickhouse: return 8123
+        case .mongodb: return 27017
         }
     }
 
@@ -34,6 +40,10 @@ public enum DatabaseKind: String, Codable, CaseIterable, Sendable, Hashable, Ide
 
     public var isKeyValue: Bool {
         self == .redis
+    }
+
+    public var isDocumentStore: Bool {
+        self == .mongodb
     }
 }
 
@@ -86,6 +96,8 @@ public struct SSHTunnelConfig: Codable, Sendable, Hashable {
     public var username: String
     public var privateKeyPath: String?
     public var usesPassphraseOrPassword: Bool
+    public var proxyJump: String?
+    public var serverAliveInterval: Int
 
     public init(
         isEnabled: Bool = false,
@@ -93,7 +105,9 @@ public struct SSHTunnelConfig: Codable, Sendable, Hashable {
         port: Int = 22,
         username: String = "",
         privateKeyPath: String? = nil,
-        usesPassphraseOrPassword: Bool = false
+        usesPassphraseOrPassword: Bool = false,
+        proxyJump: String? = nil,
+        serverAliveInterval: Int = 30
     ) {
         self.isEnabled = isEnabled
         self.host = host
@@ -101,10 +115,12 @@ public struct SSHTunnelConfig: Codable, Sendable, Hashable {
         self.username = username
         self.privateKeyPath = privateKeyPath
         self.usesPassphraseOrPassword = usesPassphraseOrPassword
+        self.proxyJump = proxyJump
+        self.serverAliveInterval = serverAliveInterval
     }
 
     enum CodingKeys: String, CodingKey {
-        case isEnabled, host, port, username, privateKeyPath, usesPassphraseOrPassword
+        case isEnabled, host, port, username, privateKeyPath, usesPassphraseOrPassword, proxyJump, serverAliveInterval
     }
 
     public init(from decoder: Decoder) throws {
@@ -115,6 +131,8 @@ public struct SSHTunnelConfig: Codable, Sendable, Hashable {
         username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
         privateKeyPath = try c.decodeIfPresent(String.self, forKey: .privateKeyPath)
         usesPassphraseOrPassword = try c.decodeIfPresent(Bool.self, forKey: .usesPassphraseOrPassword) ?? false
+        proxyJump = try c.decodeIfPresent(String.self, forKey: .proxyJump)
+        serverAliveInterval = try c.decodeIfPresent(Int.self, forKey: .serverAliveInterval) ?? 30
     }
 }
 
@@ -136,6 +154,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
     public var sslClientCertPath: String?
     public var sslClientKeyPath: String?
     public var sshTunnel: SSHTunnelConfig?
+    public var queryTimeoutSeconds: Int?
     public var groupName: String?
     public var tags: [String]
     public var createdAt: Date
@@ -159,6 +178,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         sslClientCertPath: String? = nil,
         sslClientKeyPath: String? = nil,
         sshTunnel: SSHTunnelConfig? = nil,
+        queryTimeoutSeconds: Int? = nil,
         groupName: String? = nil,
         tags: [String] = [],
         createdAt: Date = Date(),
@@ -183,6 +203,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         self.sslClientCertPath = Self.normalizeGroupName(sslClientCertPath)
         self.sslClientKeyPath = Self.normalizeGroupName(sslClientKeyPath)
         self.sshTunnel = sshTunnel
+        self.queryTimeoutSeconds = queryTimeoutSeconds
         self.groupName = Self.normalizeGroupName(groupName)
         self.tags = Self.normalizeTags(tags)
         self.createdAt = createdAt
@@ -198,7 +219,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, kind, environment, isReadOnly, filePath, host, port
-        case databaseName, selectedDatabases, username, useSSL, sslMode, sslRootCertPath, sslClientCertPath, sslClientKeyPath, sshTunnel, groupName, tags, createdAt, updatedAt
+        case databaseName, selectedDatabases, username, useSSL, sslMode, sslRootCertPath, sslClientCertPath, sslClientKeyPath, sshTunnel, queryTimeoutSeconds, groupName, tags, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -227,6 +248,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         sslClientCertPath = Self.normalizeGroupName(try c.decodeIfPresent(String.self, forKey: .sslClientCertPath))
         sslClientKeyPath = Self.normalizeGroupName(try c.decodeIfPresent(String.self, forKey: .sslClientKeyPath))
         sshTunnel = try c.decodeIfPresent(SSHTunnelConfig.self, forKey: .sshTunnel)
+        queryTimeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .queryTimeoutSeconds)
         groupName = Self.normalizeGroupName(try c.decodeIfPresent(String.self, forKey: .groupName))
         tags = Self.normalizeTags(try c.decodeIfPresent([String].self, forKey: .tags) ?? [])
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -332,6 +354,18 @@ public struct ParsedConnectionURI: Sendable, Equatable {
             defaultSSLFromScheme = false
         case "rediss":
             dbKind = .redis
+            defaultSSLFromScheme = true
+        case "clickhouse", "ch":
+            dbKind = .clickhouse
+            defaultSSLFromScheme = false
+        case "clickhouses", "https":
+            dbKind = .clickhouse
+            defaultSSLFromScheme = true
+        case "mongodb", "mongo":
+            dbKind = .mongodb
+            defaultSSLFromScheme = false
+        case "mongodb+srv":
+            dbKind = .mongodb
             defaultSSLFromScheme = true
         default:
             return nil
@@ -1052,5 +1086,195 @@ public struct WriteAuditEntry: Identifiable, Codable, Sendable, Hashable {
         self.affectedRows = affectedRows
         self.succeeded = succeeded
         self.errorMessage = errorMessage
+    }
+}
+
+public struct RowUndoSnapshot: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var timestamp: Date
+    public var connectionID: UUID
+    public var connectionName: String
+    public var database: String?
+    public var tableName: String
+    public var originalSQL: String
+    public var operationVerb: String
+    public var columns: [ColumnMetadata]
+    public var rows: [[CellValue]]
+    public var primaryKeys: [String]
+    public var restoreSQL: String
+
+    public init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        connectionID: UUID,
+        connectionName: String,
+        database: String? = nil,
+        tableName: String,
+        originalSQL: String,
+        operationVerb: String,
+        columns: [ColumnMetadata],
+        rows: [[CellValue]],
+        primaryKeys: [String],
+        restoreSQL: String
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.connectionID = connectionID
+        self.connectionName = connectionName
+        self.database = database
+        self.tableName = tableName
+        self.originalSQL = originalSQL
+        self.operationVerb = operationVerb
+        self.columns = columns
+        self.rows = rows
+        self.primaryKeys = primaryKeys
+        self.restoreSQL = restoreSQL
+    }
+}
+
+public struct ChangeTicket: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var createdAt: Date
+    public var title: String
+    public var sourceEnv: String
+    public var targetEnv: String
+    public var forwardSQL: String
+    public var rollbackSQL: String
+    public var notes: String
+
+    public init(
+        id: UUID = UUID(),
+        createdAt: Date = Date(),
+        title: String,
+        sourceEnv: String,
+        targetEnv: String,
+        forwardSQL: String,
+        rollbackSQL: String,
+        notes: String = ""
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.title = title
+        self.sourceEnv = sourceEnv
+        self.targetEnv = targetEnv
+        self.forwardSQL = forwardSQL
+        self.rollbackSQL = rollbackSQL
+        self.notes = notes
+    }
+}
+
+public struct SQLLocalHistoryEntry: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var consoleID: UUID
+    public var connectionID: UUID?
+    public var timestamp: Date
+    public var sqlText: String
+    public var label: String
+
+    public init(
+        id: UUID = UUID(),
+        consoleID: UUID,
+        connectionID: UUID?,
+        timestamp: Date = Date(),
+        sqlText: String,
+        label: String = "Auto"
+    ) {
+        self.id = id
+        self.consoleID = consoleID
+        self.connectionID = connectionID
+        self.timestamp = timestamp
+        self.sqlText = sqlText
+        self.label = label
+    }
+}
+
+public enum SchemaLintSeverity: String, Codable, Sendable, Hashable {
+    case critical
+    case warning
+    case info
+}
+
+public struct SchemaLintFinding: Identifiable, Sendable, Hashable {
+    public let id: UUID
+    public let severity: SchemaLintSeverity
+    public let tableName: String
+    public let ruleCode: String
+    public let title: String
+    public let detail: String
+    public let suggestedFixSQL: String?
+
+    public init(
+        id: UUID = UUID(),
+        severity: SchemaLintSeverity,
+        tableName: String,
+        ruleCode: String,
+        title: String,
+        detail: String,
+        suggestedFixSQL: String? = nil
+    ) {
+        self.id = id
+        self.severity = severity
+        self.tableName = tableName
+        self.ruleCode = ruleCode
+        self.title = title
+        self.detail = detail
+        self.suggestedFixSQL = suggestedFixSQL
+    }
+}
+
+public struct LockWaitItem: Identifiable, Sendable, Hashable {
+    public var id: String { "\(blockingPID)->\(waitingPID)" }
+    public let blockingPID: String
+    public let blockingUser: String
+    public let blockingQuery: String
+    public let waitingPID: String
+    public let waitingUser: String
+    public let waitingQuery: String
+    public let lockDetail: String
+
+    public init(
+        blockingPID: String,
+        blockingUser: String,
+        blockingQuery: String,
+        waitingPID: String,
+        waitingUser: String,
+        waitingQuery: String,
+        lockDetail: String = ""
+    ) {
+        self.blockingPID = blockingPID
+        self.blockingUser = blockingUser
+        self.blockingQuery = blockingQuery
+        self.waitingPID = waitingPID
+        self.waitingUser = waitingUser
+        self.waitingQuery = waitingQuery
+        self.lockDetail = lockDetail
+    }
+}
+
+public struct ServerMetricsSample: Identifiable, Sendable, Hashable {
+    public let id: UUID
+    public let timestamp: Date
+    public let activeSessions: Int
+    public let waitingSessions: Int
+    public let totalSessions: Int
+    public let cacheHitRatio: Double?
+    public let throughputQPS: Double?
+
+    public init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        activeSessions: Int,
+        waitingSessions: Int,
+        totalSessions: Int,
+        cacheHitRatio: Double? = nil,
+        throughputQPS: Double? = nil
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.activeSessions = activeSessions
+        self.waitingSessions = waitingSessions
+        self.totalSessions = totalSessions
+        self.cacheHitRatio = cacheHitRatio
+        self.throughputQPS = throughputQPS
     }
 }

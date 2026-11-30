@@ -32,8 +32,14 @@ public actor SSHTunnel {
             "-o", "ExitOnForwardFailure=yes",
             "-o", "StrictHostKeyChecking=accept-new",
             "-o", "ConnectTimeout=10",
+            "-o", "ServerAliveInterval=\(max(5, config.serverAliveInterval))",
+            "-o", "ServerAliveCountMax=3",
             "-p", String(config.port)
         ]
+
+        if let proxyJump = config.proxyJump?.trimmingCharacters(in: .whitespacesAndNewlines), !proxyJump.isEmpty {
+            args.append(contentsOf: ["-J", proxyJump])
+        }
 
         let trimmedSecret = secret?.trimmingCharacters(in: .newlines)
         let hasSecret = !(trimmedSecret?.isEmpty ?? true)

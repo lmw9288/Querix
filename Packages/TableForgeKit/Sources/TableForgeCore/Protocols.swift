@@ -199,6 +199,8 @@ public protocol DatabaseConnection: Sendable {
     func rollbackTransaction() async throws
     func fetchObjectDefinition(database: String?, object: DatabaseObjectSummary) async throws -> String
     func setTriggerEnabled(database: String?, triggerName: String, tableName: String?, enabled: Bool) async throws
+    func fetchLockWaits() async throws -> [LockWaitItem]
+    func fetchServerMetrics() async throws -> ServerMetricsSample?
     func cancelCurrentQuery() async
     func close() async
 }
@@ -289,10 +291,12 @@ public extension DatabaseConnection {
         switch profile.kind {
         case .mysql:
             _ = try await execute(sql: "START TRANSACTION;")
-        case .sqlite, .postgresql, .duckdb:
+        case .sqlite, .postgresql, .duckdb, .clickhouse:
             _ = try await execute(sql: "BEGIN;")
-        case .redis:
-            _ = try await execute(sql: "MULTI")
+        case .redis, .mongodb:
+            if profile.kind == .redis {
+                _ = try await execute(sql: "MULTI")
+            }
         }
     }
 
@@ -300,6 +304,8 @@ public extension DatabaseConnection {
         switch profile.kind {
         case .redis:
             _ = try await execute(sql: "EXEC")
+        case .mongodb:
+            break
         default:
             _ = try await execute(sql: "COMMIT;")
         }
@@ -309,6 +315,8 @@ public extension DatabaseConnection {
         switch profile.kind {
         case .redis:
             _ = try await execute(sql: "DISCARD")
+        case .mongodb:
+            break
         default:
             _ = try await execute(sql: "ROLLBACK;")
         }
@@ -324,6 +332,14 @@ public extension DatabaseConnection {
 
     func setTriggerEnabled(database: String?, triggerName: String, tableName: String?, enabled: Bool) async throws {
         throw DatabaseError.unsupportedFeature("Trigger toggle is not supported on this engine.")
+    }
+
+    func fetchLockWaits() async throws -> [LockWaitItem] {
+        []
+    }
+
+    func fetchServerMetrics() async throws -> ServerMetricsSample? {
+        nil
     }
 }
 

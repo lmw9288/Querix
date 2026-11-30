@@ -192,6 +192,8 @@ struct AISettingsSheet: View {
     @State private var customHeadersText: String = ""
 
     @State private var fetchedModels: [String] = []
+    @State private var discoveredLocalModels: [DiscoveredLocalModel] = []
+    @State private var isDiscoveringLocal: Bool = false
     @State private var isFetchingModels: Bool = false
     @State private var isTesting: Bool = false
     @State private var statusFeedback: (isError: Bool, message: String)?
@@ -295,6 +297,50 @@ struct AISettingsSheet: View {
                     }
 
                     Section(appState.t("接口端点与凭证", "Endpoint & Credentials")) {
+                        HStack {
+                            Text(appState.t("本地模型自动发现 (Ollama / LM Studio)", "Local Models Auto-Discovery"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                Task {
+                                    isDiscoveringLocal = true
+                                    discoveredLocalModels = await LocalLLMDetector.discover()
+                                    isDiscoveringLocal = false
+                                    if discoveredLocalModels.isEmpty {
+                                        statusFeedback = (true, appState.t("未检测到本地 Ollama (11434) 或 LM Studio (1234)", "No local Ollama (11434) or LM Studio (1234) found."))
+                                    }
+                                }
+                            } label: {
+                                if isDiscoveringLocal {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label(appState.t("扫描本地模型", "Scan Local"), systemImage: "dot.radiowaves.left.and.right")
+                                        .font(.caption)
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+
+                        if !discoveredLocalModels.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(discoveredLocalModels) { item in
+                                        Button("\(item.provider): \(item.modelName)") {
+                                            preset = item.provider == "Ollama" ? .ollama : .lmStudio
+                                            protocolKind = .openAIChatCompletions
+                                            endpointURL = item.endpointURL
+                                            model = item.modelName
+                                            displayName = "\(item.provider): \(item.modelName)"
+                                            apiKey = ""
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                }
+                            }
+                        }
+
                         TextField(appState.t("端点 URL（完整地址或 Base URL）", "Endpoint URL (full or base URL)"), text: $endpointURL)
                             .font(.system(.callout, design: .monospaced))
 

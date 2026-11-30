@@ -277,12 +277,14 @@ final class ShortcutAwareSQLTextView: NSTextView {
             return
         }
 
-        // Tab indents selected lines or inserts 2 spaces.
+        // Tab indents selected lines, expands Live Templates (`sf`, `selc`, `agg`, `lj`, `cte`), or inserts 2 spaces.
         if event.keyCode == 48 && !flags.contains(.command) && !flags.contains(.control) {
             if flags.contains(.shift) {
                 indentSelectedLines(outdent: true)
             } else if selectedRange().length > 0 {
                 indentSelectedLines(outdent: false)
+            } else if tryExpandLiveTemplateAtCursor() {
+                return
             } else {
                 insertText("  ", replacementRange: selectedRange())
             }
@@ -290,6 +292,34 @@ final class ShortcutAwareSQLTextView: NSTextView {
         }
 
         super.keyDown(with: event)
+    }
+
+    private func tryExpandLiveTemplateAtCursor() -> Bool {
+        let sel = selectedRange()
+        guard sel.length == 0 else { return false }
+        let nsText = string as NSString
+        guard sel.location <= nsText.length else { return false }
+        var start = sel.location
+        while start > 0 {
+            let ch = nsText.character(at: start - 1)
+            guard let scalar = UnicodeScalar(ch),
+                  CharacterSet.alphanumerics.contains(scalar) || scalar == "_" else { break }
+            start -= 1
+        }
+        let len = sel.location - start
+        guard len >= 2 && len <= 8 else { return false }
+        let wordRange = NSRange(location: start, length: len)
+        let word = nsText.substring(with: wordRange)
+        guard let expanded = SQLSmartLimitAndTemplates.expandAbbreviation(word) else {
+            return false
+        }
+        if shouldChangeText(in: wordRange, replacementString: expanded) {
+            textStorage?.replaceCharacters(in: wordRange, with: expanded)
+            didChangeText()
+            setSelectedRange(NSRange(location: start + (expanded as NSString).length, length: 0))
+            return true
+        }
+        return false
     }
 
     private func toggleLineComments() {
