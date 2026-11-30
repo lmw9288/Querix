@@ -88,6 +88,14 @@ struct AIAgentView: View {
                 Spacer()
 
                 Button {
+                    appState.showSemanticGlossarySheet = true
+                } label: {
+                    Image(systemName: "text.book.closed")
+                }
+                .buttonStyle(.borderless)
+                .help(appState.t("业务语义词典与 Few-Shot", "Business Semantic Glossary"))
+
+                Button {
                     appState.clearAgentChat()
                 } label: {
                     Image(systemName: "square.and.pencil")
@@ -143,10 +151,23 @@ struct AIAgentView: View {
                             messageCard(msg)
                                 .id(msg.id)
                         }
+                        if appState.isAgentRunning && !appState.agentStreamingText.isEmpty {
+                            Text(appState.agentStreamingText)
+                                .font(.callout)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                                .background(Color(nsColor: .controlBackgroundColor))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .id("__streaming__")
+                        }
                     }
                     Color.clear.frame(height: 1).id("__bottom__")
                 }
                 .padding(12)
+            }
+            .onChange(of: appState.agentStreamingText) { _, _ in
+                proxy.scrollTo("__bottom__", anchor: .bottom)
             }
             .onChange(of: appState.agentMessages.count) { _, _ in
                 withAnimation(.easeOut(duration: 0.15)) {

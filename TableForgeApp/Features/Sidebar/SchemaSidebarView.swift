@@ -268,6 +268,24 @@ struct SchemaSidebarView: View {
                     appState.showSchemaDiffSheet = true
                 }
 
+                Button(appState.t("表数据逐行对比 (Data Diff)...", "Table Data Diff...")) {
+                    appState.showDataDiffSheet = true
+                }
+
+                Button(appState.t("SQL Runbook 笔记本...", "SQL Notebook Runbook...")) {
+                    appState.openNewNotebook()
+                }
+
+                Button(appState.t("实时监控看板...", "Live Metrics Dashboard...")) {
+                    appState.openDashboard()
+                }
+
+                if appState.activeProfile?.kind == .redis {
+                    Button(appState.t("Redis 键值浏览器...", "Redis Key Browser...")) {
+                        appState.openRedisBrowser()
+                    }
+                }
+
                 Button(appState.t("服务器监控与维护...", "Server Monitor & Maintenance...")) {
                     appState.showServerMonitorSheet = true
                 }

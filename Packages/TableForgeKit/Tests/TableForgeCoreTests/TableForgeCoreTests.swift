@@ -619,4 +619,51 @@ struct TableForgeCoreTests {
         let parsedHosts = SSHConfigParser.parse(jumpCfg)
         #expect(parsedHosts.first?.proxyJump == "bastion.corp:22")
     }
+
+    @Test("DataDiffEngine, NotebookExporter, and FederatedQueryParser work cleanly")
+    func dataDiffNotebookAndFederated() throws {
+        let src = QueryResult(
+            columns: [ColumnMetadata(name: "id", isPrimaryKey: true), ColumnMetadata(name: "status"), ColumnMetadata(name: "amount")],
+            rows: [
+                [.integer(1), .text("paid"), .integer(100)],
+                [.integer(2), .text("pending"), .integer(200)]
+            ]
+        )
+        let tgt = QueryResult(
+            columns: [ColumnMetadata(name: "id", isPrimaryKey: true), ColumnMetadata(name: "status"), ColumnMetadata(name: "amount")],
+            rows: [
+                [.integer(1), .text("pending"), .integer(100)],
+                [.integer(3), .text("paid"), .integer(300)]
+            ]
+        )
+        let diff = DataDiffEngine.compare(source: src, target: tgt, keyColumns: ["id"])
+        #expect(diff.modifiedCount == 1)
+        #expect(diff.missingInTargetCount == 1)
+        #expect(diff.addedInTargetCount == 1)
+
+        let syncSQL = DataDiffEngine.buildSyncSQL(diff: diff, targetTable: "orders", targetSchema: nil, dialect: TestDialect(), includeDeletes: true)
+        #expect(syncSQL.contains("UPDATE"))
+        #expect(syncSQL.contains("INSERT INTO"))
+        #expect(syncSQL.contains("DELETE FROM"))
+
+        let doc = SQLNotebookDocument(
+            title: "Stuck Orders Investigation",
+            cells: [
+                SQLNotebookCell(kind: .markdown, title: "Context", content: "Checking stuck orders."),
+                SQLNotebookCell(kind: .sql, title: "Count", content: "SELECT COUNT(*) FROM orders;")
+            ]
+        )
+        let md = NotebookExporter.exportMarkdown(notebook: doc, resultsByCellID: [:])
+        #expect(md.contains("# Stuck Orders Investigation"))
+        let html = NotebookExporter.exportHTML(notebook: doc, resultsByCellID: [:])
+        #expect(html.contains("<html"))
+
+        let fed = FederatedQueryParser.rewrite(sql: "SELECT * FROM @prod_mysql.orders o JOIN @pg_users.accounts a ON a.id = o.user_id WHERE o.note != '@skip.me';")
+        #expect(fed.isFederated)
+        #expect(fed.references.count == 2)
+        #expect(fed.references[0].connectionName == "prod_mysql")
+        #expect(fed.references[1].tableName == "accounts")
+        #expect(fed.rewrittenSQL.contains("_fed_0"))
+        #expect(fed.rewrittenSQL.contains("'@skip.me'"))
+    }
 }

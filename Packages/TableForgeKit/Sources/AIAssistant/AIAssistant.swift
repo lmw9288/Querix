@@ -451,8 +451,27 @@ public actor AIService {
     public func generateSQL(
         question: String,
         schemaContext: String,
+        semanticContext: String = "",
         config: AIConfiguration,
         apiKey: String?
+    ) async throws -> String {
+        try await generateSQLStreaming(
+            question: question,
+            schemaContext: schemaContext,
+            semanticContext: semanticContext,
+            config: config,
+            apiKey: apiKey,
+            onDelta: nil
+        )
+    }
+
+    public func generateSQLStreaming(
+        question: String,
+        schemaContext: String,
+        semanticContext: String = "",
+        config: AIConfiguration,
+        apiKey: String?,
+        onDelta: (@Sendable (String) async -> Void)?
     ) async throws -> String {
         let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedQuestion.isEmpty else {
@@ -464,9 +483,10 @@ public actor AIService {
         Return ONLY valid SQL matching the target dialect in a ```sql code block, with no extra commentary unless necessary as SQL comments.
         Only reference tables and columns present in the provided schema.
         """
+        let extraContext = semanticContext.trimmingCharacters(in: .whitespacesAndNewlines)
         let userPrompt = """
         \(schemaContext)
-
+        \(extraContext.isEmpty ? "" : "\n\(extraContext)\n")
         Request:
         \(trimmedQuestion)
         """
@@ -474,7 +494,8 @@ public actor AIService {
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
             profile: config.activeProfile,
-            apiKey: apiKey
+            apiKey: apiKey,
+            onDelta: onDelta
         )
         return SchemaPromptBuilder.extractSQL(from: raw)
     }
@@ -485,6 +506,24 @@ public actor AIService {
         schemaContext: String,
         config: AIConfiguration,
         apiKey: String?
+    ) async throws -> String {
+        try await diagnoseQueryStreaming(
+            sql: sql,
+            errorOrPlan: errorOrPlan,
+            schemaContext: schemaContext,
+            config: config,
+            apiKey: apiKey,
+            onDelta: nil
+        )
+    }
+
+    public func diagnoseQueryStreaming(
+        sql: String,
+        errorOrPlan: String,
+        schemaContext: String,
+        config: AIConfiguration,
+        apiKey: String?,
+        onDelta: (@Sendable (String) async -> Void)?
     ) async throws -> String {
         let systemPrompt = """
         You are an expert SQL performance and debugging assistant.
@@ -505,7 +544,8 @@ public actor AIService {
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
             profile: config.activeProfile,
-            apiKey: apiKey
+            apiKey: apiKey,
+            onDelta: onDelta
         )
     }
 
@@ -513,7 +553,8 @@ public actor AIService {
         systemPrompt: String,
         userPrompt: String,
         profile: AIModelProfile,
-        apiKey: String?
+        apiKey: String?,
+        onDelta: (@Sendable (String) async -> Void)? = nil
     ) async throws -> String {
         let transport = URLSessionAgentTransport()
         let req = AgentChatRequest(
@@ -525,7 +566,12 @@ public actor AIService {
             tools: nil,
             temperature: profile.temperature
         )
-        let choice = try await transport.complete(request: req, profile: profile, apiKey: apiKey)
+        let choice: AgentChatChoice
+        if let onDelta {
+            choice = try await transport.completeStreaming(request: req, profile: profile, apiKey: apiKey, onTextDelta: onDelta)
+        } else {
+            choice = try await transport.complete(request: req, profile: profile, apiKey: apiKey)
+        }
         guard let content = choice.content else {
             throw AIServiceError.invalidResponse
         }

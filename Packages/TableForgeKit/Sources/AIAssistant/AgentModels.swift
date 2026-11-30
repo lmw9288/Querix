@@ -29,6 +29,7 @@ public struct AgentRuntimeContext: Sendable {
     public let pinnedSchemaText: String?
     public let maskQueryResultsForLLM: Bool
     public let maskingRules: [DataMaskingRule]
+    public let semanticContextBlock: String
 
     public init(
         dialectKind: DatabaseKind,
@@ -41,7 +42,8 @@ public struct AgentRuntimeContext: Sendable {
         pinnedTables: [String] = [],
         pinnedSchemaText: String? = nil,
         maskQueryResultsForLLM: Bool = false,
-        maskingRules: [DataMaskingRule] = DataMaskingEngine.defaultRules
+        maskingRules: [DataMaskingRule] = DataMaskingEngine.defaultRules,
+        semanticContextBlock: String = ""
     ) {
         self.dialectKind = dialectKind
         self.databaseName = databaseName
@@ -54,6 +56,7 @@ public struct AgentRuntimeContext: Sendable {
         self.pinnedSchemaText = pinnedSchemaText
         self.maskQueryResultsForLLM = maskQueryResultsForLLM
         self.maskingRules = maskingRules
+        self.semanticContextBlock = semanticContextBlock
     }
 }
 
@@ -194,6 +197,7 @@ public struct AgentConversationTurn: Sendable, Equatable {
 public enum AgentRunProgress: Sendable {
     case stepStarted(toolName: String, summary: String)
     case stepCompleted(AgentToolStep)
+    case tokenDelta(String)
 }
 
 public struct AgentRunResult: Sendable {
@@ -316,17 +320,20 @@ public struct AgentChatRequest: Encodable, Sendable {
     public let messages: [AgentWireMessage]
     public let tools: [AgentToolDefinitionPayload]?
     public let temperature: Double?
+    public let stream: Bool?
 
     public init(
         model: String,
         messages: [AgentWireMessage],
         tools: [AgentToolDefinitionPayload]?,
-        temperature: Double? = 0.1
+        temperature: Double? = 0.1,
+        stream: Bool? = nil
     ) {
         self.model = model
         self.messages = messages
         self.tools = tools
         self.temperature = temperature
+        self.stream = stream
     }
 }
 
@@ -346,4 +353,26 @@ public protocol AgentChatTransport: Sendable {
         profile: AIModelProfile,
         apiKey: String?
     ) async throws -> AgentChatChoice
+
+    func completeStreaming(
+        request: AgentChatRequest,
+        profile: AIModelProfile,
+        apiKey: String?,
+        onTextDelta: @escaping @Sendable (String) async -> Void
+    ) async throws -> AgentChatChoice
+}
+
+public extension AgentChatTransport {
+    func completeStreaming(
+        request: AgentChatRequest,
+        profile: AIModelProfile,
+        apiKey: String?,
+        onTextDelta: @escaping @Sendable (String) async -> Void
+    ) async throws -> AgentChatChoice {
+        let choice = try await complete(request: request, profile: profile, apiKey: apiKey)
+        if let content = choice.content, !content.isEmpty {
+            await onTextDelta(content)
+        }
+        return choice
+    }
 }

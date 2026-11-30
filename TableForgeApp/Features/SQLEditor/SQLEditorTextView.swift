@@ -11,8 +11,10 @@ struct SQLEditorTextView: NSViewRepresentable {
     var tableNames: [String] = []
     var fontSize: CGFloat = 13
     var findTriggerToken: Int = 0
+    var errorLineNumber: Int? = nil
     let onRunCurrent: () -> Void
     let onRunAll: () -> Void
+    var onRunStatementAtOffset: ((Int) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -63,6 +65,17 @@ struct SQLEditorTextView: NSViewRepresentable {
         context.coordinator.updateActiveStatementHighlight()
 
         scrollView.documentView = textView
+
+        let ruler = SQLGutterRulerView(scrollView: scrollView, orientation: .verticalRuler, textView: textView)
+        ruler.ruleThickness = 44
+        ruler.onRunStatementAtOffset = { offset in
+            context.coordinator.parent.onRunStatementAtOffset?(offset)
+        }
+        scrollView.verticalRulerView = ruler
+        scrollView.hasVerticalRuler = true
+        scrollView.rulersVisible = true
+        context.coordinator.rulerView = ruler
+
         return scrollView
     }
 
@@ -84,6 +97,8 @@ struct SQLEditorTextView: NSViewRepresentable {
             textView.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
             context.coordinator.applySyntaxHighlighting()
         }
+        context.coordinator.rulerView?.errorLineNumber = errorLineNumber
+        context.coordinator.rulerView?.needsDisplay = true
         if textView.string != text && !context.coordinator.isUpdatingFromDelegate {
             let previousSelection = textView.selectedRange()
             textView.string = text
@@ -104,6 +119,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         var lastFontSize: CGFloat = 13
         var lastFindTriggerToken: Int = 0
         var suppressNextAutoCompletion = false
+        weak var rulerView: SQLGutterRulerView?
         private var highlightTask: Task<Void, Never>?
         private var lastHighlightedStatementRange: NSRange?
         let completionController = SQLCompletionPopupController()
@@ -152,6 +168,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             isUpdatingFromDelegate = false
             scheduleSyntaxHighlighting()
             updateActiveStatementHighlight()
+            rulerView?.needsDisplay = true
 
             if suppressNextAutoCompletion {
                 suppressNextAutoCompletion = false
@@ -184,6 +201,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             let range = textView.selectedRange()
             parent.cursorOffset = range.location
             updateActiveStatementHighlight()
+            rulerView?.needsDisplay = true
 
             if range.length > 0 {
                 dismissCompletionPopup()
@@ -647,6 +665,148 @@ final class SQLCompletionPopupController: NSObject, NSTableViewDataSource, NSTab
         }
 
         return container
+    }
+}
+
+final class SQLGutterRulerView: NSRulerView {
+    private weak var textView: NSTextView?
+    var errorLineNumber: Int?
+    var onRunStatementAtOffset: ((Int) -> Void)?
+    private var playTargets: [(rect: NSRect, offset: Int)] = []
+
+    init(scrollView: NSScrollView, orientation: NSRulerView.Orientation, textView: NSTextView) {
+        self.textView = textView
+        super.init(scrollView: scrollView, orientation: orientation)
+        self.clientView = textView
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func drawHashMarksAndLabels(in rect: NSRect) {
+        guard let textView,
+              let layoutManager = textView.layoutManager,
+              let container = textView.textContainer else { return }
+
+        NSColor.controlBackgroundColor.withAlphaComponent(0.55).setFill()
+        bounds.fill()
+        NSColor.separatorColor.withAlphaComponent(0.35).setStroke()
+        let borderPath = NSBezierPath()
+        borderPath.move(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.minY))
+        borderPath.line(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.maxY))
+        borderPath.lineWidth = 1
+        borderPath.stroke()
+
+        playTargets.removeAll(keepingCapacity: true)
+        let nsText = textView.string as NSString
+        guard nsText.length > 0 else { return }
+
+        // Compute statement start line numbers for inline play triggers
+        var statementStartLines: [Int: Int] = [:]
+        var cursor = 0
+        var lineNum = 1
+        var lineStartOffsets: [Int: Int] = [1: 0]
+        while cursor < nsText.length {
+            if nsText.character(at: cursor) == 10 {
+                lineNum += 1
+                lineStartOffsets[lineNum] = cursor + 1
+            }
+            cursor += 1
+        }
+        // Simple semicolon splitter to place run triangle at first non-empty line of each statement
+        var inStatement = false
+        for (ln, offset) in lineStartOffsets.sorted(by: { $0.key < $1.key }) {
+            let lr = nsText.lineRange(for: NSRange(location: offset, length: 0))
+            let lineStr = nsText.substring(with: lr).trimmingCharacters(in: .whitespacesAndNewlines)
+            if lineStr.isEmpty || lineStr.hasPrefix("--") {
+                continue
+            }
+            if !inStatement {
+                statementStartLines[ln] = offset
+                inStatement = true
+            }
+            if lineStr.hasSuffix(";") {
+                inStatement = false
+            }
+        }
+
+        let visibleRect = scrollView?.contentView.bounds ?? textView.visibleRect
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: container)
+        let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+
+        let selectedLoc = textView.selectedRange().location
+        let activeLineRange = nsText.lineRange(for: NSRange(location: min(selectedLoc, nsText.length), length: 0))
+
+        // Find starting line number for charRange.location
+        var currentLine = 1
+        if charRange.location > 0 {
+            let prefix = nsText.substring(to: min(charRange.location, nsText.length))
+            currentLine = prefix.filter { $0 == "\n" }.count + 1
+        }
+
+        var idx = charRange.location
+        let endIdx = min(nsText.length, charRange.location + charRange.length)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        let activeFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+
+        while idx <= endIdx {
+            let lineRange = nsText.lineRange(for: NSRange(location: min(idx, nsText.length), length: 0))
+            let lineGlyphRange = layoutManager.glyphRange(forCharacterRange: NSRange(location: lineRange.location, length: min(1, max(0, nsText.length - lineRange.location))), actualCharacterRange: nil)
+            var lineRect = layoutManager.lineFragmentRect(forGlyphAt: max(0, min(lineGlyphRange.location, max(0, layoutManager.numberOfGlyphs - 1))), effectiveRange: nil, withoutAdditionalLayout: true)
+            lineRect.origin.y += textView.textContainerInset.height - visibleRect.origin.y
+
+            let isCurrent = (lineRange.location == activeLineRange.location)
+            let isError = (errorLineNumber == currentLine)
+
+            if isCurrent {
+                NSColor.controlAccentColor.withAlphaComponent(0.08).setFill()
+                NSRect(x: 0, y: lineRect.origin.y, width: bounds.width - 1, height: lineRect.height).fill()
+            }
+
+            if let stmtOffset = statementStartLines[currentLine], onRunStatementAtOffset != nil {
+                let triRect = NSRect(x: 4, y: lineRect.origin.y + (lineRect.height - 9) / 2, width: 9, height: 9)
+                let tri = NSBezierPath()
+                tri.move(to: NSPoint(x: triRect.minX + 1, y: triRect.minY + 1))
+                tri.line(to: NSPoint(x: triRect.maxX - 1, y: triRect.midY))
+                tri.line(to: NSPoint(x: triRect.minX + 1, y: triRect.maxY - 1))
+                tri.close()
+                NSColor.systemGreen.withAlphaComponent(isCurrent ? 0.95 : 0.55).setFill()
+                tri.fill()
+                playTargets.append((NSRect(x: 0, y: lineRect.origin.y, width: 16, height: lineRect.height), stmtOffset))
+            }
+
+            if isError {
+                NSColor.systemRed.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 5, y: lineRect.origin.y + (lineRect.height - 6) / 2, width: 6, height: 6)).fill()
+            }
+
+            let label = "\(currentLine)" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: isCurrent ? activeFont : font,
+                .foregroundColor: isError ? NSColor.systemRed : (isCurrent ? NSColor.controlAccentColor : NSColor.secondaryLabelColor)
+            ]
+            let size = label.size(withAttributes: attrs)
+            label.draw(
+                at: NSPoint(x: bounds.width - size.width - 6, y: lineRect.origin.y + (lineRect.height - size.height) / 2),
+                withAttributes: attrs
+            )
+
+            currentLine += 1
+            let nextLoc = lineRange.location + lineRange.length
+            if nextLoc <= idx || nextLoc > endIdx { break }
+            idx = nextLoc
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if let hit = playTargets.first(where: { $0.rect.contains(pt) }) {
+            onRunStatementAtOffset?(hit.offset)
+            return
+        }
+        super.mouseDown(with: event)
     }
 }
 

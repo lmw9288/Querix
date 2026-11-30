@@ -31,6 +31,11 @@ struct QuickOpenPalette: View {
         case schemaLinter
         case visualQueryBuilder
         case mcpSetup
+        case dataDiff
+        case newNotebook
+        case openDashboard
+        case redisBrowser
+        case semanticGlossary
     }
 
     private struct PaletteItem: Identifiable {
@@ -308,7 +313,54 @@ struct QuickOpenPalette: View {
                     target: .visualQueryBuilder
                 )
             )
+            list.append(
+                PaletteItem(
+                    id: "cmd.data_diff",
+                    title: appState.t("表数据逐行对比与同步 (Data Diff)", "Table Data Diff & Sync"),
+                    subtitle: appState.t("数据对比", "Data Diff"),
+                    icon: "arrow.left.arrow.right.square",
+                    target: .dataDiff
+                )
+            )
+            list.append(
+                PaletteItem(
+                    id: "cmd.new_notebook",
+                    title: appState.t("新建 SQL Runbook 笔记本", "New SQL Notebook Runbook"),
+                    subtitle: appState.t("分析笔记本", "Runbook"),
+                    icon: "book.pages",
+                    target: .newNotebook
+                )
+            )
+            list.append(
+                PaletteItem(
+                    id: "cmd.open_dashboard",
+                    title: appState.t("打开实时监控看板", "Open Live Metrics Dashboard"),
+                    subtitle: appState.t("监控指标", "Dashboard"),
+                    icon: "square.grid.2x2.fill",
+                    target: .openDashboard
+                )
+            )
+            if appState.activeProfile?.kind == .redis {
+                list.append(
+                    PaletteItem(
+                        id: "cmd.redis_browser",
+                        title: appState.t("打开 Redis 键值浏览器", "Open Redis Key Browser"),
+                        subtitle: "Redis",
+                        icon: "square.stack.3d.up",
+                        target: .redisBrowser
+                    )
+                )
+            }
         }
+        list.append(
+            PaletteItem(
+                id: "cmd.semantic_glossary",
+                title: appState.t("业务语义词典与 AI Few-Shot", "Semantic Glossary & Few-Shot"),
+                subtitle: appState.t("AI 增强", "AI Context"),
+                icon: "text.book.closed",
+                target: .semanticGlossary
+            )
+        )
         list.append(
             PaletteItem(
                 id: "cmd.mcp_setup",
@@ -409,6 +461,16 @@ struct QuickOpenPalette: View {
             appState.showVisualQueryBuilderSheet = true
         case .mcpSetup:
             appState.showMCPSetupSheet = true
+        case .dataDiff:
+            appState.showDataDiffSheet = true
+        case .newNotebook:
+            appState.openNewNotebook()
+        case .openDashboard:
+            appState.openDashboard()
+        case .redisBrowser:
+            appState.openRedisBrowser()
+        case .semanticGlossary:
+            appState.showSemanticGlossarySheet = true
         }
     }
 }

@@ -130,6 +130,7 @@ struct AIAssistantPanel: View {
     private func runNL2SQL() async {
         isGenerating = true
         errorMessage = nil
+        generatedOutput = ""
         defer { isGenerating = false }
 
         let context = SchemaPromptBuilder.buildSchemaContext(
@@ -137,14 +138,21 @@ struct AIAssistantPanel: View {
             databaseName: appState.activeProfile?.databaseName,
             columnsByTable: appState.cachedColumnsByTable
         )
+        let semantic = appState.semanticContext(for: promptText)
 
         do {
-            generatedOutput = try await appState.aiService.generateSQL(
+            let finalSQL = try await appState.aiService.generateSQLStreaming(
                 question: promptText,
                 schemaContext: context,
+                semanticContext: semantic,
                 config: appState.aiConfig,
                 apiKey: appState.loadAIApiKey()
-            )
+            ) { chunk in
+                await MainActor.run {
+                    generatedOutput += chunk
+                }
+            }
+            generatedOutput = finalSQL
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -153,6 +161,7 @@ struct AIAssistantPanel: View {
     private func runDiagnose(errorOrPlan: String) async {
         isGenerating = true
         errorMessage = nil
+        generatedOutput = ""
         defer { isGenerating = false }
 
         let context = SchemaPromptBuilder.buildSchemaContext(
@@ -162,13 +171,18 @@ struct AIAssistantPanel: View {
         )
 
         do {
-            generatedOutput = try await appState.aiService.diagnoseQuery(
+            let full = try await appState.aiService.diagnoseQueryStreaming(
                 sql: currentSQL,
                 errorOrPlan: errorOrPlan,
                 schemaContext: context,
                 config: appState.aiConfig,
                 apiKey: appState.loadAIApiKey()
-            )
+            ) { chunk in
+                await MainActor.run {
+                    generatedOutput += chunk
+                }
+            }
+            generatedOutput = full
         } catch {
             errorMessage = error.localizedDescription
         }

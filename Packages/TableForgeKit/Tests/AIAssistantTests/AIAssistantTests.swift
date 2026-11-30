@@ -256,6 +256,27 @@ struct AIAssistantTests {
         let anthJson = try #require(try JSONSerialization.jsonObject(with: anthEncoded) as? [String: Any])
         #expect(anthJson["temperature"] == nil)
     }
+
+    @Test("SemanticRecallEngine injects relevant business terms and saved SQL examples")
+    func semanticRecallRanksMatches() throws {
+        let glossary = [
+            SemanticGlossaryEntry(term: "卡住的订单", definition: "超过10分钟未处理的订单", sqlHint: "status IN ('pending','processing')"),
+            SemanticGlossaryEntry(term: "活跃用户", definition: "30天内登录", sqlHint: "last_login_at >= NOW() - INTERVAL 30 DAY")
+        ]
+        let saved = [
+            SavedQuery(name: "排查卡住订单", sql: "SELECT * FROM orders WHERE status = 'pending';"),
+            SavedQuery(name: "用户留存率", sql: "SELECT COUNT(*) FROM users;")
+        ]
+        let block = SemanticRecallEngine.buildSemanticContextBlock(
+            question: "查一下系统里卡住的订单",
+            glossary: glossary,
+            savedQueries: saved,
+            connectionID: nil
+        )
+        #expect(block.contains("卡住的订单"))
+        #expect(block.contains("status IN ('pending','processing')"))
+        #expect(block.contains("排查卡住订单"))
+    }
 }
 
 private actor ScriptedAgentTransport: AgentChatTransport {

@@ -48,6 +48,7 @@ struct SQLConsoleView: View {
     @State private var isInlineEditEnabled: Bool = false
     @State private var inlinePendingChanges = PendingChangeSet(table: "", schema: nil)
     @State private var isTransposeMode: Bool = false
+    @State private var isDocumentTreeMode: Bool = false
     @State private var wasAutoLimited: Bool = false
     @State private var bypassSmartLimitOnce: Bool = false
     @State private var showLocalHistoryPopover: Bool = false
@@ -85,6 +86,13 @@ struct SQLConsoleView: View {
                         },
                         onRunAll: {
                             triggerRun(selectionOnly: false)
+                        },
+                        onRunStatementAtOffset: { offset in
+                            if let stmt = SQLFormatter.statementAtCursor(in: sqlText, utf16Offset: offset),
+                               !stmt.isEmpty {
+                                visualExplainSummary = nil
+                                prepareAndExecute(statements: [stmt])
+                            }
                         }
                     )
                     .frame(minHeight: 150)
@@ -350,6 +358,9 @@ struct SQLConsoleView: View {
                         }
                         Button(appState.t("LEFT JOIN 模板", "LEFT JOIN Template")) {
                             insertSnippet("SELECT a.*, b.*\nFROM table_a a\nLEFT JOIN table_b b ON b.a_id = a.id\nLIMIT 100;\n")
+                        }
+                        Button(appState.t("跨库联合查询 (@连接名.表名)", "Cross-DB Federated (@conn.table)")) {
+                            insertSnippet("-- \(appState.t("支持通过 @连接名.表名 对异构数据库进行跨库 JOIN", "Cross-DB JOIN across saved connections using @conn.table"))\nSELECT a.*, b.*\nFROM @conn_a.orders a\nJOIN @conn_b.users b ON b.id = a.user_id\nLIMIT 100;\n")
                         }
                         Button("INSERT INTO ...") {
                             insertSnippet("INSERT INTO table_name (col1, col2)\nVALUES ('val1', 'val2');\n")
@@ -758,6 +769,7 @@ struct SQLConsoleView: View {
 
                         Button {
                             isTransposeMode.toggle()
+                            if isTransposeMode { isDocumentTreeMode = false }
                         } label: {
                             Label(appState.t("转置", "Transpose"), systemImage: isTransposeMode ? "tablecells" : "arrow.up.arrow.down.square")
                                 .font(.caption2)
@@ -765,6 +777,34 @@ struct SQLConsoleView: View {
                         .buttonStyle(.bordered)
                         .tint(isTransposeMode ? .accentColor : .secondary)
                         .controlSize(.mini)
+
+                        Button {
+                            isDocumentTreeMode.toggle()
+                            if isDocumentTreeMode { isTransposeMode = false }
+                        } label: {
+                            Label(appState.t("文档树", "Doc Tree"), systemImage: "curlybraces")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(isDocumentTreeMode ? .purple : .secondary)
+                        .controlSize(.mini)
+
+                        Button {
+                            let stmt = SQLFormatter.statementAtCursor(in: sqlText, utf16Offset: cursorOffset) ?? sqlText
+                            Task {
+                                await appState.addDashboardTile(
+                                    title: activeDatabase.map { "\($0) Metric" } ?? "SQL Metric",
+                                    sql: stmt,
+                                    database: activeDatabase
+                                )
+                            }
+                        } label: {
+                            Label(appState.t("加入看板", "To Dashboard"), systemImage: "square.grid.2x2.fill")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help(appState.t("将当前指标查询固定到实时监控看板", "Pin metric query to Live Dashboard"))
 
                         Button {
                             showChartMode.toggle()
@@ -814,6 +854,8 @@ struct SQLConsoleView: View {
                         }
                     } else if showChartMode {
                         ResultChartView(result: activeResult)
+                    } else if isDocumentTreeMode {
+                        MongoDocumentTreeView(result: activeResult, language: appState.language)
                     } else if isTransposeMode {
                         TransposeGridView(
                             result: activeResult,
@@ -1358,7 +1400,12 @@ struct SQLConsoleView: View {
                 }
 
                 await appState.captureUndoBackupIfNeeded(database: activeDatabase, sql: effectiveStmt)
-                var res = try await conn.execute(sql: effectiveStmt)
+                var res: QueryResult
+                if FederatedQueryParser.rewrite(sql: stmt).isFederated {
+                    res = try await appState.executeFederatedQuery(sql: stmt)
+                } else {
+                    res = try await conn.execute(sql: effectiveStmt)
+                }
                 // Enrich single-table SELECT with sourceTable & primaryKeyColumns for inline editing!
                 if appState.activeProfile?.kind != .redis,
                    let targetTable = SQLSafetyAnalyzer.extractSingleSelectTargetTable(from: stmt) {

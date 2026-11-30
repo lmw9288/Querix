@@ -931,6 +931,9 @@ public struct WorkspaceTabSnapshot: Codable, Sendable, Hashable {
         case tableMetadataList
         case erDiagram
         case sqlConsole
+        case notebook
+        case dashboard
+        case redisBrowser
     }
 
     public var kind: Kind
@@ -1276,5 +1279,143 @@ public struct ServerMetricsSample: Identifiable, Sendable, Hashable {
         self.totalSessions = totalSessions
         self.cacheHitRatio = cacheHitRatio
         self.throughputQPS = throughputQPS
+    }
+}
+
+// MARK: - Semantic Glossary, SQL Notebook & Dashboard Models
+
+public struct SemanticGlossaryEntry: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var connectionID: UUID?
+    public var term: String
+    public var definition: String
+    public var sqlHint: String
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        connectionID: UUID? = nil,
+        term: String,
+        definition: String,
+        sqlHint: String = "",
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.connectionID = connectionID
+        self.term = term
+        self.definition = definition
+        self.sqlHint = sqlHint
+        self.updatedAt = updatedAt
+    }
+}
+
+public enum SQLNotebookCellKind: String, Codable, Sendable, Hashable, CaseIterable {
+    case markdown
+    case sql
+}
+
+public struct SQLNotebookCell: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var kind: SQLNotebookCellKind
+    public var title: String
+    public var content: String
+    public var lastExecutionMs: Double?
+    public var lastRowCount: Int?
+    public var lastError: String?
+
+    public init(
+        id: UUID = UUID(),
+        kind: SQLNotebookCellKind,
+        title: String = "",
+        content: String = "",
+        lastExecutionMs: Double? = nil,
+        lastRowCount: Int? = nil,
+        lastError: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.content = content
+        self.lastExecutionMs = lastExecutionMs
+        self.lastRowCount = lastRowCount
+        self.lastError = lastError
+    }
+}
+
+public struct SQLNotebookDocument: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var connectionID: UUID?
+    public var title: String
+    public var database: String?
+    public var cells: [SQLNotebookCell]
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        connectionID: UUID? = nil,
+        title: String = "Untitled Runbook",
+        database: String? = nil,
+        cells: [SQLNotebookCell] = [
+            SQLNotebookCell(kind: .markdown, title: "Overview", content: "## Runbook Notes\nDocument investigation context, hypotheses, and verification steps."),
+            SQLNotebookCell(kind: .sql, title: "Step 1", content: "SELECT 1 AS health_check;")
+        ],
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.connectionID = connectionID
+        self.title = title
+        self.database = database
+        self.cells = cells
+        self.updatedAt = updatedAt
+    }
+}
+
+public enum DashboardChartKind: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
+    case kpi = "KPI"
+    case bar = "Bar"
+    case line = "Line"
+
+    public var id: String { rawValue }
+}
+
+public enum DashboardAlertComparator: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
+    case none = "None"
+    case greaterThan = ">"
+    case lessThan = "<"
+
+    public var id: String { rawValue }
+}
+
+public struct DashboardTile: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var connectionID: UUID
+    public var database: String?
+    public var title: String
+    public var sql: String
+    public var chartKind: DashboardChartKind
+    public var refreshSeconds: Int
+    public var alertComparator: DashboardAlertComparator
+    public var alertThreshold: Double?
+
+    public init(
+        id: UUID = UUID(),
+        connectionID: UUID,
+        database: String? = nil,
+        title: String,
+        sql: String,
+        chartKind: DashboardChartKind = .kpi,
+        refreshSeconds: Int = 0,
+        alertComparator: DashboardAlertComparator = .none,
+        alertThreshold: Double? = nil
+    ) {
+        self.id = id
+        self.connectionID = connectionID
+        self.database = database
+        self.title = title
+        self.sql = sql
+        self.chartKind = chartKind
+        self.refreshSeconds = refreshSeconds
+        self.alertComparator = alertComparator
+        self.alertThreshold = alertThreshold
     }
 }

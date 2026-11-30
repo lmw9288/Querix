@@ -80,6 +80,18 @@ struct WorkspaceView: View {
                 Menu {
                     Section(appState.t("开发与分析", "Engineering & Analysis")) {
                         if appState.activeConnection != nil {
+                            Button(appState.t("SQL Runbook 笔记本...", "New SQL Notebook Runbook...")) {
+                                appState.openNewNotebook()
+                            }
+                            Button(appState.t("实时业务监控看板...", "Live Metrics Dashboard...")) {
+                                appState.openDashboard()
+                            }
+                            if appState.activeProfile?.kind == .redis {
+                                Button(appState.t("Redis 键值浏览器...", "Redis Key Browser...")) {
+                                    appState.openRedisBrowser()
+                                }
+                            }
+                            Divider()
                             Button(appState.t("可视化查询构造器...", "Visual Query Builder...")) {
                                 appState.showVisualQueryBuilderSheet = true
                             }
@@ -89,6 +101,9 @@ struct WorkspaceView: View {
                             Button(appState.t("库表结构对比 (Schema Diff)...", "Schema Diff...")) {
                                 appState.showSchemaDiffSheet = true
                             }
+                            Button(appState.t("表数据逐行对比与同步 (Data Diff)...", "Table Data Diff & Sync...")) {
+                                appState.showDataDiffSheet = true
+                            }
                             Button(appState.t("服务器实时监控与维护...", "Server Monitor & Maintenance...")) {
                                 appState.showServerMonitorSheet = true
                             }
@@ -97,6 +112,12 @@ struct WorkspaceView: View {
                             }
                         } else {
                             Text(appState.t("连接数据库后可用库内工具", "Connect to a database for schema tools"))
+                        }
+                    }
+
+                    Section(appState.t("AI 语义与增强", "AI Semantic Context")) {
+                        Button(appState.t("业务语义词典与 Few-Shot...", "Semantic Glossary & Few-Shot...")) {
+                            appState.showSemanticGlossarySheet = true
                         }
                     }
 
@@ -207,6 +228,17 @@ struct WorkspaceView: View {
                         Button(appState.t("打开 ER 关系图", "Open ER Diagram")) {
                             appState.openERDiagram()
                         }
+                        Button(appState.t("新建 SQL Runbook 笔记本", "New SQL Notebook Runbook")) {
+                            appState.openNewNotebook()
+                        }
+                        Button(appState.t("打开实时监控看板", "Open Live Dashboard")) {
+                            appState.openDashboard()
+                        }
+                        if profile.kind == .redis {
+                            Button(appState.t("打开 Redis 键值浏览器", "Open Redis Key Browser")) {
+                                appState.openRedisBrowser()
+                            }
+                        }
                         Divider()
                         Button(appState.t("编辑当前连接与挂载库...", "Edit Connection & Databases...")) {
                             appState.editingProfile = profile
@@ -271,6 +303,12 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $state.showMCPSetupSheet) {
             MCPSetupSheet()
+        }
+        .sheet(isPresented: $state.showDataDiffSheet) {
+            DataDiffSheet()
+        }
+        .sheet(isPresented: $state.showSemanticGlossarySheet) {
+            SemanticGlossarySheet()
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             Task { @MainActor in
@@ -456,6 +494,15 @@ struct WorkspaceView: View {
                     .id(tab.id)
             case .erDiagram(_, let database):
                 ERDiagramView(database: database)
+                    .id(tab.id)
+            case .notebook(_, let notebookID, _):
+                SQLNotebookView(notebookID: notebookID)
+                    .id(tab.id)
+            case .dashboard(_, let database):
+                DashboardView(database: database)
+                    .id(tab.id)
+            case .redisBrowser:
+                RedisBrowserView()
                     .id(tab.id)
             }
         } else {

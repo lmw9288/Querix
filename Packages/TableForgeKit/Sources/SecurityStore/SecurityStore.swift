@@ -236,6 +236,9 @@ public actor ProfileStore {
     private let undoSnapshotsFileURL: URL
     private let changeTicketsFileURL: URL
     private let sqlLocalHistoryFileURL: URL
+    private let semanticGlossaryFileURL: URL
+    private let notebooksFileURL: URL
+    private let dashboardTilesFileURL: URL
     private let historyDB: HistorySQLiteStore
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
@@ -259,6 +262,9 @@ public actor ProfileStore {
         self.undoSnapshotsFileURL = resolvedDir.appendingPathComponent("row_undo_snapshots.json")
         self.changeTicketsFileURL = resolvedDir.appendingPathComponent("change_tickets.json")
         self.sqlLocalHistoryFileURL = resolvedDir.appendingPathComponent("sql_local_history.json")
+        self.semanticGlossaryFileURL = resolvedDir.appendingPathComponent("semantic_glossary.json")
+        self.notebooksFileURL = resolvedDir.appendingPathComponent("sql_notebooks.json")
+        self.dashboardTilesFileURL = resolvedDir.appendingPathComponent("dashboard_tiles.json")
         self.historyDB = HistorySQLiteStore(databaseURL: resolvedDir.appendingPathComponent("history.sqlite"))
 
         let enc = JSONEncoder()
@@ -415,6 +421,42 @@ public actor ProfileStore {
         let clipped = Array(entries.prefix(500))
         let data = try encoder.encode(clipped)
         try data.write(to: sqlLocalHistoryFileURL, options: .atomic)
+    }
+
+    public func loadSemanticGlossary() throws -> [SemanticGlossaryEntry] {
+        guard FileManager.default.fileExists(atPath: semanticGlossaryFileURL.path) else { return [] }
+        let data = try Data(contentsOf: semanticGlossaryFileURL)
+        return try decoder.decode([SemanticGlossaryEntry].self, from: data)
+    }
+
+    public func saveSemanticGlossary(_ entries: [SemanticGlossaryEntry]) throws {
+        try ensureDirectoryExists()
+        let data = try encoder.encode(entries)
+        try data.write(to: semanticGlossaryFileURL, options: .atomic)
+    }
+
+    public func loadNotebooks() throws -> [SQLNotebookDocument] {
+        guard FileManager.default.fileExists(atPath: notebooksFileURL.path) else { return [] }
+        let data = try Data(contentsOf: notebooksFileURL)
+        return try decoder.decode([SQLNotebookDocument].self, from: data)
+    }
+
+    public func saveNotebooks(_ notebooks: [SQLNotebookDocument]) throws {
+        try ensureDirectoryExists()
+        let data = try encoder.encode(notebooks)
+        try data.write(to: notebooksFileURL, options: .atomic)
+    }
+
+    public func loadDashboardTiles() throws -> [DashboardTile] {
+        guard FileManager.default.fileExists(atPath: dashboardTilesFileURL.path) else { return [] }
+        let data = try Data(contentsOf: dashboardTilesFileURL)
+        return try decoder.decode([DashboardTile].self, from: data)
+    }
+
+    public func saveDashboardTiles(_ tiles: [DashboardTile]) throws {
+        try ensureDirectoryExists()
+        let data = try encoder.encode(tiles)
+        try data.write(to: dashboardTilesFileURL, options: .atomic)
     }
 
     private func ensureDirectoryExists() throws {

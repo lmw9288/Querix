@@ -27,6 +27,8 @@ struct FastDataGridView: NSViewRepresentable {
     var onHideColumn: ((_ columnName: String) -> Void)? = nil
     var dialect: (any SQLDialect)? = nil
     var language: AppLanguage = .zhHans
+    var gridPersistenceKey: String? = nil
+    var onBatchPasteTSV: ((_ startRow: Int, _ startColumn: String, _ matrix: [[String]]) -> Void)? = nil
 
     init(
         result: QueryResult,
@@ -54,7 +56,9 @@ struct FastDataGridView: NSViewRepresentable {
         onTogglePinColumn: ((_ columnName: String) -> Void)? = nil,
         onHideColumn: ((_ columnName: String) -> Void)? = nil,
         dialect: (any SQLDialect)? = nil,
-        language: AppLanguage = .zhHans
+        language: AppLanguage = .zhHans,
+        gridPersistenceKey: String? = nil,
+        onBatchPasteTSV: ((_ startRow: Int, _ startColumn: String, _ matrix: [[String]]) -> Void)? = nil
     ) {
         self.result = result
         self.pendingChanges = pendingChanges
@@ -80,6 +84,8 @@ struct FastDataGridView: NSViewRepresentable {
         self.onHideColumn = onHideColumn
         self.dialect = dialect
         self.language = language
+        self.gridPersistenceKey = gridPersistenceKey
+        self.onBatchPasteTSV = onBatchPasteTSV
     }
 
     func makeCoordinator() -> Coordinator {
@@ -114,6 +120,9 @@ struct FastDataGridView: NSViewRepresentable {
         }
         tableView.onCopyRequested = { [weak coordinator = context.coordinator] in
             coordinator?.copyHighlightedCellOrRow() ?? false
+        }
+        tableView.onPasteRequested = { [weak coordinator = context.coordinator] in
+            coordinator?.handlePasteFromClipboard() ?? false
         }
         tableView.onQuickLookRequested = { [weak coordinator = context.coordinator] in
             coordinator?.triggerQuickLookForHighlightedCell() ?? false
@@ -267,6 +276,12 @@ struct FastDataGridView: NSViewRepresentable {
         }
 
         private func estimatedColumnWidth(for colIndex: Int, column: ColumnMetadata, result: QueryResult) -> CGFloat {
+            if let pKey = parent.gridPersistenceKey,
+               let saved = UserDefaults.standard.dictionary(forKey: "tableforge.colwidths.\(pKey)") as? [String: Double],
+               let stored = saved[column.name],
+               stored >= 40 && stored <= 900 {
+                return CGFloat(stored)
+            }
             var maxChars = column.name.count + (column.isPrimaryKey ? 3 : 0) + 2
             let sampleCount = min(result.rows.count, 50)
             for rowIdx in 0..<sampleCount where colIndex < result.rows[rowIdx].count {
@@ -274,6 +289,35 @@ struct FastDataGridView: NSViewRepresentable {
                 if len > maxChars { maxChars = len }
             }
             return max(72, min(320, CGFloat(maxChars) * 8.2 + 24))
+        }
+
+        func tableViewColumnDidResize(_ notification: Notification) {
+            guard let pKey = parent.gridPersistenceKey,
+                  let col = notification.userInfo?["NSTableColumn"] as? NSTableColumn else { return }
+            let colName = col.identifier.rawValue
+            guard colName != "__row_num__" else { return }
+            var map = (UserDefaults.standard.dictionary(forKey: "tableforge.colwidths.\(pKey)") as? [String: Double]) ?? [:]
+            map[colName] = Double(col.width)
+            UserDefaults.standard.set(map, forKey: "tableforge.colwidths.\(pKey)")
+        }
+
+        func handlePasteFromClipboard() -> Bool {
+            guard parent.isEditable,
+                  let cb = parent.onBatchPasteTSV,
+                  let raw = NSPasteboard.general.string(forType: .string),
+                  !raw.isEmpty else {
+                return false
+            }
+            let startRow = highlightedCell?.row ?? max(0, tableView?.selectedRow ?? 0)
+            let startCol = highlightedCell?.colID ?? parent.result.columns.first?.name ?? ""
+            guard !startCol.isEmpty else { return false }
+
+            var lines = raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+            if lines.last == "" { lines.removeLast() }
+            let matrix = lines.map { $0.components(separatedBy: "\t") }
+            guard !matrix.isEmpty else { return false }
+            cb(startRow, startCol, matrix)
+            return true
         }
 
         private func updateHeaderTitles(in tableView: NSTableView, with newParent: FastDataGridView) {
@@ -839,6 +883,7 @@ struct FastDataGridView: NSViewRepresentable {
 private final class DataGridTableView: NSTableView {
     var onCellClicked: ((_ row: Int, _ column: Int) -> Void)?
     var onCopyRequested: (() -> Bool)?
+    var onPasteRequested: (() -> Bool)?
     var onQuickLookRequested: (() -> Bool)?
 
     override func mouseDown(with event: NSEvent) {
@@ -863,9 +908,16 @@ private final class DataGridTableView: NSTableView {
         _ = onCopyRequested?()
     }
 
+    @objc func paste(_ sender: Any?) {
+        _ = onPasteRequested?()
+    }
+
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(copy(_:)) {
             return selectedRow >= 0
+        }
+        if item.action == #selector(paste(_:)) {
+            return onPasteRequested != nil
         }
         return super.validateUserInterfaceItem(item)
     }

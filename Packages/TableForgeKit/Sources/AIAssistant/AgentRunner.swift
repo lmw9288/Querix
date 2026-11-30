@@ -20,20 +20,53 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
         profile: AIModelProfile,
         apiKey: String?
     ) async throws -> AgentChatChoice {
+        try await completeWithTemperatureFallback(request: request, profile: profile, apiKey: apiKey, streaming: false, onTextDelta: nil)
+    }
+
+    public func completeStreaming(
+        request: AgentChatRequest,
+        profile: AIModelProfile,
+        apiKey: String?,
+        onTextDelta: @escaping @Sendable (String) async -> Void
+    ) async throws -> AgentChatChoice {
+        let streamRequest = AgentChatRequest(
+            model: request.model,
+            messages: request.messages,
+            tools: request.tools,
+            temperature: request.temperature,
+            stream: true
+        )
+        return try await completeWithTemperatureFallback(
+            request: streamRequest,
+            profile: profile,
+            apiKey: apiKey,
+            streaming: true,
+            onTextDelta: onTextDelta
+        )
+    }
+
+    private func completeWithTemperatureFallback(
+        request: AgentChatRequest,
+        profile: AIModelProfile,
+        apiKey: String?,
+        streaming: Bool,
+        onTextDelta: (@Sendable (String) async -> Void)?
+    ) async throws -> AgentChatChoice {
         let initialRequest: AgentChatRequest
         if request.temperature != nil && Self.shouldOmitTemperatureProactively(model: request.model) {
             initialRequest = AgentChatRequest(
                 model: request.model,
                 messages: request.messages,
                 tools: request.tools,
-                temperature: nil
+                temperature: nil,
+                stream: request.stream
             )
         } else {
             initialRequest = request
         }
 
         do {
-            return try await performComplete(request: initialRequest, profile: profile, apiKey: apiKey)
+            return try await performComplete(request: initialRequest, profile: profile, apiKey: apiKey, streaming: streaming, onTextDelta: onTextDelta)
         } catch AIServiceError.httpError(let statusCode, let body)
             where initialRequest.temperature != nil
                 && (statusCode == 400 || statusCode == 422)
@@ -42,16 +75,19 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
                 model: initialRequest.model,
                 messages: initialRequest.messages,
                 tools: initialRequest.tools,
-                temperature: nil
+                temperature: nil,
+                stream: initialRequest.stream
             )
-            return try await performComplete(request: fallbackRequest, profile: profile, apiKey: apiKey)
+            return try await performComplete(request: fallbackRequest, profile: profile, apiKey: apiKey, streaming: streaming, onTextDelta: onTextDelta)
         }
     }
 
     private func performComplete(
         request: AgentChatRequest,
         profile: AIModelProfile,
-        apiKey: String?
+        apiKey: String?,
+        streaming: Bool,
+        onTextDelta: (@Sendable (String) async -> Void)?
     ) async throws -> AgentChatChoice {
         guard let url = AIEndpointHelper.normalizeCompletionURL(profile.endpointURL, protocolKind: profile.protocolKind) else {
             throw AIServiceError.invalidEndpoint
@@ -59,7 +95,7 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
 
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 60
+        urlRequest.timeoutInterval = 90
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         switch profile.protocolKind {
@@ -71,6 +107,10 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
                 urlRequest.setValue(v, forHTTPHeaderField: k)
             }
             urlRequest.httpBody = try JSONEncoder().encode(request)
+
+            if streaming {
+                return try await performOpenAIStreaming(urlRequest: urlRequest, onTextDelta: onTextDelta)
+            }
 
             let (data, response) = try await URLSession.shared.data(for: urlRequest)
             guard let http = response as? HTTPURLResponse else {
@@ -92,6 +132,10 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
             }
             urlRequest.httpBody = try Self.encodeAnthropicRequest(from: request)
 
+            if streaming {
+                return try await performAnthropicStreaming(urlRequest: urlRequest, onTextDelta: onTextDelta)
+            }
+
             let (data, response) = try await URLSession.shared.data(for: urlRequest)
             guard let http = response as? HTTPURLResponse else {
                 throw AIServiceError.invalidResponse
@@ -102,6 +146,172 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
             }
             return try Self.decodeAnthropicChoice(from: data)
         }
+    }
+
+    private func performOpenAIStreaming(
+        urlRequest: URLRequest,
+        onTextDelta: (@Sendable (String) async -> Void)?
+    ) async throws -> AgentChatChoice {
+        let (bytes, response) = try await URLSession.shared.bytes(for: urlRequest)
+        guard let http = response as? HTTPURLResponse else {
+            throw AIServiceError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            var errData = Data()
+            for try await b in bytes { errData.append(b) }
+            let errBody = String(data: errData, encoding: .utf8) ?? ""
+            throw AIServiceError.httpError(statusCode: http.statusCode, body: errBody)
+        }
+
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        if !contentType.contains("text/event-stream") && contentType.contains("json") {
+            var jsonData = Data()
+            for try await b in bytes { jsonData.append(b) }
+            let choice = try Self.decodeOpenAIChoice(from: jsonData)
+            if let text = choice.content, !text.isEmpty {
+                await onTextDelta?(text)
+            }
+            return choice
+        }
+
+        var accumulatedText = ""
+        var toolAccByIndex: [Int: (id: String, name: String, args: String)] = [:]
+
+        for try await rawLine in bytes.lines {
+            try Task.checkCancellation()
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("data:") else { continue }
+            let payloadStr = line.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+            if payloadStr == "[DONE]" { break }
+            guard let data = payloadStr.data(using: .utf8),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = root["choices"] as? [[String: Any]],
+                  let first = choices.first else {
+                continue
+            }
+            if let delta = first["delta"] as? [String: Any] {
+                if let textChunk = delta["content"] as? String, !textChunk.isEmpty {
+                    accumulatedText.append(textChunk)
+                    await onTextDelta?(textChunk)
+                }
+                if let toolCalls = delta["tool_calls"] as? [[String: Any]] {
+                    for tc in toolCalls {
+                        let idx = (tc["index"] as? Int) ?? 0
+                        var entry = toolAccByIndex[idx] ?? (id: UUID().uuidString, name: "", args: "")
+                        if let id = tc["id"] as? String, !id.isEmpty {
+                            entry.id = id
+                        }
+                        if let fn = tc["function"] as? [String: Any] {
+                            if let name = fn["name"] as? String, !name.isEmpty {
+                                entry.name = name
+                            }
+                            if let argPart = fn["arguments"] as? String {
+                                entry.args.append(argPart)
+                            }
+                        }
+                        toolAccByIndex[idx] = entry
+                    }
+                }
+            }
+        }
+
+        let resolvedCalls: [AgentWireToolCall] = toolAccByIndex.keys.sorted().compactMap { idx in
+            guard let entry = toolAccByIndex[idx], !entry.name.isEmpty else { return nil }
+            return AgentWireToolCall(
+                id: entry.id,
+                type: "function",
+                function: AgentWireToolCall.FunctionCall(
+                    name: entry.name,
+                    arguments: entry.args.isEmpty ? "{}" : entry.args
+                )
+            )
+        }
+
+        return AgentChatChoice(
+            content: accumulatedText.isEmpty ? nil : accumulatedText,
+            toolCalls: resolvedCalls
+        )
+    }
+
+    private func performAnthropicStreaming(
+        urlRequest: URLRequest,
+        onTextDelta: (@Sendable (String) async -> Void)?
+    ) async throws -> AgentChatChoice {
+        let (bytes, response) = try await URLSession.shared.bytes(for: urlRequest)
+        guard let http = response as? HTTPURLResponse else {
+            throw AIServiceError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            var errData = Data()
+            for try await b in bytes { errData.append(b) }
+            let errBody = String(data: errData, encoding: .utf8) ?? ""
+            throw AIServiceError.httpError(statusCode: http.statusCode, body: errBody)
+        }
+
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        if !contentType.contains("text/event-stream") && contentType.contains("json") {
+            var jsonData = Data()
+            for try await b in bytes { jsonData.append(b) }
+            let choice = try Self.decodeAnthropicChoice(from: jsonData)
+            if let text = choice.content, !text.isEmpty {
+                await onTextDelta?(text)
+            }
+            return choice
+        }
+
+        var accumulatedText = ""
+        var toolAccByIndex: [Int: (id: String, name: String, args: String)] = [:]
+
+        for try await rawLine in bytes.lines {
+            try Task.checkCancellation()
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("data:") else { continue }
+            let payloadStr = line.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let data = payloadStr.data(using: .utf8),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let eventType = root["type"] as? String else {
+                continue
+            }
+
+            if eventType == "content_block_start",
+               let idx = root["index"] as? Int,
+               let block = root["content_block"] as? [String: Any],
+               (block["type"] as? String) == "tool_use",
+               let id = block["id"] as? String,
+               let name = block["name"] as? String {
+                toolAccByIndex[idx] = (id: id, name: name, args: "")
+            } else if eventType == "content_block_delta",
+                      let idx = root["index"] as? Int,
+                      let delta = root["delta"] as? [String: Any],
+                      let deltaType = delta["type"] as? String {
+                if deltaType == "text_delta", let chunk = delta["text"] as? String, !chunk.isEmpty {
+                    accumulatedText.append(chunk)
+                    await onTextDelta?(chunk)
+                } else if deltaType == "input_json_delta", let partial = delta["partial_json"] as? String {
+                    if var entry = toolAccByIndex[idx] {
+                        entry.args.append(partial)
+                        toolAccByIndex[idx] = entry
+                    }
+                }
+            }
+        }
+
+        let resolvedCalls: [AgentWireToolCall] = toolAccByIndex.keys.sorted().compactMap { idx in
+            guard let entry = toolAccByIndex[idx], !entry.name.isEmpty else { return nil }
+            return AgentWireToolCall(
+                id: entry.id,
+                type: "function",
+                function: AgentWireToolCall.FunctionCall(
+                    name: entry.name,
+                    arguments: entry.args.isEmpty ? "{}" : entry.args
+                )
+            )
+        }
+
+        return AgentChatChoice(
+            content: accumulatedText.isEmpty ? nil : accumulatedText,
+            toolCalls: resolvedCalls
+        )
     }
 
     // MARK: - Protocol Codecs
@@ -194,6 +404,9 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
         ]
         if let temp = request.temperature {
             payload["temperature"] = temp
+        }
+        if let stream = request.stream {
+            payload["stream"] = stream
         }
         if !systemPrompts.isEmpty {
             payload["system"] = systemPrompts
@@ -318,7 +531,14 @@ public actor AgentRunner {
                     tools: useNativeTools ? DatabaseAgentToolbox.toolDefinitions : nil,
                     temperature: profile.temperature
                 )
-                choice = try await transport.complete(request: req, profile: profile, apiKey: apiKey)
+                choice = try await transport.completeStreaming(
+                    request: req,
+                    profile: profile,
+                    apiKey: apiKey,
+                    onTextDelta: { delta in
+                        await onProgress?(.tokenDelta(delta))
+                    }
+                )
             } catch AIServiceError.httpError(let code, let body) where useNativeTools && (code == 400 || code == 422) && body.lowercased().contains("tool") {
                 // Model or endpoint does not support native `tools`; transparently retry in JSON-action mode.
                 useNativeTools = false
@@ -329,7 +549,14 @@ public actor AgentRunner {
                     tools: nil,
                     temperature: profile.temperature
                 )
-                choice = try await transport.complete(request: fallbackReq, profile: profile, apiKey: apiKey)
+                choice = try await transport.completeStreaming(
+                    request: fallbackReq,
+                    profile: profile,
+                    apiKey: apiKey,
+                    onTextDelta: { delta in
+                        await onProgress?(.tokenDelta(delta))
+                    }
+                )
             }
 
             try Task.checkCancellation()
@@ -451,6 +678,9 @@ public actor AgentRunner {
         }
         if let pinnedSchemaText = context.pinnedSchemaText, !pinnedSchemaText.isEmpty {
             lines.append("Pinned Table Columns:\n\(pinnedSchemaText)")
+        }
+        if !context.semanticContextBlock.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append(context.semanticContextBlock)
         }
 
         lines.append("""

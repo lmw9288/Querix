@@ -48,6 +48,7 @@ struct TableDataView: View {
     @State private var fkPeekResult: QueryResult?
     @State private var isLoadingFKPeek: Bool = false
     @State private var isTransposeMode: Bool = false
+    @State private var isDocumentTreeMode: Bool = false
 
     private struct QuickLookTarget: Identifiable {
         let id = UUID()
@@ -106,7 +107,9 @@ struct TableDataView: View {
                 let gridEditable = result.isEditable && !appState.isReadOnlyEffective
                 let displayedResult = pendingChanges.isEmpty ? appState.applyMaskingIfNeeded(result) : result
                 HSplitView {
-                    if isTransposeMode {
+                    if isDocumentTreeMode {
+                        MongoDocumentTreeView(result: displayedResult, language: appState.language)
+                    } else if isTransposeMode {
                         TransposeGridView(
                             result: displayedResult,
                             language: appState.language,
@@ -170,7 +173,11 @@ struct TableDataView: View {
                                 persistTabState()
                             },
                             dialect: appState.connection(for: database)?.dialect,
-                            language: appState.language
+                            language: appState.language,
+                            gridPersistenceKey: "\(appState.activeProfile?.id.uuidString ?? "conn"):\(database ?? "default"):\(tableName)",
+                            onBatchPasteTSV: { startRow, startColumn, matrix in
+                                applyBatchPasteTSV(startRow: startRow, startColumn: startColumn, matrix: matrix)
+                            }
                         )
                     }
 
@@ -360,6 +367,7 @@ struct TableDataView: View {
 
                     Button {
                         isTransposeMode.toggle()
+                        if isTransposeMode { isDocumentTreeMode = false }
                     } label: {
                         Image(systemName: "arrow.up.arrow.down.square")
                     }
@@ -367,6 +375,17 @@ struct TableDataView: View {
                     .controlSize(.small)
                     .tint(isTransposeMode ? .accentColor : .secondary)
                     .help(appState.t("行列转置视图（适合宽表）", "Transpose Record View (for wide tables)"))
+
+                    Button {
+                        isDocumentTreeMode.toggle()
+                        if isDocumentTreeMode { isTransposeMode = false }
+                    } label: {
+                        Image(systemName: "curlybraces")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(isDocumentTreeMode ? .purple : .secondary)
+                    .help(appState.t("JSON / BSON 文档树视图", "JSON / BSON Document Tree View"))
 
                     Button {
                         appState.setMaskingEnabled(!appState.isMaskingEnabled)
@@ -1124,6 +1143,37 @@ struct TableDataView: View {
 
     private func stageToggleDelete(rowIndex: Int) {
         pendingChanges.toggleDelete(rowIndex: rowIndex, keyPairs: keyPairsForRow(rowIndex))
+    }
+
+    private func applyBatchPasteTSV(startRow: Int, startColumn: String, matrix: [[String]]) {
+        guard let result else { return }
+        let visibleCols = result.columns.filter { !hiddenColumns.contains($0.name) }
+        guard let startVisibleIdx = visibleCols.firstIndex(where: { $0.name == startColumn }) else { return }
+
+        for (rOffset, pastedRow) in matrix.enumerated() {
+            let targetRow = startRow + rOffset
+            if targetRow < result.rows.count {
+                for (cOffset, cellText) in pastedRow.enumerated() {
+                    let vIdx = startVisibleIdx + cOffset
+                    guard vIdx < visibleCols.count else { break }
+                    let colMeta = visibleCols[vIdx]
+                    let parsed = CellValue.fromUserInput(cellText, hintType: colMeta.declaredType)
+                    stageCellEdit(rowIndex: targetRow, columnName: colMeta.name, newValue: parsed)
+                }
+            } else {
+                var defaults: [String: CellValue] = [:]
+                for col in result.columns {
+                    defaults[col.name] = .null
+                }
+                for (cOffset, cellText) in pastedRow.enumerated() {
+                    let vIdx = startVisibleIdx + cOffset
+                    guard vIdx < visibleCols.count else { break }
+                    let colMeta = visibleCols[vIdx]
+                    defaults[colMeta.name] = CellValue.fromUserInput(cellText, hintType: colMeta.declaredType)
+                }
+                _ = pendingChanges.addInsert(defaults: defaults)
+            }
+        }
     }
 
     private func preparePreviewSQL() {

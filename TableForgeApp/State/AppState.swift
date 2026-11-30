@@ -18,6 +18,9 @@ enum WorkspaceTabKind: Hashable, Identifiable {
     case tableStructure(id: UUID, database: String?, tableName: String)
     case sqlConsole(id: UUID, database: String?, title: String)
     case erDiagram(id: UUID, database: String?)
+    case notebook(id: UUID, notebookID: UUID, title: String)
+    case dashboard(id: UUID, database: String?)
+    case redisBrowser(id: UUID)
 
     var id: UUID {
         switch self {
@@ -25,7 +28,10 @@ enum WorkspaceTabKind: Hashable, Identifiable {
              .tableData(let id, _, _),
              .tableStructure(let id, _, _),
              .sqlConsole(let id, _, _),
-             .erDiagram(let id, _):
+             .erDiagram(let id, _),
+             .notebook(let id, _, _),
+             .dashboard(let id, _),
+             .redisBrowser(let id):
             return id
         }
     }
@@ -36,8 +42,11 @@ enum WorkspaceTabKind: Hashable, Identifiable {
              .tableData(_, let db, _),
              .tableStructure(_, let db, _),
              .sqlConsole(_, let db, _),
-             .erDiagram(_, let db):
+             .erDiagram(_, let db),
+             .dashboard(_, let db):
             return db
+        case .notebook, .redisBrowser:
+            return nil
         }
     }
 
@@ -57,6 +66,12 @@ enum WorkspaceTabKind: Hashable, Identifiable {
             return (showDatabasePrefix && db != nil) ? "\(title) [\(db!)]" : title
         case .erDiagram(_, let db):
             return (showDatabasePrefix && db != nil) ? "ER: \(db!)" : language.t("ER 关系图", "ER Diagram")
+        case .notebook(_, _, let title):
+            return title
+        case .dashboard(_, let db):
+            return (showDatabasePrefix && db != nil) ? "\(language.t("监控看板", "Dashboard")) [\(db!)]" : language.t("监控看板", "Dashboard")
+        case .redisBrowser:
+            return language.t("Redis 键值浏览器", "Redis Browser")
         }
     }
 
@@ -67,6 +82,9 @@ enum WorkspaceTabKind: Hashable, Identifiable {
         case .tableStructure: return "list.bullet.rectangle"
         case .sqlConsole: return "terminal"
         case .erDiagram: return "point.3.connected.trianglepath.dotted"
+        case .notebook: return "book.pages"
+        case .dashboard: return "square.grid.2x2.fill"
+        case .redisBrowser: return "square.stack.3d.up"
         }
     }
 }
@@ -192,6 +210,8 @@ final class AppState {
     var showVisualQueryBuilderSheet: Bool = false
     var showMCPSetupSheet: Bool = false
     var showChangeTicketsSheet: Bool = false
+    var showDataDiffSheet: Bool = false
+    var showSemanticGlossarySheet: Bool = false
     var mockDataTarget: MockDataTarget?
     var objectDefinitionTarget: ObjectDefinitionTarget?
     var editingProfile: ConnectionProfile?
@@ -228,6 +248,9 @@ final class AppState {
     var rowUndoSnapshots: [RowUndoSnapshot] = []
     var changeTickets: [ChangeTicket] = []
     var sqlLocalHistory: [SQLLocalHistoryEntry] = []
+    var semanticGlossary: [SemanticGlossaryEntry] = []
+    var notebooks: [SQLNotebookDocument] = []
+    var dashboardTiles: [DashboardTile] = []
     var workspaceScriptsFolderPath: String? = UserDefaults.standard.string(forKey: "tableforge.scripts_folder")
 
     var savedQueries: [SavedQuery] = []
@@ -253,6 +276,7 @@ final class AppState {
     var isAgentRunning: Bool = false
     var agentLiveSteps: [AgentToolStep] = []
     var agentCurrentStepText: String?
+    var agentStreamingText: String = ""
     private var agentTask: Task<Void, Never>?
     private var columnPreloadTask: Task<Void, Never>?
     private let agentRunner = AgentRunner()
@@ -375,6 +399,9 @@ final class AppState {
             rowUndoSnapshots = (try? await profileStore.loadUndoSnapshots()) ?? []
             changeTickets = (try? await profileStore.loadChangeTickets()) ?? []
             sqlLocalHistory = (try? await profileStore.loadSQLLocalHistory()) ?? []
+            semanticGlossary = (try? await profileStore.loadSemanticGlossary()) ?? []
+            notebooks = (try? await profileStore.loadNotebooks()) ?? []
+            dashboardTiles = (try? await profileStore.loadDashboardTiles()) ?? []
         } catch {
             AppLogger.shared.error("AppState", "Failed to load initial data: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
@@ -1330,6 +1357,226 @@ final class AppState {
         selectedTabID = tab.id
     }
 
+    func openNewNotebook(database: String? = nil, initialSQL: String? = nil) {
+        let resolvedDB = database ?? activeDatabases.first ?? activeProfile?.databaseName
+        let count = notebooks.count + 1
+        var cells = [
+            SQLNotebookCell(
+                kind: .markdown,
+                title: t("排查背景与结论", "Runbook Context & Conclusions"),
+                content: t("## 排查说明\n记录当前问题背景、指标观察及验证步骤。", "## Investigation Notes\nCapture hypotheses, queries, and findings.")
+            )
+        ]
+        cells.append(
+            SQLNotebookCell(
+                kind: .sql,
+                title: t("查询步骤 1", "Query Step 1"),
+                content: initialSQL ?? "SELECT 1 AS status;"
+            )
+        )
+        let doc = SQLNotebookDocument(
+            connectionID: activeProfile?.id,
+            title: t("Runbook #\(count)", "Runbook #\(count)"),
+            database: resolvedDB,
+            cells: cells
+        )
+        notebooks.insert(doc, at: 0)
+        Task { try? await profileStore.saveNotebooks(notebooks) }
+        openNotebook(doc)
+    }
+
+    func openNotebook(_ doc: SQLNotebookDocument) {
+        if let existing = tabs.first(where: {
+            if case .notebook(_, let nid, _) = $0 { return nid == doc.id }
+            return false
+        }) {
+            selectedTabID = existing.id
+            return
+        }
+        let tab = WorkspaceTabKind.notebook(id: UUID(), notebookID: doc.id, title: doc.title)
+        tabs.append(tab)
+        selectedTabID = tab.id
+    }
+
+    func saveNotebook(_ doc: SQLNotebookDocument) async {
+        var updated = doc
+        updated.updatedAt = Date()
+        if let idx = notebooks.firstIndex(where: { $0.id == doc.id }) {
+            notebooks[idx] = updated
+        } else {
+            notebooks.insert(updated, at: 0)
+        }
+        for i in tabs.indices {
+            if case .notebook(let tid, let nid, _) = tabs[i], nid == updated.id {
+                tabs[i] = .notebook(id: tid, notebookID: nid, title: updated.title)
+            }
+        }
+        try? await profileStore.saveNotebooks(notebooks)
+    }
+
+    func openDashboard(database: String? = nil) {
+        let resolvedDB = database ?? activeDatabases.first ?? activeProfile?.databaseName
+        if let existing = tabs.first(where: {
+            if case .dashboard(_, let db) = $0 { return db == resolvedDB }
+            return false
+        }) {
+            selectedTabID = existing.id
+            return
+        }
+        let tab = WorkspaceTabKind.dashboard(id: UUID(), database: resolvedDB)
+        tabs.append(tab)
+        selectedTabID = tab.id
+    }
+
+    func addDashboardTile(title: String, sql: String, database: String?, chartKind: DashboardChartKind = .kpi, alertComparator: DashboardAlertComparator = .none, alertThreshold: Double? = nil) async {
+        guard let connID = activeProfile?.id else { return }
+        let tile = DashboardTile(
+            connectionID: connID,
+            database: database ?? activeDatabases.first,
+            title: title,
+            sql: sql,
+            chartKind: chartKind,
+            refreshSeconds: 0,
+            alertComparator: alertComparator,
+            alertThreshold: alertThreshold
+        )
+        dashboardTiles.append(tile)
+        try? await profileStore.saveDashboardTiles(dashboardTiles)
+        openDashboard(database: tile.database)
+    }
+
+    func saveDashboardTilesList(_ tiles: [DashboardTile]) async {
+        dashboardTiles = tiles
+        try? await profileStore.saveDashboardTiles(dashboardTiles)
+    }
+
+    func openRedisBrowser() {
+        if let existing = tabs.first(where: {
+            if case .redisBrowser = $0 { return true }
+            return false
+        }) {
+            selectedTabID = existing.id
+            return
+        }
+        let tab = WorkspaceTabKind.redisBrowser(id: UUID())
+        tabs.append(tab)
+        selectedTabID = tab.id
+    }
+
+    func saveSemanticGlossary(_ entries: [SemanticGlossaryEntry]) async {
+        semanticGlossary = entries
+        try? await profileStore.saveSemanticGlossary(entries)
+    }
+
+    func semanticContext(for question: String) -> String {
+        SemanticRecallEngine.buildSemanticContextBlock(
+            question: question,
+            glossary: semanticGlossary,
+            savedQueries: savedQueries,
+            connectionID: activeProfile?.id
+        )
+    }
+
+    func openTransientConnection(for profile: ConnectionProfile) async throws -> any DatabaseConnection {
+        let password = try? secretStore.getSecret(forKey: profile.id.uuidString)
+        let sshSecret = savedSSHSecret(for: profile)
+        return try await makeDriver(for: profile.kind).connect(profile: profile, password: password, sshSecret: sshSecret)
+    }
+
+    /// Executes cross-connection federated SQL referencing `@connection.table` using an ephemeral in-memory SQLite engine.
+    func executeFederatedQuery(sql: String) async throws -> QueryResult {
+        let rewrite = FederatedQueryParser.rewrite(sql: sql)
+        guard rewrite.isFederated else {
+            throw DatabaseError.queryFailed("No @connection.table references found in SQL.")
+        }
+
+        let stagingConn = try await sqliteDriver.connect(
+            profile: ConnectionProfile(name: "FederatedStaging", kind: .sqlite, filePath: ":memory:"),
+            password: nil,
+            sshSecret: nil
+        )
+        var transientConnections: [any DatabaseConnection] = [stagingConn]
+        defer {
+            let toClose = transientConnections
+            Task {
+                for c in toClose {
+                    await c.close()
+                }
+            }
+        }
+
+        for ref in rewrite.references {
+            let matchedProfile: ConnectionProfile? = {
+                if let active = activeProfile,
+                   active.name.caseInsensitiveCompare(ref.connectionName) == .orderedSame {
+                    return active
+                }
+                return profiles.first { $0.name.caseInsensitiveCompare(ref.connectionName) == .orderedSame }
+            }()
+            guard let targetProfile = matchedProfile else {
+                throw DatabaseError.invalidConfiguration(
+                    t("未找到名为 '\(ref.connectionName)' 的已保存连接。", "No saved connection named '\(ref.connectionName)'.")
+                )
+            }
+
+            let sourceConn: any DatabaseConnection
+            if let active = activeProfile, active.id == targetProfile.id,
+               let activeConn = connection(for: ref.databaseName ?? targetProfile.databaseName) {
+                sourceConn = activeConn
+            } else {
+                let opened = try await openTransientConnection(for: targetProfile)
+                transientConnections.append(opened)
+                sourceConn = opened
+            }
+
+            let targetDB = ref.databaseName ?? targetProfile.effectiveDatabases.first
+            let fetched = try await sourceConn.fetchTableData(
+                database: targetDB,
+                table: ref.tableName,
+                page: PageRequest(offset: 0, limit: 5000),
+                sort: nil,
+                filter: nil
+            )
+
+            let colsDef = fetched.columns.enumerated().map { idx, col -> String in
+                let colName = col.name.isEmpty ? "col_\(idx)" : col.name
+                let upperType = col.declaredType.uppercased()
+                let sqliteType: String
+                if upperType.contains("INT") {
+                    sqliteType = "INTEGER"
+                } else if upperType.contains("DOUBLE") || upperType.contains("FLOAT") || upperType.contains("REAL") || upperType.contains("DECIMAL") || upperType.contains("NUMERIC") {
+                    sqliteType = "REAL"
+                } else {
+                    sqliteType = "TEXT"
+                }
+                return "\(stagingConn.dialect.quoteIdentifier(colName)) \(sqliteType)"
+            }.joined(separator: ", ")
+
+            guard !colsDef.isEmpty else {
+                throw DatabaseError.queryFailed("Source table '\(ref.rawToken)' has no columns.")
+            }
+
+            let quotedLocal = stagingConn.dialect.quoteIdentifier(ref.localAlias)
+            _ = try await stagingConn.execute(sql: "CREATE TABLE \(quotedLocal) (\(colsDef));")
+
+            let quotedColList = fetched.columns.enumerated().map { idx, col in
+                stagingConn.dialect.quoteIdentifier(col.name.isEmpty ? "col_\(idx)" : col.name)
+            }.joined(separator: ", ")
+
+            var inserts: [String] = []
+            inserts.reserveCapacity(fetched.rows.count)
+            for row in fetched.rows {
+                let vals = row.map { stagingConn.dialect.formatLiteral($0) }.joined(separator: ", ")
+                inserts.append("INSERT INTO \(quotedLocal) (\(quotedColList)) VALUES (\(vals));")
+            }
+            if !inserts.isEmpty {
+                _ = try await stagingConn.executeBatch(statements: inserts, inTransaction: true)
+            }
+        }
+
+        return try await stagingConn.execute(sql: rewrite.rewrittenSQL)
+    }
+
     func closeTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         tabs.remove(at: index)
@@ -1456,6 +1703,7 @@ final class AppState {
         agentMessages.append(userMsg)
         isAgentRunning = true
         agentLiveSteps = []
+        agentStreamingText = ""
         agentCurrentStepText = "Thinking..."
 
         // Parse `@table_name` tokens from prompt and combine with UI-pinned tables.
@@ -1494,7 +1742,8 @@ final class AppState {
             pinnedTables: mentionedTables,
             pinnedSchemaText: pinnedSchemaText,
             maskQueryResultsForLLM: maskQueryResultsForLLM,
-            maskingRules: maskingRules
+            maskingRules: maskingRules,
+            semanticContextBlock: semanticContext(for: trimmed)
         )
         let toolbox = DatabaseAgentToolbox(context: ctx) { [weak self] db in
             await MainActor.run {
@@ -1522,6 +1771,9 @@ final class AppState {
                                 self.agentCurrentStepText = "\(toolName): \(summary)"
                             case .stepCompleted(let step):
                                 self.agentLiveSteps.append(step)
+                                self.agentStreamingText = ""
+                            case .tokenDelta(let delta):
+                                self.agentStreamingText += delta
                             }
                         }
                     }
@@ -1549,6 +1801,7 @@ final class AppState {
             self.isAgentRunning = false
             self.agentCurrentStepText = nil
             self.agentLiveSteps = []
+            self.agentStreamingText = ""
             self.agentTask = nil
             await self.persistActiveAgentChat()
         }
@@ -1619,6 +1872,12 @@ final class AppState {
                 return WorkspaceTabSnapshot(kind: .tableStructure, database: db, tableName: table)
             case .erDiagram(_, let db):
                 return WorkspaceTabSnapshot(kind: .erDiagram, database: db)
+            case .notebook(_, let notebookID, let title):
+                return WorkspaceTabSnapshot(kind: .notebook, tableName: notebookID.uuidString, title: title)
+            case .dashboard(_, let db):
+                return WorkspaceTabSnapshot(kind: .dashboard, database: db)
+            case .redisBrowser:
+                return WorkspaceTabSnapshot(kind: .redisBrowser)
             case .sqlConsole(let id, let db, let title):
                 return WorkspaceTabSnapshot(
                     kind: .sqlConsole,
@@ -1659,6 +1918,15 @@ final class AppState {
                 }
             case .erDiagram:
                 restored.append(.erDiagram(id: tabID, database: item.database))
+            case .notebook:
+                if let rawID = item.tableName, let nid = UUID(uuidString: rawID),
+                   let doc = notebooks.first(where: { $0.id == nid }) {
+                    restored.append(.notebook(id: tabID, notebookID: doc.id, title: doc.title))
+                }
+            case .dashboard:
+                restored.append(.dashboard(id: tabID, database: item.database))
+            case .redisBrowser:
+                restored.append(.redisBrowser(id: tabID))
             case .sqlConsole:
                 let title = item.title ?? "Query \(consoleCounter)"
                 consoleCounter += 1
@@ -1936,6 +2204,12 @@ final class AppState {
             return "Active Tab: Table Metadata Overview (\(db ?? "All Mounted DBs"))"
         case .erDiagram(_, let db):
             return "Active Tab: ER Diagram (\(db ?? "default"))"
+        case .notebook(_, _, let title):
+            return "Active Tab: SQL Notebook Runbook '\(title)'"
+        case .dashboard(_, let db):
+            return "Active Tab: Monitoring Dashboard (\(db ?? "default"))"
+        case .redisBrowser:
+            return "Active Tab: Redis Key Browser"
         case .sqlConsole(let id, let db, _):
             let session = sqlSessions[id]
             let targetDB = session?.database ?? db ?? "default"
