@@ -24,6 +24,9 @@ struct SchemaSidebarView: View {
     @State private var renamingGroupInput: String = ""
     @State private var expandToggleToken: Int = 0
     @State private var shouldExpandAll: Bool = true
+    @State private var showConnectionSwitcherPopover: Bool = false
+    @State private var switcherSearchText: String = ""
+    @State private var switcherEnvFilter: ConnectionEnvironment? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -101,45 +104,12 @@ struct SchemaSidebarView: View {
 
     private func connectedHeader(profile: ConnectionProfile) -> some View {
         HStack(spacing: 6) {
-            Menu {
-                ForEach(groupedProfilesForSwitcher(appState.profiles), id: \.key) { bucket in
-                    Section(bucket.title) {
-                        ForEach(bucket.items) { saved in
-                            Button {
-                                guard saved.id != profile.id else { return }
-                                Task { await appState.connect(to: saved) }
-                            } label: {
-                                HStack {
-                                    Text(saved.name)
-                                    if !saved.tags.isEmpty {
-                                        Text("(\(saved.tags.prefix(2).joined(separator: ", ")))")
-                                    }
-                                    if saved.id == profile.id {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Button(appState.t("编辑当前连接...", "Edit Connection...")) {
-                    appState.editingProfile = profile
-                    appState.showConnectionSheet = true
-                }
-                Button(appState.t("新建连接...", "New Connection...")) {
-                    appState.openNewConnection()
-                }
-                Button(appState.t("管理分组与标签...", "Manage Groups & Tags...")) {
-                    appState.showConnectionOrganizerSheet = true
-                }
-                Divider()
-                Button(appState.t("断开连接", "Disconnect"), role: .destructive) {
-                    Task { await appState.disconnect() }
-                }
+            Button {
+                showConnectionSwitcherPopover.toggle()
             } label: {
-                HStack(spacing: 6) {
-                    EnvironmentBadge(environment: profile.environment)
+                HStack(spacing: 7) {
+                    EnvironmentBadge(environment: profile.environment, language: appState.language)
+                        .fixedSize()
                     VStack(alignment: .leading, spacing: 1) {
                         Text(profile.name)
                             .font(.subheadline.weight(.semibold))
@@ -150,15 +120,21 @@ struct SchemaSidebarView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
+                    Spacer(minLength: 4)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-
-            Spacer()
+            .buttonStyle(.plain)
+            .popover(isPresented: $showConnectionSwitcherPopover, arrowEdge: .bottom) {
+                connectionSwitcherPopover(activeProfile: profile)
+            }
 
             if appState.isLoadingSchema {
                 ProgressView()
@@ -168,6 +144,187 @@ struct SchemaSidebarView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(profile.environment == .production ? Color.red.opacity(0.08) : Color.clear)
+    }
+
+    private func connectionSwitcherPopover(activeProfile: ConnectionProfile) -> some View {
+        let q = switcherSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = appState.profiles.filter { item in
+            if let env = switcherEnvFilter, item.environment != env { return false }
+            guard !q.isEmpty else { return true }
+            return item.name.lowercased().contains(q)
+                || item.subtitle.lowercased().contains(q)
+                || (item.groupName?.lowercased().contains(q) ?? false)
+                || item.environment.shortTag.lowercased().contains(q)
+                || item.tags.contains { $0.lowercased().contains(q) }
+        }
+        let buckets = groupedProfilesForSwitcher(filtered)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField(appState.t("搜索连接名、IP、库名或环境...", "Search connection, host, DB..."), text: $switcherSearchText)
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                HStack(spacing: 6) {
+                    envFilterPill(title: appState.t("全部", "All"), env: nil)
+                    envFilterPill(title: appState.t("生产", "PROD"), env: .production)
+                    envFilterPill(title: appState.t("预发", "STG"), env: .staging)
+                    envFilterPill(title: appState.t("测试/开发", "DEV"), env: .development)
+                    Spacer()
+                }
+            }
+            .padding(10)
+
+            Divider()
+
+            if buckets.isEmpty {
+                Spacer()
+                Text(appState.t("无匹配连接", "No matching connections"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(buckets, id: \.key) { bucket in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(bucket.title)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 4)
+
+                                ForEach(bucket.items) { saved in
+                                    let isActive = saved.id == activeProfile.id
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            showConnectionSwitcherPopover = false
+                                            guard saved.id != activeProfile.id else { return }
+                                            Task { await appState.connect(to: saved) }
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                EnvironmentBadge(environment: saved.environment, language: appState.language)
+                                                    .fixedSize()
+
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    HStack(spacing: 5) {
+                                                        Text(saved.name)
+                                                            .font(.callout.weight(isActive ? .semibold : .medium))
+                                                            .lineLimit(1)
+                                                        Text(saved.kind.displayName)
+                                                            .font(.system(size: 9, weight: .semibold))
+                                                            .padding(.horizontal, 4)
+                                                            .padding(.vertical, 1)
+                                                            .background(Color.secondary.opacity(0.14))
+                                                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                                                        if saved.isReadOnly {
+                                                            Image(systemName: "lock.fill")
+                                                                .font(.system(size: 9))
+                                                                .foregroundStyle(.orange)
+                                                        }
+                                                    }
+                                                    Text(saved.subtitle)
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                        .truncationMode(.middle)
+                                                }
+
+                                                Spacer()
+
+                                                if isActive {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .foregroundStyle(.green)
+                                                        .font(.caption)
+                                                }
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 6)
+                                            .background(isActive ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor).opacity(0.5))
+                                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        Button {
+                                            showConnectionSwitcherPopover = false
+                                            appState.editingProfile = saved
+                                            appState.showConnectionSheet = true
+                                        } label: {
+                                            Image(systemName: "slider.horizontal.3")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help(appState.t("编辑此连接", "Edit Connection"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(10)
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button(appState.t("新建连接", "New")) {
+                    showConnectionSwitcherPopover = false
+                    appState.openNewConnection()
+                }
+                .controlSize(.small)
+
+                Button(appState.t("分组/标签", "Organize")) {
+                    showConnectionSwitcherPopover = false
+                    appState.showConnectionOrganizerSheet = true
+                }
+                .controlSize(.small)
+
+                Spacer()
+
+                Button(appState.t("断开", "Disconnect"), role: .destructive) {
+                    showConnectionSwitcherPopover = false
+                    Task { await appState.disconnect() }
+                }
+                .controlSize(.small)
+            }
+            .padding(10)
+        }
+        .frame(width: 360, height: 430)
+    }
+
+    private func envFilterPill(title: String, env: ConnectionEnvironment?) -> some View {
+        let isSelected = switcherEnvFilter == env
+        let tint: Color = {
+            switch env {
+            case .production: return .red
+            case .staging: return .orange
+            case .development: return .blue
+            case nil: return .accentColor
+            }
+        }()
+        return Button {
+            switcherEnvFilter = env
+        } label: {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(isSelected ? tint.opacity(0.20) : Color.secondary.opacity(0.10))
+                .foregroundStyle(isSelected ? tint : .secondary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Search & Kind Filter
@@ -941,15 +1098,28 @@ private struct ConnectionProfileSidebarRow: View {
 
 struct EnvironmentBadge: View {
     let environment: ConnectionEnvironment
+    var language: AppLanguage = .zhHans
 
     var body: some View {
-        Text(environment.shortTag)
-            .font(.system(size: 9, weight: .bold, design: .monospaced))
-            .padding(.horizontal, 5)
+        Text(badgeLabel)
+            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+            .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(badgeColor.opacity(0.18))
             .foregroundStyle(badgeColor)
+            .overlay(
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(badgeColor.opacity(0.35), lineWidth: 0.7)
+            )
             .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+
+    private var badgeLabel: String {
+        switch environment {
+        case .production: return language.t("生产", "PROD")
+        case .staging: return language.t("预发", "STG")
+        case .development: return language.t("测试", "DEV")
+        }
     }
 
     private var badgeColor: Color {

@@ -433,10 +433,11 @@ struct WorkspaceView: View {
         let viewCount = appState.objects.filter { $0.kind == .view }.count
         return HStack(spacing: 12) {
             if let profile = appState.activeProfile {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Circle()
                         .fill(Color.green)
                         .frame(width: 7, height: 7)
+                    EnvironmentBadge(environment: profile.environment, language: appState.language)
                     Text("\(profile.kind.displayName) · \(profile.name)")
                         .font(.caption.weight(.medium))
                 }

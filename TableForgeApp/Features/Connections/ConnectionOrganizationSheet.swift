@@ -198,7 +198,7 @@ struct ConnectionOrganizationSheet: View {
                                 }
                                 .toggleStyle(.checkbox)
 
-                                EnvironmentBadge(environment: profile.environment)
+                                EnvironmentBadge(environment: profile.environment, language: appState.language)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(profile.name)
@@ -338,7 +338,7 @@ struct ConnectionOrganizationSheet: View {
                                 }
                                 .toggleStyle(.checkbox)
 
-                                EnvironmentBadge(environment: profile.environment)
+                                EnvironmentBadge(environment: profile.environment, language: appState.language)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(profile.name)

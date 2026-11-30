@@ -123,7 +123,7 @@ struct ConnectionSheet: View {
 
                     Picker(appState.t("环境标签", "Environment"), selection: $environment) {
                         ForEach(ConnectionEnvironment.allCases, id: \.self) { env in
-                            Text(env.displayName).tag(env)
+                            Text(localizedEnvironmentName(env)).tag(env)
                         }
                     }
 
@@ -517,6 +517,14 @@ struct ConnectionSheet: View {
             createdAt: existingProfile?.createdAt ?? Date(),
             updatedAt: Date()
         )
+    }
+
+    private func localizedEnvironmentName(_ env: ConnectionEnvironment) -> String {
+        switch env {
+        case .development: return appState.t("测试 / 开发 (DEV)", "Development (DEV)")
+        case .staging: return appState.t("预发 / 灰度 (STG)", "Staging (STG)")
+        case .production: return appState.t("生产环境 (PROD)", "Production (PROD)")
+        }
     }
 
     private var suggestedTags: [String] {
