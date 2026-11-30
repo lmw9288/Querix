@@ -63,6 +63,13 @@ struct WorkspaceView: View {
                     Label("New Connection", systemImage: "plus.circle")
                 }
                 .help("New Connection")
+
+                Button {
+                    appState.showLogViewerSheet = true
+                } label: {
+                    Label("Logs", systemImage: "doc.text.magnifyingglass")
+                }
+                .help("View Application Logs")
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
@@ -102,6 +109,9 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $state.showConnectionSheet) {
             ConnectionSheet(existingProfile: appState.editingProfile)
+        }
+        .sheet(isPresented: $state.showLogViewerSheet) {
+            LogViewerSheet()
         }
         .alert(
             "Confirm Dangerous SQL",

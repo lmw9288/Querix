@@ -27,6 +27,13 @@ let package = Package(
             dependencies: []
         ),
         .target(
+            name: "ForgeLogBridge",
+            dependencies: [
+                "TableForgeCore",
+                .product(name: "Logging", package: "swift-log")
+            ]
+        ),
+        .target(
             name: "DriverSQLite",
             dependencies: ["TableForgeCore"]
         ),
@@ -34,6 +41,7 @@ let package = Package(
             name: "DriverPostgres",
             dependencies: [
                 "TableForgeCore",
+                "ForgeLogBridge",
                 .product(name: "PostgresNIO", package: "postgres-nio"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "Logging", package: "swift-log")
@@ -43,6 +51,7 @@ let package = Package(
             name: "DriverMySQL",
             dependencies: [
                 "TableForgeCore",
+                "ForgeLogBridge",
                 .product(name: "MySQLNIO", package: "mysql-nio"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),

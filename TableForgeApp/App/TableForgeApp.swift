@@ -24,6 +24,13 @@ struct TableForgeApp: App {
                 }
                 .keyboardShortcut("t", modifiers: .command)
                 .disabled(appState.activeConnection == nil)
+
+                Divider()
+
+                Button("View Application Logs...") {
+                    appState.showLogViewerSheet = true
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
             }
         }
     }

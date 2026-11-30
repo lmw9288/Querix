@@ -71,6 +71,7 @@ final class AppState {
     var errorMessage: String?
 
     var showConnectionSheet: Bool = false
+    var showLogViewerSheet: Bool = false
     var editingProfile: ConnectionProfile?
     var dangerPrompt: PendingDangerPrompt?
 
@@ -127,11 +128,13 @@ final class AppState {
     }
 
     func loadInitialData() async {
+        AppLogger.shared.info("AppState", "Launching TableForge; loading saved profiles and AI config")
         aiConfig = await aiConfigStore.load()
         do {
             profiles = try await profileStore.loadProfiles()
             history = try await profileStore.loadHistory()
         } catch {
+            AppLogger.shared.error("AppState", "Failed to load initial data: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
     }
@@ -151,6 +154,7 @@ final class AppState {
                 try? secretStore.setSecret(trimmedKey, forKey: "ai.api_key")
             }
         } catch {
+            AppLogger.shared.error("AppState", "saveAIConfiguration failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
     }
@@ -169,6 +173,7 @@ final class AppState {
         do {
             try await profileStore.saveProfiles(profiles)
         } catch {
+            AppLogger.shared.error("AppState", "saveProfile failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
     }
@@ -182,6 +187,7 @@ final class AppState {
         do {
             try await profileStore.saveProfiles(profiles)
         } catch {
+            AppLogger.shared.error("AppState", "deleteProfile failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
     }
@@ -203,6 +209,7 @@ final class AppState {
         defer { isConnecting = false }
 
         await disconnect()
+        AppLogger.shared.info("AppState", "Connecting to '\(profile.name)' (\(profile.kind.displayName): \(profile.subtitle))")
 
         do {
             let password = try? secretStore.getSecret(forKey: profile.id.uuidString)
@@ -211,14 +218,21 @@ final class AppState {
 
             activeProfile = profile
             activeConnection = conn
-            availableDatabases = (try? await conn.listDatabases()) ?? []
+            do {
+                availableDatabases = try await conn.listDatabases()
+            } catch {
+                AppLogger.shared.warning("AppState", "listDatabases skipped: \(error.localizedDescription)")
+                availableDatabases = []
+            }
             statusMessage = "Connected to \(profile.name)"
+            AppLogger.shared.info("AppState", "Connected to '\(profile.name)'")
             await refreshSchema()
 
             if tabs.isEmpty {
                 openNewSQLConsole()
             }
         } catch {
+            AppLogger.shared.error("AppState", "Connect failed for '\(profile.name)': \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
     }
@@ -269,6 +283,7 @@ final class AppState {
             }
             cachedColumnsByTable = newCache
         } catch {
+            AppLogger.shared.error("AppState", "refreshSchema failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
     }
@@ -429,6 +444,7 @@ final class AppState {
                 await connect(to: existing)
             }
         } catch {
+            AppLogger.shared.error("AppState", "createAndConnectSampleDatabase failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
     }

@@ -161,4 +161,29 @@ struct TableForgeCoreTests {
             )
         }
     }
+
+    @Test("AppLogger writes, filters by level, and rotates log files")
+    func appLoggerPersistenceAndRotation() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tableforge_log_test_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("tableforge.log")
+        let logger = AppLogger(logFileURL: logURL, maxFileBytes: 180, maxMemoryEntries: 50)
+
+        logger.debug("Test", "debug message")
+        logger.info("Test", "info message")
+        logger.warning("Test", "warning message")
+        logger.error("Test", "error message with enough text to exceed rotation threshold quickly")
+        logger.info("Test", "post-rotation entry")
+
+        let all = logger.recentEntries()
+        #expect(all.count == 5)
+        #expect(logger.recentEntries(minimumLevel: .warning).count == 2)
+
+        let diskText = logger.readLogFileText()
+        #expect(diskText.contains("post-rotation entry"))
+        let backupURL = logURL.appendingPathExtension("1")
+        #expect(FileManager.default.fileExists(atPath: backupURL.path))
+    }
 }

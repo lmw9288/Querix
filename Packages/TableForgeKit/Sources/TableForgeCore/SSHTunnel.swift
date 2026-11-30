@@ -48,8 +48,10 @@ public actor SSHTunnel {
         process.standardOutput = FileHandle.nullDevice
 
         do {
+            AppLogger.shared.info("SSHTunnel", "Opening tunnel 127.0.0.1:\(localPort) -> \(remoteHost):\(remotePort) via \(sshHost):\(config.port)")
             try process.run()
         } catch {
+            AppLogger.shared.error("SSHTunnel", "Failed to launch ssh: \(error.localizedDescription)")
             throw DatabaseError.connectionFailed("Failed to launch ssh: \(error.localizedDescription)")
         }
 
@@ -58,20 +60,24 @@ public actor SSHTunnel {
             if !process.isRunning {
                 let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
                 let errMsg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "SSH tunnel exited."
+                AppLogger.shared.error("SSHTunnel", "Tunnel failed: \(errMsg)")
                 throw DatabaseError.connectionFailed("SSH tunnel failed: \(errMsg)")
             }
             if canConnectLocalPort(localPort) {
+                AppLogger.shared.info("SSHTunnel", "Tunnel ready on 127.0.0.1:\(localPort)")
                 return SSHTunnel(localPort: localPort, process: process)
             }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
 
         process.terminate()
+        AppLogger.shared.error("SSHTunnel", "Timed out waiting for tunnel on 127.0.0.1:\(localPort)")
         throw DatabaseError.connectionFailed("Timed out waiting for SSH tunnel on local port \(localPort).")
     }
 
     public func close() {
         if let process, process.isRunning {
+            AppLogger.shared.info("SSHTunnel", "Closing tunnel on 127.0.0.1:\(localPort)")
             process.terminate()
         }
         process = nil

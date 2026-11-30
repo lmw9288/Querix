@@ -10,6 +10,7 @@
 		04B5B30DC948F72B3D045277 /* TableForgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F9441E2AA7C325FE771033C /* TableForgeApp.swift */; };
 		0C3E64A116DD60C277E8F5DC /* DriverPostgres in Frameworks */ = {isa = PBXBuildFile; productRef = E55F653D5CEFA1333A65CF1C /* DriverPostgres */; };
 		259E856EC5D8799582999211 /* DriverMySQL in Frameworks */ = {isa = PBXBuildFile; productRef = 41FC53D94FC6A0ED1B6820D0 /* DriverMySQL */; };
+		35CD4828A35CE0BDA5511956 /* LogViewerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCBFC94D520FD1A12C1F73DC /* LogViewerSheet.swift */; };
 		3CBE36572EEBEA15F3A07C96 /* FastDataGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF1077CA90CE589F710C9336 /* FastDataGridView.swift */; };
 		489E4DB3DA6C4524C320B493 /* SQLConsoleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 362DAFAAD5CA12243AA7ACF3 /* SQLConsoleView.swift */; };
 		4CE8C7B9D48B3E77C4D072BF /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9BC97328BAF6C80A76977A4 /* WorkspaceView.swift */; };
@@ -38,6 +39,7 @@
 		A471D869AC502D486E5CEC8C /* TableStructureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableStructureView.swift; sourceTree = "<group>"; };
 		C023139DFAB2B33FA2CDB3CA /* ERDiagramView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ERDiagramView.swift; sourceTree = "<group>"; };
 		C4145A83B9FC1E0C8515182F /* TableDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableDataView.swift; sourceTree = "<group>"; };
+		DCBFC94D520FD1A12C1F73DC /* LogViewerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogViewerSheet.swift; sourceTree = "<group>"; };
 		F3F63FCBDD9FA23B22D64131 /* ConnectionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionSheet.swift; sourceTree = "<group>"; };
 		F9BC97328BAF6C80A76977A4 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceView.swift; sourceTree = "<group>"; };
 		FF0B5B2659F12895E586B72E /* TableForge.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TableForge.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -104,6 +106,14 @@
 			path = TableForgeApp;
 			sourceTree = "<group>";
 		};
+		AF9058E1B8B9B2114AA7CA9D /* Logs */ = {
+			isa = PBXGroup;
+			children = (
+				DCBFC94D520FD1A12C1F73DC /* LogViewerSheet.swift */,
+			);
+			path = Logs;
+			sourceTree = "<group>";
+		};
 		B2703BF857A6D820126CFBE7 = {
 			isa = PBXGroup;
 			children = (
@@ -137,6 +147,7 @@
 				833F1F25AF70FD75CE3B317F /* AI */,
 				DF1EF408A50A73B7888A893F /* Connections */,
 				C4FDB6B9EEE01A79D96BB6A3 /* DataGrid */,
+				AF9058E1B8B9B2114AA7CA9D /* Logs */,
 				7E843090EED0D2D7C8AAF82B /* Sidebar */,
 				BB2743E79D2BFE7513C121FA /* SQLEditor */,
 				E52246DFFDE3E9A2021F850C /* Structure */,
@@ -250,6 +261,7 @@
 				E0C7418A962D420AC19171BA /* ConnectionSheet.swift in Sources */,
 				812536EF5D6DE14482802B46 /* ERDiagramView.swift in Sources */,
 				3CBE36572EEBEA15F3A07C96 /* FastDataGridView.swift in Sources */,
+				35CD4828A35CE0BDA5511956 /* LogViewerSheet.swift in Sources */,
 				489E4DB3DA6C4524C320B493 /* SQLConsoleView.swift in Sources */,
 				CAD25A9DE002C98DCA232307 /* SQLEditorTextView.swift in Sources */,
 				9688340DCE0CFD8DA2CA483D /* SchemaSidebarView.swift in Sources */,

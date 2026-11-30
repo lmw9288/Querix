@@ -1,4 +1,5 @@
 import Foundation
+import ForgeLogBridge
 import Logging
 import MySQLNIO
 import NIOCore
@@ -84,10 +85,13 @@ public struct MySQLDriver: DatabaseDriver, Sendable {
     ) async throws -> MySQLConnection {
         let address = try SocketAddress.makeAddressResolvingHost(connectHost, port: connectPort)
         let tlsConfig: TLSConfiguration? = profile.useSSL ? .makeClientConfiguration() : nil
-        let logger = Logger(label: "com.tableforge.mysql")
+        let logger = Logger(label: "com.tableforge.mysql") { label in
+            ForgeSwiftLogHandler(label: label, category: "MySQLNIO")
+        }
         let eventLoop = MultiThreadedEventLoopGroup.singleton.any()
         let username = (profile.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
+        AppLogger.shared.info("DriverMySQL", "Connecting to \(connectHost):\(connectPort) db=\(profile.databaseName ?? "<default>") ssl=\(profile.useSSL)")
         return try await MySQLConnection.connect(
             to: address,
             username: username,
@@ -385,15 +389,18 @@ public actor MySQLDriverConnection: DatabaseConnection {
         do {
             return try await runOnce(sql: sql)
         } catch MySQLError.closed {
-            // Reconnect once transparently if the server or idle socket closed.
+            AppLogger.shared.warning("DriverMySQL", "Connection closed during query; attempting transparent reconnect")
             try await reconnect()
             return try await runOnce(sql: sql)
         } catch DatabaseError.closed {
+            AppLogger.shared.warning("DriverMySQL", "Database closed during query; attempting transparent reconnect")
             try await reconnect()
             return try await runOnce(sql: sql)
         } catch is CancellationError {
+            AppLogger.shared.info("DriverMySQL", "Query cancelled")
             throw DatabaseError.cancelled
         } catch {
+            AppLogger.shared.error("DriverMySQL", "Query failed: \(error.localizedDescription) | SQL: \(sql.prefix(240))")
             throw DatabaseError.queryFailed(error.localizedDescription)
         }
     }

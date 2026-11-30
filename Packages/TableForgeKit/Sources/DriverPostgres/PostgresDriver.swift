@@ -1,4 +1,5 @@
 import Foundation
+import ForgeLogBridge
 import Logging
 import NIOSSL
 import PostgresNIO
@@ -69,12 +70,16 @@ public struct PostgresDriver: DatabaseDriver, Sendable {
                 config.options.tlsServerName = host
             }
 
-            let logger = Logger(label: "com.tableforge.postgres")
+            let logger = Logger(label: "com.tableforge.postgres") { label in
+                ForgeSwiftLogHandler(label: label, category: "PostgresNIO")
+            }
+            AppLogger.shared.info("DriverPostgres", "Connecting to \(connectHost):\(connectPort) db=\(profile.databaseName ?? "<default>") ssl=\(profile.useSSL)")
             let conn = try await PostgresConnection.connect(
                 configuration: config,
                 id: Int.random(in: 1...Int.max),
                 logger: logger
             )
+            AppLogger.shared.info("DriverPostgres", "Connected to \(profile.name)")
             return PostgresDriverConnection(
                 profile: profile,
                 connection: conn,
@@ -82,6 +87,7 @@ public struct PostgresDriver: DatabaseDriver, Sendable {
                 logger: logger
             )
         } catch {
+            AppLogger.shared.error("DriverPostgres", "Connection failed: \(error.localizedDescription)")
             if let tunnel {
                 await tunnel.close()
             }
