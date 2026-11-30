@@ -209,6 +209,17 @@ final class AppState {
         }
     }
 
+    func fetchDatabases(profile: ConnectionProfile, password: String?) async -> Result<[String], Error> {
+        do {
+            let conn = try await makeDriver(for: profile.kind).connect(profile: profile, password: password)
+            let databases = try await conn.listDatabases()
+            await conn.close()
+            return .success(databases)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func connect(to profile: ConnectionProfile) async {
         isConnecting = true
         errorMessage = nil

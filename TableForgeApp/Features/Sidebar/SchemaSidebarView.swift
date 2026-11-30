@@ -36,7 +36,7 @@ struct SchemaSidebarView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    if appState.availableDatabases.count > 1 {
+                    if !appState.availableDatabases.isEmpty && !profile.kind.isFileBased {
                         Menu {
                             ForEach(appState.availableDatabases, id: \.self) { dbName in
                                 Button {

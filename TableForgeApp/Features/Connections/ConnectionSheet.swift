@@ -29,6 +29,9 @@ struct ConnectionSheet: View {
     @State private var testResultMessage: String?
     @State private var testSucceeded: Bool = false
     @State private var isTesting: Bool = false
+    @State private var availableDatabases: [String] = []
+    @State private var isFetchingDatabases: Bool = false
+    @State private var showManualDatabaseEntry: Bool = false
 
     init(existingProfile: ConnectionProfile? = nil) {
         self.existingProfile = existingProfile
@@ -77,6 +80,8 @@ struct ConnectionSheet: View {
                         if let defaultPort = newValue.defaultPort {
                             port = String(defaultPort)
                         }
+                        availableDatabases = []
+                        databaseName = ""
                         testResultMessage = nil
                     }
 
@@ -102,9 +107,45 @@ struct ConnectionSheet: View {
                     Section("Server Configuration") {
                         TextField("Host", text: $host)
                         TextField("Port", text: $port)
-                        TextField("Database", text: $databaseName)
                         TextField("Username", text: $username)
                         SecureField("Password (Saved in Encrypted Vault)", text: $password)
+
+                        HStack(spacing: 8) {
+                            if showManualDatabaseEntry {
+                                TextField("Database (Optional)", text: $databaseName)
+                                Button("List") {
+                                    showManualDatabaseEntry = false
+                                }
+                            } else {
+                                Picker("Database", selection: $databaseName) {
+                                    Text("Default (Optional)").tag("")
+                                    ForEach(selectableDatabases, id: \.self) { db in
+                                        Text(db).tag(db)
+                                    }
+                                }
+                            }
+
+                            Button {
+                                Task { await fetchDatabaseList() }
+                            } label: {
+                                if isFetchingDatabases {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label("Fetch", systemImage: "arrow.clockwise")
+                                }
+                            }
+                            .disabled(isFetchingDatabases || !canSubmit)
+                            .help("Fetch available databases from server")
+
+                            Button {
+                                showManualDatabaseEntry.toggle()
+                            } label: {
+                                Image(systemName: showManualDatabaseEntry ? "list.bullet" : "pencil")
+                            }
+                            .buttonStyle(.borderless)
+                            .help(showManualDatabaseEntry ? "Switch to Dropdown" : "Enter Manually")
+                        }
+
                         Toggle("Require SSL/TLS", isOn: $useSSL)
                     }
 
@@ -229,15 +270,64 @@ struct ConnectionSheet: View {
         )
     }
 
+    private var selectableDatabases: [String] {
+        var set = availableDatabases
+        if !databaseName.isEmpty && !set.contains(databaseName) {
+            set.insert(databaseName, at: 0)
+        }
+        return set
+    }
+
     private func runTest() async {
         isTesting = true
         defer { isTesting = false }
         let profile = buildProfile()
-        let result = await appState.testConnection(profile: profile, password: password.isEmpty ? nil : password)
+        let pwd = password.isEmpty ? nil : password
+        if profile.kind.isFileBased {
+            let result = await appState.testConnection(profile: profile, password: pwd)
+            switch result {
+            case .success:
+                testSucceeded = true
+                testResultMessage = "Connection succeeded."
+            case .failure(let error):
+                testSucceeded = false
+                testResultMessage = error.localizedDescription
+            }
+            return
+        }
+
+        let result = await appState.fetchDatabases(profile: profile, password: pwd)
         switch result {
-        case .success:
+        case .success(let dbs):
             testSucceeded = true
-            testResultMessage = "Connection succeeded."
+            if !dbs.isEmpty {
+                availableDatabases = dbs
+                testResultMessage = "Connection succeeded (\(dbs.count) database(s) found)."
+            } else {
+                testResultMessage = "Connection succeeded."
+            }
+        case .failure(let error):
+            testSucceeded = false
+            testResultMessage = error.localizedDescription
+        }
+    }
+
+    private func fetchDatabaseList() async {
+        isFetchingDatabases = true
+        defer { isFetchingDatabases = false }
+        var profile = buildProfile()
+        // Connect without forcing a possibly stale database name when listing available databases.
+        if profile.kind == .mysql {
+            profile.databaseName = nil
+        }
+        let pwd = password.isEmpty ? nil : password
+        let result = await appState.fetchDatabases(profile: profile, password: pwd)
+        switch result {
+        case .success(let dbs):
+            availableDatabases = dbs
+            showManualDatabaseEntry = false
+            testSucceeded = true
+            testResultMessage = "Loaded \(dbs.count) database(s)."
         case .failure(let error):
             testSucceeded = false
             testResultMessage = error.localizedDescription
