@@ -132,4 +132,33 @@ struct TableForgeCoreTests {
         let json = ResultExporter.export(result: result, format: .json)
         #expect(json.contains("\"id\" : 1"))
     }
+
+    @Test("Builds ALTER TABLE statements and enforces SQLite NOT NULL DEFAULT rule")
+    func alterTableSQLBuilder() throws {
+        let dialect = TestDialect()
+        let sqls = try TableAlterSQLBuilder.buildSQL(
+            table: "users",
+            operations: [
+                .addColumn(name: "age", type: "INTEGER", isNullable: false, defaultValue: "0"),
+                .renameColumn(oldName: "note", newName: "bio"),
+                .dropColumn(name: "legacy")
+            ],
+            dialect: dialect,
+            kind: .sqlite
+        )
+        #expect(sqls == [
+            "ALTER TABLE \"users\" ADD COLUMN \"age\" INTEGER DEFAULT 0 NOT NULL;",
+            "ALTER TABLE \"users\" RENAME COLUMN \"note\" TO \"bio\";",
+            "ALTER TABLE \"users\" DROP COLUMN \"legacy\";"
+        ])
+
+        #expect(throws: DatabaseError.self) {
+            _ = try TableAlterSQLBuilder.buildSQL(
+                table: "users",
+                operations: [.addColumn(name: "required_col", type: "TEXT", isNullable: false, defaultValue: nil)],
+                dialect: dialect,
+                kind: .sqlite
+            )
+        }
+    }
 }

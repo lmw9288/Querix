@@ -17,25 +17,42 @@ struct SQLConsoleView: View {
     @State private var errorMessage: String?
     @State private var statusBanner: String?
     @State private var showHistoryPopover: Bool = false
+    @State private var showAIAssistant: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
             toolbar
             Divider()
 
-            VSplitView {
-                SQLEditorTextView(
-                    text: $sqlText,
-                    selectedText: $selectedText,
-                    autocompleteIdentifiers: appState.allKnownIdentifiers,
-                    onRunShortcut: {
-                        triggerRun(selectionOnly: !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                )
-                .frame(minHeight: 150)
+            HSplitView {
+                VSplitView {
+                    SQLEditorTextView(
+                        text: $sqlText,
+                        selectedText: $selectedText,
+                        autocompleteIdentifiers: appState.allKnownIdentifiers,
+                        onRunShortcut: {
+                            triggerRun(selectionOnly: !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    )
+                    .frame(minHeight: 150)
 
-                resultsPane
-                    .frame(minHeight: 180)
+                    resultsPane
+                        .frame(minHeight: 180)
+                }
+
+                if showAIAssistant {
+                    AIAssistantPanel(
+                        currentSQL: sqlText,
+                        lastError: errorMessage,
+                        onInsertSQL: { generated in
+                            sqlText = generated
+                        },
+                        onRunSQL: { generated in
+                            sqlText = generated
+                            triggerRun(selectionOnly: false)
+                        }
+                    )
+                }
             }
         }
     }
@@ -90,6 +107,13 @@ struct SQLConsoleView: View {
             }
 
             Spacer()
+
+            Button {
+                showAIAssistant.toggle()
+            } label: {
+                Label("AI Assistant", systemImage: "sparkles")
+            }
+            .tint(showAIAssistant ? .accentColor : .secondary)
 
             if results.indices.contains(selectedResultIndex) {
                 Menu {

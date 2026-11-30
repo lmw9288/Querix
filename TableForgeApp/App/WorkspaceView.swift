@@ -79,6 +79,13 @@ struct WorkspaceView: View {
                     .help("Toggle Read-Only Lock")
 
                     Button {
+                        appState.openERDiagram()
+                    } label: {
+                        Label("ER Diagram", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
+                    .help("Open Entity-Relationship Diagram")
+
+                    Button {
                         appState.openNewSQLConsole()
                     } label: {
                         Label("New SQL Tab", systemImage: "terminal")
@@ -167,6 +174,9 @@ struct WorkspaceView: View {
                     .id(tab.id)
             case .sqlConsole(let id, _):
                 SQLConsoleView(consoleID: id)
+                    .id(tab.id)
+            case .erDiagram:
+                ERDiagramView()
                     .id(tab.id)
             }
         } else {

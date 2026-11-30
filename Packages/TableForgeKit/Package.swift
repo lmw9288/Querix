@@ -11,7 +11,8 @@ let package = Package(
         .library(name: "DriverSQLite", targets: ["DriverSQLite"]),
         .library(name: "DriverPostgres", targets: ["DriverPostgres"]),
         .library(name: "DriverMySQL", targets: ["DriverMySQL"]),
-        .library(name: "SecurityStore", targets: ["SecurityStore"])
+        .library(name: "SecurityStore", targets: ["SecurityStore"]),
+        .library(name: "AIAssistant", targets: ["AIAssistant"])
     ],
     dependencies: [
         .package(url: "https://github.com/vapor/postgres-nio.git", from: "1.30.0"),
@@ -53,6 +54,10 @@ let package = Package(
             name: "SecurityStore",
             dependencies: ["TableForgeCore"]
         ),
+        .target(
+            name: "AIAssistant",
+            dependencies: ["TableForgeCore"]
+        ),
         .testTarget(
             name: "TableForgeCoreTests",
             dependencies: ["TableForgeCore"]
@@ -72,6 +77,10 @@ let package = Package(
         .testTarget(
             name: "SecurityStoreTests",
             dependencies: ["SecurityStore", "TableForgeCore"]
+        ),
+        .testTarget(
+            name: "AIAssistantTests",
+            dependencies: ["AIAssistant", "TableForgeCore"]
         )
     ]
 )

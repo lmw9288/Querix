@@ -9,6 +9,10 @@ struct TableStructureView: View {
     @State private var structure: TableStructure?
     @State private var selectedSection: SectionTab = .columns
     @State private var errorMessage: String?
+    @State private var showAddColumnSheet: Bool = false
+    @State private var renamingColumn: ColumnMetadata?
+    @State private var renameTargetName: String = ""
+    @State private var pendingAlterSQL: String?
 
     enum SectionTab: String, CaseIterable {
         case columns = "Columns"
@@ -29,6 +33,14 @@ struct TableStructureView: View {
                 .frame(maxWidth: 420)
 
                 Spacer()
+
+                if selectedSection == .columns && !appState.isReadOnlyEffective {
+                    Button {
+                        showAddColumnSheet = true
+                    } label: {
+                        Label("Add Column", systemImage: "plus")
+                    }
+                }
 
                 Button {
                     appState.openTableData(tableName)
@@ -71,6 +83,49 @@ struct TableStructureView: View {
         .task(id: tableName) {
             await loadStructure()
         }
+        .sheet(isPresented: $showAddColumnSheet) {
+            AddColumnSheet(tableName: tableName, kind: appState.activeProfile?.kind ?? .sqlite) { op in
+                await previewOrExecuteAlter([op])
+            }
+        }
+        .sheet(item: $renamingColumn) { col in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Rename Column '\(col.name)'")
+                    .font(.headline)
+                TextField("New column name", text: $renameTargetName)
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { renamingColumn = nil }
+                    Button("Preview & Apply") {
+                        let op = TableAlterOperation.renameColumn(oldName: col.name, newName: renameTargetName)
+                        renamingColumn = nil
+                        Task { await previewOrExecuteAlter([op]) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(renameTargetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding()
+            .frame(width: 380)
+        }
+        .alert(
+            "Execute ALTER TABLE?",
+            isPresented: Binding(
+                get: { pendingAlterSQL != nil },
+                set: { if !$0 { pendingAlterSQL = nil } }
+            )
+        ) {
+            Button("Cancel", role: .cancel) { pendingAlterSQL = nil }
+            Button("Execute") {
+                if let sql = pendingAlterSQL {
+                    pendingAlterSQL = nil
+                    Task { await executeAlterSQL(sql) }
+                }
+            }
+        } message: {
+            Text(pendingAlterSQL ?? "")
+        }
     }
 
     private func columnsView(_ columns: [ColumnMetadata]) -> some View {
@@ -98,6 +153,28 @@ struct TableStructureView: View {
                 Text(col.defaultValue ?? "—")
                     .foregroundStyle(col.defaultValue == nil ? .tertiary : .primary)
                     .font(.system(.body, design: .monospaced))
+            }
+            TableColumn("Actions") { col in
+                if !appState.isReadOnlyEffective {
+                    HStack(spacing: 8) {
+                        Button("Rename") {
+                            renameTargetName = col.name
+                            renamingColumn = col
+                        }
+                        .buttonStyle(.borderless)
+
+                        if !col.isPrimaryKey {
+                            Button("Drop", role: .destructive) {
+                                Task { await previewOrExecuteAlter([.dropColumn(name: col.name)]) }
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                } else {
+                    Text("Locked")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -178,5 +255,83 @@ struct TableStructureView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func previewOrExecuteAlter(_ operations: [TableAlterOperation]) async {
+        guard let conn = appState.activeConnection,
+              let kind = appState.activeProfile?.kind else { return }
+        do {
+            let sqls = try TableAlterSQLBuilder.buildSQL(
+                table: tableName,
+                schema: (kind == .sqlite) ? nil : appState.activeProfile?.databaseName,
+                operations: operations,
+                dialect: conn.dialect,
+                kind: kind
+            )
+            pendingAlterSQL = sqls.joined(separator: "\n")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func executeAlterSQL(_ sql: String) async {
+        guard let conn = appState.activeConnection else { return }
+        errorMessage = nil
+        do {
+            let statements = SQLStatementSplitter.split(sql)
+            _ = try await conn.executeBatch(statements: statements, inTransaction: true)
+            await loadStructure()
+            await appState.refreshSchema()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct AddColumnSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let tableName: String
+    let kind: DatabaseKind
+    let onSubmit: (TableAlterOperation) async -> Void
+
+    @State private var columnName: String = ""
+    @State private var columnType: String = "TEXT"
+    @State private var isNullable: Bool = true
+    @State private var defaultValue: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add Column to \(tableName)")
+                .font(.headline)
+
+            Form {
+                TextField("Column Name", text: $columnName)
+                TextField("Data Type", text: $columnType, prompt: Text(kind == .postgresql ? "TEXT / INTEGER / BOOLEAN" : "TEXT / VARCHAR(255) / INT"))
+                Toggle("Nullable", isOn: $isNullable)
+                TextField("Default Value (SQL literal, e.g. 0 or 'active')", text: $defaultValue)
+            }
+            .formStyle(.grouped)
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Preview SQL") {
+                    let op = TableAlterOperation.addColumn(
+                        name: columnName,
+                        type: columnType,
+                        isNullable: isNullable,
+                        defaultValue: defaultValue.isEmpty ? nil : defaultValue
+                    )
+                    Task {
+                        await onSubmit(op)
+                        dismiss()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(columnName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || columnType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding()
+        .frame(width: 440, height: 300)
     }
 }

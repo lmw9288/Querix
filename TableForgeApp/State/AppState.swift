@@ -6,17 +6,20 @@ import DriverSQLite
 import DriverPostgres
 import DriverMySQL
 import SecurityStore
+import AIAssistant
 
 enum WorkspaceTabKind: Hashable, Identifiable {
     case tableData(id: UUID, tableName: String)
     case tableStructure(id: UUID, tableName: String)
     case sqlConsole(id: UUID, title: String)
+    case erDiagram(id: UUID)
 
     var id: UUID {
         switch self {
         case .tableData(let id, _),
              .tableStructure(let id, _),
-             .sqlConsole(let id, _):
+             .sqlConsole(let id, _),
+             .erDiagram(let id):
             return id
         }
     }
@@ -26,6 +29,7 @@ enum WorkspaceTabKind: Hashable, Identifiable {
         case .tableData(_, let tableName): return tableName
         case .tableStructure(_, let tableName): return "\(tableName) (Schema)"
         case .sqlConsole(_, let title): return title
+        case .erDiagram: return "ER Diagram"
         }
     }
 
@@ -34,6 +38,7 @@ enum WorkspaceTabKind: Hashable, Identifiable {
         case .tableData: return "tablecells"
         case .tableStructure: return "list.bullet.rectangle"
         case .sqlConsole: return "terminal"
+        case .erDiagram: return "point.3.connected.trianglepath.dotted"
         }
     }
 }
@@ -71,6 +76,9 @@ final class AppState {
 
     private let profileStore = ProfileStore()
     private let secretStore: any SecretStore = KeychainSecretStore()
+    private let aiConfigStore = AIConfigStore()
+    let aiService = AIService()
+    var aiConfig = AIConfiguration()
     private let sqliteDriver = SQLiteDriver()
     private let postgresDriver = PostgresDriver()
     private let mysqlDriver = MySQLDriver()
@@ -119,9 +127,29 @@ final class AppState {
     }
 
     func loadInitialData() async {
+        aiConfig = await aiConfigStore.load()
         do {
             profiles = try await profileStore.loadProfiles()
             history = try await profileStore.loadHistory()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadAIApiKey() -> String? {
+        try? secretStore.getSecret(forKey: "ai.api_key")
+    }
+
+    func saveAIConfiguration(_ config: AIConfiguration, apiKey: String) async {
+        aiConfig = config
+        do {
+            try await aiConfigStore.save(config)
+            let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedKey.isEmpty {
+                try? secretStore.deleteSecret(forKey: "ai.api_key")
+            } else {
+                try? secretStore.setSecret(trimmedKey, forKey: "ai.api_key")
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -275,6 +303,19 @@ final class AppState {
         let title = initialTitle ?? "Query \(consoleCounter)"
         consoleCounter += 1
         let tab = WorkspaceTabKind.sqlConsole(id: UUID(), title: title)
+        tabs.append(tab)
+        selectedTabID = tab.id
+    }
+
+    func openERDiagram() {
+        if let existing = tabs.first(where: {
+            if case .erDiagram = $0 { return true }
+            return false
+        }) {
+            selectedTabID = existing.id
+            return
+        }
+        let tab = WorkspaceTabKind.erDiagram(id: UUID())
         tabs.append(tab)
         selectedTabID = tab.id
     }

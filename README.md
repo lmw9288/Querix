@@ -10,9 +10,11 @@ Native macOS database management workspace built with **Swift 6**, **SwiftUI**, 
   - `DriverPostgres`: Built on `PostgresNIO` with schema/index/FK introspection, SSL/TLS, and SSH tunnel support.
   - `DriverMySQL`: Built on `MySQLNIO` with multi-database switching, schema/index/FK/DDL introspection, SSL/TLS, and SSH tunnel support.
   - `SecurityStore`: `KeychainSecretStore` (`Security.framework`) and `ProfileStore` for connection profiles and query history.
+  - `AIAssistant`: Schema-aware NL2SQL and query error/plan diagnosis supporting local Ollama and OpenAI-compatible endpoints (sends schema metadata only, API key stored in Keychain).
 - `TableForgeApp/` — macOS native desktop client:
   - AppKit `NSTableView` data grid (`FastDataGridView`) with dirty-cell highlighting, inline editing, deletion marking, header sorting, and context menus.
-  - AppKit `NSTextView` SQL console (`SQLEditorTextView`) with syntax highlighting, `Cmd+Enter` execution, schema-aware autocomplete, and multi-statement results.
+  - Visual table structure editor (`TableStructureView`) with `ALTER TABLE` preview and interactive ER relationship diagram (`ERDiagramView`).
+  - AppKit `NSTextView` SQL console (`SQLEditorTextView`) with syntax highlighting, `Cmd+Enter` execution, schema-aware autocomplete, multi-statement results, and integrated AI assistant drawer.
   - Production environment warning banner, read-only connection lock, and confirmation prompts for `DELETE`/`UPDATE` without `WHERE` or `DROP`/`TRUNCATE`.
 
 ## Build & Test
