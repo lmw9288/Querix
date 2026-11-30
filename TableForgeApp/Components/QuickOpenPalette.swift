@@ -12,6 +12,7 @@ struct QuickOpenPalette: View {
     private enum ActionTarget {
         case openTableData(database: String?, name: String)
         case openTableStructure(database: String?, name: String)
+        case openTableMetadata(database: String?)
         case newSQLConsole
         case erDiagram
         case viewLogs
@@ -156,6 +157,15 @@ struct QuickOpenPalette: View {
             }
             list.append(
                 PaletteItem(
+                    id: "cmd.table_metadata",
+                    title: "Open Table Metadata List",
+                    subtitle: "View rows, engine, size, columns, and comments for all tables",
+                    icon: "list.bullet.below.rectangle",
+                    target: .openTableMetadata(database: nil)
+                )
+            )
+            list.append(
+                PaletteItem(
                     id: "cmd.new_sql",
                     title: "New SQL Query Tab",
                     subtitle: "Command (⌘T)",
@@ -216,6 +226,8 @@ struct QuickOpenPalette: View {
             appState.openTableData(name, database: db)
         case .openTableStructure(let db, let name):
             appState.openTableStructure(name, database: db)
+        case .openTableMetadata(let db):
+            appState.openTableMetadataList(database: db)
         case .newSQLConsole:
             appState.openNewSQLConsole()
         case .erDiagram:

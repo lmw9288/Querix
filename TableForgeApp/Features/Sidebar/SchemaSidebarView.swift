@@ -21,6 +21,14 @@ struct SchemaSidebarView: View {
                             .lineLimit(1)
                         Spacer()
                         Button {
+                            appState.openTableMetadataList()
+                        } label: {
+                            Image(systemName: "list.bullet.below.rectangle")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Open Table Metadata List")
+
+                        Button {
                             Task { await appState.refreshSchema() }
                         } label: {
                             Image(systemName: "arrow.clockwise")
@@ -123,6 +131,9 @@ struct SchemaSidebarView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 .contextMenu {
+                                    Button("Table Metadata List for \(dbName)") {
+                                        appState.openTableMetadataList(database: dbName)
+                                    }
                                     Button("New SQL Tab for \(dbName)") {
                                         appState.openNewSQLConsole(database: dbName)
                                     }
@@ -210,9 +221,21 @@ struct SchemaSidebarView: View {
                 objectRow(item, database: database, icon: "tablecells", allowStructure: true)
             }
         } header: {
-            Label("Tables (\(tables.count))", systemImage: "folder")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+            HStack {
+                Label("Tables (\(tables.count))", systemImage: "folder")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    appState.openTableMetadataList(database: database)
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("View Table Metadata List")
+            }
         }
 
         if !views.isEmpty {

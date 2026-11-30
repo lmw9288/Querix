@@ -166,6 +166,60 @@ public actor PostgresDriverConnection: DatabaseConnection {
         return results
     }
 
+    public func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {
+        let targetDB = database ?? profile.databaseName
+        let sql = """
+        SELECT
+            n.nspname AS table_schema,
+            c.relname AS table_name,
+            CASE WHEN c.relkind IN ('v', 'm') THEN 'VIEW' ELSE 'TABLE' END AS table_type,
+            COALESCE(am.amname, CASE WHEN c.relkind IN ('v', 'm') THEN 'view' ELSE 'table' END) AS engine,
+            CASE
+                WHEN c.relkind IN ('v', 'm') THEN NULL
+                ELSE COALESCE(st.n_live_tup, CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END)
+            END AS row_estimate,
+            pg_relation_size(c.oid) AS data_bytes,
+            pg_indexes_size(c.oid) AS index_bytes,
+            pg_total_relation_size(c.oid) AS total_bytes,
+            obj_description(c.oid, 'pg_class') AS table_comment,
+            (
+                SELECT COUNT(*)::bigint
+                FROM pg_attribute a
+                WHERE a.attrelid = c.oid
+                  AND a.attnum > 0
+                  AND NOT a.attisdropped
+            ) AS column_count
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_am am ON am.oid = c.relam
+        LEFT JOIN pg_stat_user_tables st ON st.relid = c.oid
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+        ORDER BY CASE WHEN n.nspname = 'public' THEN 0 ELSE 1 END, n.nspname, c.relkind, c.relname;
+        """
+        let res = try await executeInternal(sql: sql)
+        return res.rows.compactMap { row in
+            guard row.count >= 10,
+                  let schema = row[0].nonEmptyString,
+                  let rawName = row[1].nonEmptyString else { return nil }
+            let kind: TableObjectKind = row[2].displayText.uppercased().contains("VIEW") ? .view : .table
+            let displayName = (schema == "public") ? rawName : "\(schema).\(rawName)"
+            return TableMetadataSummary(
+                database: targetDB ?? schema,
+                schema: schema,
+                name: displayName,
+                kind: kind,
+                engine: row[3].nonEmptyString,
+                rowCountEstimate: row[4].int64Value,
+                dataBytes: kind == .view ? nil : row[5].int64Value,
+                indexBytes: kind == .view ? nil : row[6].int64Value,
+                totalBytes: kind == .view ? nil : row[7].int64Value,
+                comment: row[8].nonEmptyString,
+                columnCount: row[9].int64Value.map(Int.init)
+            )
+        }
+    }
+
     public func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]] {
         let sql = """
         SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default

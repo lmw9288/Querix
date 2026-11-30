@@ -193,6 +193,81 @@ public actor MySQLDriverConnection: DatabaseConnection {
         return objects
     }
 
+    public func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {
+        let targetDB = database ?? profile.databaseName
+        let schemaFilter: String
+        if let db = targetDB, !db.isEmpty {
+            schemaFilter = "TABLE_SCHEMA = \(dialect.formatLiteral(.text(db)))"
+        } else {
+            schemaFilter = "TABLE_SCHEMA = DATABASE()"
+        }
+
+        let sql = """
+        SELECT
+            TABLE_SCHEMA,
+            TABLE_NAME,
+            TABLE_TYPE,
+            ENGINE,
+            TABLE_ROWS,
+            DATA_LENGTH,
+            INDEX_LENGTH,
+            AUTO_INCREMENT,
+            TABLE_COLLATION,
+            CAST(CREATE_TIME AS CHAR),
+            CAST(UPDATE_TIME AS CHAR),
+            TABLE_COMMENT
+        FROM information_schema.TABLES
+        WHERE \(schemaFilter)
+        ORDER BY TABLE_TYPE, TABLE_NAME;
+        """
+        let res = try await executeInternal(sql: sql)
+
+        var columnCounts: [String: Int] = [:]
+        let colCountSQL = """
+        SELECT TABLE_NAME, COUNT(*)
+        FROM information_schema.COLUMNS
+        WHERE \(schemaFilter)
+        GROUP BY TABLE_NAME;
+        """
+        if let colRes = try? await executeInternal(sql: colCountSQL) {
+            for row in colRes.rows where row.count >= 2 {
+                if let name = row[0].nonEmptyString, let cnt = row[1].int64Value {
+                    columnCounts[name] = Int(cnt)
+                }
+            }
+        }
+
+        return res.rows.compactMap { row in
+            guard row.count >= 12,
+                  let name = row[1].nonEmptyString else { return nil }
+            let schema = row[0].nonEmptyString
+            let kind: TableObjectKind = row[2].displayText.uppercased().contains("VIEW") ? .view : .table
+            let dataBytes = row[5].int64Value
+            let indexBytes = row[6].int64Value
+            let totalBytes: Int64? = {
+                if let dataBytes, let indexBytes { return dataBytes + indexBytes }
+                return dataBytes ?? indexBytes
+            }()
+            return TableMetadataSummary(
+                database: targetDB ?? schema,
+                schema: schema,
+                name: name,
+                kind: kind,
+                engine: row[3].nonEmptyString,
+                rowCountEstimate: kind == .view ? nil : row[4].int64Value,
+                dataBytes: dataBytes,
+                indexBytes: indexBytes,
+                totalBytes: totalBytes,
+                autoIncrement: row[7].int64Value,
+                collation: row[8].nonEmptyString,
+                createdAt: row[9].nonEmptyString,
+                updatedAt: row[10].nonEmptyString,
+                comment: row[11].nonEmptyString,
+                columnCount: columnCounts[name]
+            )
+        }
+    }
+
     public func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]] {
         let targetDB = database ?? profile.databaseName
         let dbClause: String = {

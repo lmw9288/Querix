@@ -195,6 +195,21 @@ public enum CellValue: Sendable, Hashable, Codable {
         return false
     }
 
+    public var int64Value: Int64? {
+        switch self {
+        case .integer(let value): return value
+        case .real(let value): return Int64(value)
+        case .text(let value): return Int64(value.trimmingCharacters(in: .whitespacesAndNewlines))
+        default: return nil
+        }
+    }
+
+    public var nonEmptyString: String? {
+        guard !isNull else { return nil }
+        let trimmed = displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     public var displayText: String {
         switch self {
         case .null:
@@ -325,6 +340,62 @@ public struct DatabaseObjectSummary: Sendable, Hashable, Codable, Identifiable {
         self.name = name
         self.kind = kind
         self.rowCountEstimate = rowCountEstimate
+    }
+}
+
+public struct TableMetadataSummary: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { "\(database ?? schema ?? "main").\(kind.rawValue).\(name)" }
+    public var database: String?
+    public var schema: String?
+    public var name: String
+    public var kind: TableObjectKind
+    public var engine: String?
+    public var rowCountEstimate: Int64?
+    public var dataBytes: Int64?
+    public var indexBytes: Int64?
+    public var totalBytes: Int64?
+    public var autoIncrement: Int64?
+    public var collation: String?
+    public var createdAt: String?
+    public var updatedAt: String?
+    public var comment: String?
+    public var columnCount: Int?
+
+    public init(
+        database: String? = nil,
+        schema: String? = nil,
+        name: String,
+        kind: TableObjectKind = .table,
+        engine: String? = nil,
+        rowCountEstimate: Int64? = nil,
+        dataBytes: Int64? = nil,
+        indexBytes: Int64? = nil,
+        totalBytes: Int64? = nil,
+        autoIncrement: Int64? = nil,
+        collation: String? = nil,
+        createdAt: String? = nil,
+        updatedAt: String? = nil,
+        comment: String? = nil,
+        columnCount: Int? = nil
+    ) {
+        self.database = database
+        self.schema = schema
+        self.name = name
+        self.kind = kind
+        self.engine = engine
+        self.rowCountEstimate = rowCountEstimate
+        self.dataBytes = dataBytes
+        self.indexBytes = indexBytes
+        self.totalBytes = totalBytes ?? {
+            if let dataBytes, let indexBytes { return dataBytes + indexBytes }
+            return dataBytes ?? indexBytes
+        }()
+        self.autoIncrement = autoIncrement
+        self.collation = collation
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.comment = comment
+        self.columnCount = columnCount
     }
 }
 

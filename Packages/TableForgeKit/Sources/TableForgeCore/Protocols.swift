@@ -111,6 +111,7 @@ public protocol DatabaseConnection: Sendable {
     func testConnection() async throws
     func listDatabases() async throws -> [String]
     func listObjects(database: String?) async throws -> [DatabaseObjectSummary]
+    func listTableMetadata(database: String?) async throws -> [TableMetadataSummary]
     func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]]
     func describeTable(database: String?, table: String) async throws -> TableStructure
     func fetchTableData(
@@ -127,6 +128,21 @@ public protocol DatabaseConnection: Sendable {
 }
 
 public extension DatabaseConnection {
+    func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {
+        let objects = try await listObjects(database: database)
+        return objects
+            .filter { $0.kind == .table || $0.kind == .view }
+            .map { obj in
+                TableMetadataSummary(
+                    database: database ?? obj.schema,
+                    schema: obj.schema,
+                    name: obj.name,
+                    kind: obj.kind,
+                    rowCountEstimate: obj.rowCountEstimate
+                )
+            }
+    }
+
     func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]] {
         let objects = try await listObjects(database: database)
         var result: [String: [ColumnMetadata]] = [:]

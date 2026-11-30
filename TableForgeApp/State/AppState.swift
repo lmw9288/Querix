@@ -9,6 +9,7 @@ import SecurityStore
 import AIAssistant
 
 enum WorkspaceTabKind: Hashable, Identifiable {
+    case tableMetadata(id: UUID, database: String?)
     case tableData(id: UUID, database: String?, tableName: String)
     case tableStructure(id: UUID, database: String?, tableName: String)
     case sqlConsole(id: UUID, database: String?, title: String)
@@ -16,7 +17,8 @@ enum WorkspaceTabKind: Hashable, Identifiable {
 
     var id: UUID {
         switch self {
-        case .tableData(let id, _, _),
+        case .tableMetadata(let id, _),
+             .tableData(let id, _, _),
              .tableStructure(let id, _, _),
              .sqlConsole(let id, _, _),
              .erDiagram(let id, _):
@@ -26,7 +28,8 @@ enum WorkspaceTabKind: Hashable, Identifiable {
 
     var database: String? {
         switch self {
-        case .tableData(_, let db, _),
+        case .tableMetadata(_, let db),
+             .tableData(_, let db, _),
              .tableStructure(_, let db, _),
              .sqlConsole(_, let db, _),
              .erDiagram(_, let db):
@@ -36,6 +39,11 @@ enum WorkspaceTabKind: Hashable, Identifiable {
 
     func displayTitle(showDatabasePrefix: Bool) -> String {
         switch self {
+        case .tableMetadata(_, let db):
+            if let db {
+                return showDatabasePrefix ? "Tables: \(db)" : "Tables (\(db))"
+            }
+            return "All Tables"
         case .tableData(_, let db, let tableName):
             return (showDatabasePrefix && db != nil) ? "\(db!).\(tableName)" : tableName
         case .tableStructure(_, let db, let tableName):
@@ -50,6 +58,7 @@ enum WorkspaceTabKind: Hashable, Identifiable {
 
     var iconName: String {
         switch self {
+        case .tableMetadata: return "list.bullet.below.rectangle"
         case .tableData: return "tablecells"
         case .tableStructure: return "list.bullet.rectangle"
         case .sqlConsole: return "terminal"
@@ -75,6 +84,7 @@ final class AppState {
     var availableDatabases: [String] = []
     var activeDatabases: [String] = []
     var objectsByDatabase: [String: [DatabaseObjectSummary]] = [:]
+    var tableMetadataByDatabase: [String: [TableMetadataSummary]] = [:]
     var objects: [DatabaseObjectSummary] = []
     var cachedColumnsByTable: [String: [ColumnMetadata]] = [:]
     var history: [QueryHistoryItem] = []
@@ -303,6 +313,7 @@ final class AppState {
 
             if tabs.isEmpty {
                 openNewSQLConsole(database: activeDatabases.first)
+                openTableMetadataList(database: activeDatabases.count > 1 ? nil : activeDatabases.first)
             }
         } catch {
             AppLogger.shared.error("AppState", "Connect failed for '\(profile.name)': \(error.localizedDescription)")
@@ -337,6 +348,7 @@ final class AppState {
         availableDatabases = []
         activeDatabases = []
         objectsByDatabase = [:]
+        tableMetadataByDatabase = [:]
         objects = []
         cachedColumnsByTable = [:]
         tabs = []
@@ -348,6 +360,7 @@ final class AppState {
         if let idx = activeDatabases.firstIndex(of: databaseName) {
             activeDatabases.remove(at: idx)
             objectsByDatabase.removeValue(forKey: databaseName)
+            tableMetadataByDatabase.removeValue(forKey: databaseName)
             if profile.kind == .postgresql, let conn = connectionsByDatabase.removeValue(forKey: databaseName) {
                 if let active = activeConnection, ObjectIdentifier(active as AnyObject) != ObjectIdentifier(conn as AnyObject) {
                     await conn.close()
@@ -374,6 +387,8 @@ final class AppState {
                 let fetched = try await primaryConn.listObjects(database: nil)
                 objectsByDatabase = ["main": fetched]
                 objects = fetched
+                let meta = (try? await primaryConn.listTableMetadata(database: "main")) ?? []
+                tableMetadataByDatabase = ["main": meta]
                 cachedColumnsByTable = (try? await primaryConn.listAllColumns(database: nil)) ?? [:]
                 return
             }
@@ -381,6 +396,7 @@ final class AppState {
             let targetDBs = activeDatabases.isEmpty ? (profile.effectiveDatabases.isEmpty ? [] : profile.effectiveDatabases) : activeDatabases
             var mergedObjects: [DatabaseObjectSummary] = []
             var newByDB: [String: [DatabaseObjectSummary]] = [:]
+            var newMetadataByDB: [String: [TableMetadataSummary]] = [:]
             var newColumnCache: [String: [ColumnMetadata]] = [:]
             let password = try? secretStore.getSecret(forKey: profile.id.uuidString)
 
@@ -408,6 +424,10 @@ final class AppState {
                 newByDB[db] = dbObjects
                 mergedObjects.append(contentsOf: dbObjects)
 
+                if let meta = try? await dbConn.listTableMetadata(database: db) {
+                    newMetadataByDB[db] = meta
+                }
+
                 if let colsMap = try? await dbConn.listAllColumns(database: db) {
                     for (tbl, cols) in colsMap {
                         newColumnCache[tbl] = cols
@@ -419,12 +439,59 @@ final class AppState {
             }
 
             objectsByDatabase = newByDB
+            tableMetadataByDatabase = newMetadataByDB
             objects = mergedObjects
             cachedColumnsByTable = newColumnCache
         } catch {
             AppLogger.shared.error("AppState", "refreshSchema failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
+    }
+
+    func tableMetadata(for database: String?) -> [TableMetadataSummary] {
+        if let database {
+            return tableMetadataByDatabase[database] ?? []
+        }
+        return activeDatabases.flatMap { tableMetadataByDatabase[$0] ?? [] }
+    }
+
+    func refreshTableMetadata(for database: String?) async {
+        guard let profile = activeProfile else { return }
+        if profile.kind.isFileBased {
+            guard let conn = activeConnection else { return }
+            if let meta = try? await conn.listTableMetadata(database: "main") {
+                tableMetadataByDatabase["main"] = meta
+            }
+            return
+        }
+        let targets = database.map { [$0] } ?? activeDatabases
+        for db in targets {
+            guard let conn = connection(for: db) else { continue }
+            do {
+                let meta = try await conn.listTableMetadata(database: db)
+                tableMetadataByDatabase[db] = meta
+            } catch {
+                AppLogger.shared.error("AppState", "refreshTableMetadata failed for '\(db)': \(error.localizedDescription)")
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func openTableMetadataList(database: String? = nil) {
+        let resolvedDB: String? = {
+            if let database { return database }
+            return activeDatabases.count == 1 ? activeDatabases.first : nil
+        }()
+        if let existing = tabs.first(where: {
+            if case .tableMetadata(_, let db) = $0 { return db == resolvedDB }
+            return false
+        }) {
+            selectedTabID = existing.id
+            return
+        }
+        let tab = WorkspaceTabKind.tableMetadata(id: UUID(), database: resolvedDB)
+        tabs.append(tab)
+        selectedTabID = tab.id
     }
 
     func openTableData(_ tableName: String, database: String? = nil) {

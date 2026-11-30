@@ -129,6 +129,61 @@ public actor SQLiteConnection: DatabaseConnection {
         }
     }
 
+    public func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {
+        let sql = """
+        SELECT name, type, sql
+        FROM sqlite_master
+        WHERE type IN ('table', 'view')
+          AND name NOT LIKE 'sqlite_%'
+        ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name ASC;
+        """
+        let result = try executeInternal(sql: sql)
+
+        var sizesByTable: [String: Int64] = [:]
+        if let dbStatRes = try? executeInternal(sql: "SELECT name, SUM(pgsize) FROM dbstat GROUP BY name;") {
+            for row in dbStatRes.rows where row.count >= 2 {
+                if let name = row[0].nonEmptyString, let bytes = row[1].int64Value {
+                    sizesByTable[name] = bytes
+                }
+            }
+        }
+
+        let targetDB = database ?? "main"
+        return result.rows.compactMap { row in
+            guard row.count >= 3, let name = row[0].nonEmptyString else { return nil }
+            let typeStr = row[1].displayText.lowercased()
+            let kind: TableObjectKind = (typeStr == "view") ? .view : .table
+            let quoted = dialect.quoteIdentifier(name)
+
+            let columnCount: Int? = {
+                guard let info = try? executeInternal(sql: "PRAGMA table_info(\(quoted));") else { return nil }
+                return info.rows.count
+            }()
+
+            let rowCount: Int64? = {
+                guard kind == .table else { return nil }
+                if let cntRes = try? executeInternal(sql: "SELECT COUNT(*) FROM \(quoted);"),
+                   let first = cntRes.rows.first?.first {
+                    return first.int64Value
+                }
+                return nil
+            }()
+
+            return TableMetadataSummary(
+                database: targetDB,
+                schema: targetDB,
+                name: name,
+                kind: kind,
+                engine: "SQLite",
+                rowCountEstimate: rowCount,
+                dataBytes: sizesByTable[name],
+                totalBytes: sizesByTable[name],
+                comment: nil,
+                columnCount: columnCount
+            )
+        }
+    }
+
     public func describeTable(database: String?, table: String) async throws -> TableStructure {
         let quoted = dialect.quoteIdentifier(table)
         let columnsResult = try executeInternal(sql: "PRAGMA table_info(\(quoted));")

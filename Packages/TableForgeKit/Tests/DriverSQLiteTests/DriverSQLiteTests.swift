@@ -47,6 +47,19 @@ struct DriverSQLiteTests {
         #expect(objects.contains { $0.kind == .view && $0.name == "active_employees" })
         #expect(objects.contains { $0.kind == .index && $0.name == "idx_employees_name" })
 
+        let metadata = try await conn.listTableMetadata(database: "main")
+        let employeesMeta = metadata.first { $0.name == "employees" }
+        let departmentsMeta = metadata.first { $0.name == "departments" }
+        let viewMeta = metadata.first { $0.name == "active_employees" }
+        #expect(employeesMeta?.kind == .table)
+        #expect(employeesMeta?.engine == "SQLite")
+        #expect(employeesMeta?.columnCount == 5)
+        #expect(employeesMeta?.rowCountEstimate == 3)
+        #expect(departmentsMeta?.columnCount == 2)
+        #expect(departmentsMeta?.rowCountEstimate == 2)
+        #expect(viewMeta?.kind == .view)
+        #expect(viewMeta?.columnCount == 2)
+
         let structure = try await conn.describeTable(database: nil, table: "employees")
         #expect(structure.columns.count == 5)
         #expect(structure.columns.first(where: { $0.name == "id" })?.isPrimaryKey == true)

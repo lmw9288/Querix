@@ -93,6 +93,13 @@ struct WorkspaceView: View {
                     .help("Quick Jump to Table or Command (⌘P)")
 
                     Button {
+                        appState.openTableMetadataList()
+                    } label: {
+                        Label("Tables Metadata", systemImage: "list.bullet.below.rectangle")
+                    }
+                    .help("Open Database Table Metadata List")
+
+                    Button {
                         appState.openERDiagram()
                     } label: {
                         Label("ER Diagram", systemImage: "point.3.connected.trianglepath.dotted")
@@ -186,6 +193,9 @@ struct WorkspaceView: View {
         if let selectedID = appState.selectedTabID,
            let tab = appState.tabs.first(where: { $0.id == selectedID }) {
             switch tab {
+            case .tableMetadata(_, let database):
+                TableMetadataListView(database: database)
+                    .id(tab.id)
             case .tableData(_, let database, let tableName):
                 TableDataView(
                     database: database,
