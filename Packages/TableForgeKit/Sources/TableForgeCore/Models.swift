@@ -82,6 +82,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
     public var host: String?
     public var port: Int?
     public var databaseName: String?
+    public var selectedDatabases: [String]
     public var username: String?
     public var useSSL: Bool
     public var sshTunnel: SSHTunnelConfig?
@@ -99,6 +100,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         host: String? = nil,
         port: Int? = nil,
         databaseName: String? = nil,
+        selectedDatabases: [String] = [],
         username: String? = nil,
         useSSL: Bool = false,
         sshTunnel: SSHTunnelConfig? = nil,
@@ -114,7 +116,9 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         self.filePath = filePath
         self.host = host
         self.port = port ?? kind.defaultPort
-        self.databaseName = databaseName
+        let normalizedSelected = Array(NSOrderedSet(array: selectedDatabases.filter { !$0.isEmpty })) as? [String] ?? []
+        self.selectedDatabases = normalizedSelected
+        self.databaseName = databaseName ?? normalizedSelected.first
         self.username = username
         self.useSSL = useSSL
         self.sshTunnel = sshTunnel
@@ -123,13 +127,57 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         self.updatedAt = updatedAt
     }
 
+    enum CodingKeys: String, CodingKey {
+        case id, name, kind, environment, isReadOnly, filePath, host, port
+        case databaseName, selectedDatabases, username, useSSL, sshTunnel, groupName, createdAt, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        kind = try c.decode(DatabaseKind.self, forKey: .kind)
+        environment = try c.decodeIfPresent(ConnectionEnvironment.self, forKey: .environment) ?? .development
+        isReadOnly = try c.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? false
+        filePath = try c.decodeIfPresent(String.self, forKey: .filePath)
+        host = try c.decodeIfPresent(String.self, forKey: .host)
+        port = try c.decodeIfPresent(Int.self, forKey: .port)
+        databaseName = try c.decodeIfPresent(String.self, forKey: .databaseName)
+        let decodedSelected = try c.decodeIfPresent([String].self, forKey: .selectedDatabases) ?? []
+        if decodedSelected.isEmpty, let db = databaseName, !db.isEmpty {
+            selectedDatabases = [db]
+        } else {
+            selectedDatabases = decodedSelected
+        }
+        username = try c.decodeIfPresent(String.self, forKey: .username)
+        useSSL = try c.decodeIfPresent(Bool.self, forKey: .useSSL) ?? false
+        sshTunnel = try c.decodeIfPresent(SSHTunnelConfig.self, forKey: .sshTunnel)
+        groupName = try c.decodeIfPresent(String.self, forKey: .groupName)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    public var effectiveDatabases: [String] {
+        if !selectedDatabases.isEmpty {
+            return selectedDatabases
+        }
+        if let databaseName, !databaseName.isEmpty {
+            return [databaseName]
+        }
+        return []
+    }
+
     public var subtitle: String {
         if kind.isFileBased {
             return filePath ?? ":memory:"
         }
         let targetHost = host ?? "localhost"
         let targetPort = port ?? kind.defaultPort ?? 0
-        let db = databaseName.map { "/\($0)" } ?? ""
+        let dbs = effectiveDatabases
+        if dbs.count > 1 {
+            return "\(targetHost):\(targetPort) (\(dbs.count) DBs)"
+        }
+        let db = dbs.first.map { "/\($0)" } ?? ""
         return "\(targetHost):\(targetPort)\(db)"
     }
 }

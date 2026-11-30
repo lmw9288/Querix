@@ -5,6 +5,7 @@ import TableForgeCore
 struct SQLConsoleView: View {
     @Environment(AppState.self) private var appState
     let consoleID: UUID
+    let database: String?
 
     @State private var sqlText: String = ""
     @State private var hasInitializedStarterSQL: Bool = false
@@ -377,7 +378,7 @@ struct SQLConsoleView: View {
     }
 
     private func executeStatements(_ statements: [String]) async {
-        guard let conn = appState.activeConnection else {
+        guard let conn = appState.connection(for: database) else {
             errorMessage = "No active database connection."
             return
         }
@@ -386,6 +387,10 @@ struct SQLConsoleView: View {
         errorMessage = nil
         statusBanner = "Executing \(statements.count) statement(s)..."
         defer { isRunning = false }
+
+        if appState.activeProfile?.kind == .mysql, let db = database, !db.isEmpty {
+            _ = try? await conn.execute(sql: "USE \(conn.dialect.quoteIdentifier(db));")
+        }
 
         var collected: [QueryResult] = []
         var totalMs: Double = 0

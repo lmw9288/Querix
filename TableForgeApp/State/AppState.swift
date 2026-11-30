@@ -9,27 +9,42 @@ import SecurityStore
 import AIAssistant
 
 enum WorkspaceTabKind: Hashable, Identifiable {
-    case tableData(id: UUID, tableName: String)
-    case tableStructure(id: UUID, tableName: String)
-    case sqlConsole(id: UUID, title: String)
-    case erDiagram(id: UUID)
+    case tableData(id: UUID, database: String?, tableName: String)
+    case tableStructure(id: UUID, database: String?, tableName: String)
+    case sqlConsole(id: UUID, database: String?, title: String)
+    case erDiagram(id: UUID, database: String?)
 
     var id: UUID {
         switch self {
-        case .tableData(let id, _),
-             .tableStructure(let id, _),
-             .sqlConsole(let id, _),
-             .erDiagram(let id):
+        case .tableData(let id, _, _),
+             .tableStructure(let id, _, _),
+             .sqlConsole(let id, _, _),
+             .erDiagram(let id, _):
             return id
         }
     }
 
-    var title: String {
+    var database: String? {
         switch self {
-        case .tableData(_, let tableName): return tableName
-        case .tableStructure(_, let tableName): return "\(tableName) (Schema)"
-        case .sqlConsole(_, let title): return title
-        case .erDiagram: return "ER Diagram"
+        case .tableData(_, let db, _),
+             .tableStructure(_, let db, _),
+             .sqlConsole(_, let db, _),
+             .erDiagram(_, let db):
+            return db
+        }
+    }
+
+    func displayTitle(showDatabasePrefix: Bool) -> String {
+        switch self {
+        case .tableData(_, let db, let tableName):
+            return (showDatabasePrefix && db != nil) ? "\(db!).\(tableName)" : tableName
+        case .tableStructure(_, let db, let tableName):
+            let prefix = (showDatabasePrefix && db != nil) ? "\(db!)." : ""
+            return "\(prefix)\(tableName) (Schema)"
+        case .sqlConsole(_, let db, let title):
+            return (showDatabasePrefix && db != nil) ? "\(title) [\(db!)]" : title
+        case .erDiagram(_, let db):
+            return (showDatabasePrefix && db != nil) ? "ER: \(db!)" : "ER Diagram"
         }
     }
 
@@ -56,7 +71,10 @@ final class AppState {
     var profiles: [ConnectionProfile] = []
     var activeProfile: ConnectionProfile?
     var activeConnection: (any DatabaseConnection)?
+    var connectionsByDatabase: [String: any DatabaseConnection] = [:]
     var availableDatabases: [String] = []
+    var activeDatabases: [String] = []
+    var objectsByDatabase: [String: [DatabaseObjectSummary]] = [:]
     var objects: [DatabaseObjectSummary] = []
     var cachedColumnsByTable: [String: [ColumnMetadata]] = [:]
     var history: [QueryHistoryItem] = []
@@ -122,11 +140,29 @@ final class AppState {
         return set.sorted()
     }
 
-    private func filterObjects(kind: TableObjectKind) -> [DatabaseObjectSummary] {
-        let base = objects.filter { $0.kind == kind }
+    func filteredObjects(for database: String?, kind: TableObjectKind) -> [DatabaseObjectSummary] {
+        let source: [DatabaseObjectSummary]
+        if let database {
+            source = objectsByDatabase[database] ?? []
+        } else {
+            source = objects
+        }
+        let base = source.filter { $0.kind == kind }
         let query = sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return base }
         return base.filter { $0.name.lowercased().contains(query) }
+    }
+
+    private func filterObjects(kind: TableObjectKind) -> [DatabaseObjectSummary] {
+        filteredObjects(for: nil, kind: kind)
+    }
+
+    func connection(for database: String?) -> (any DatabaseConnection)? {
+        guard let profile = activeProfile else { return nil }
+        if profile.kind == .postgresql, let database, let specific = connectionsByDatabase[database] {
+            return specific
+        }
+        return activeConnection
     }
 
     func loadInitialData() async {
@@ -235,18 +271,38 @@ final class AppState {
 
             activeProfile = profile
             activeConnection = conn
+            if profile.kind == .postgresql, let primaryDB = profile.effectiveDatabases.first {
+                connectionsByDatabase[primaryDB] = conn
+            }
+
             do {
                 availableDatabases = try await conn.listDatabases()
             } catch {
                 AppLogger.shared.warning("AppState", "listDatabases skipped: \(error.localizedDescription)")
                 availableDatabases = []
             }
+
+            if profile.kind.isFileBased {
+                activeDatabases = ["main"]
+            } else if !profile.effectiveDatabases.isEmpty {
+                activeDatabases = profile.effectiveDatabases
+            } else {
+                let userDBs = availableDatabases.filter {
+                    !["information_schema", "mysql", "performance_schema", "sys", "template0", "template1"].contains($0.lowercased())
+                }
+                if let firstDB = userDBs.first ?? availableDatabases.first {
+                    activeDatabases = [firstDB]
+                } else {
+                    activeDatabases = []
+                }
+            }
+
             statusMessage = "Connected to \(profile.name)"
-            AppLogger.shared.info("AppState", "Connected to '\(profile.name)'")
+            AppLogger.shared.info("AppState", "Connected to '\(profile.name)' with active DBs: \(activeDatabases)")
             await refreshSchema()
 
             if tabs.isEmpty {
-                openNewSQLConsole()
+                openNewSQLConsole(database: activeDatabases.first)
             }
         } catch {
             AppLogger.shared.error("AppState", "Connect failed for '\(profile.name)': \(error.localizedDescription)")
@@ -263,74 +319,155 @@ final class AppState {
     }
 
     func disconnect() async {
+        var closedObjects: Set<ObjectIdentifier> = []
         if let conn = activeConnection {
+            closedObjects.insert(ObjectIdentifier(conn as AnyObject))
             await conn.close()
         }
+        for conn in connectionsByDatabase.values {
+            let oid = ObjectIdentifier(conn as AnyObject)
+            if !closedObjects.contains(oid) {
+                closedObjects.insert(oid)
+                await conn.close()
+            }
+        }
+        connectionsByDatabase = [:]
         activeConnection = nil
         activeProfile = nil
         availableDatabases = []
+        activeDatabases = []
+        objectsByDatabase = [:]
         objects = []
         cachedColumnsByTable = [:]
         tabs = []
         selectedTabID = nil
     }
 
-    func switchDatabase(to databaseName: String) async {
+    func toggleMountedDatabase(_ databaseName: String) async {
         guard var profile = activeProfile else { return }
-        guard profile.databaseName != databaseName else { return }
-        profile.databaseName = databaseName
-        await connect(to: profile)
+        if let idx = activeDatabases.firstIndex(of: databaseName) {
+            activeDatabases.remove(at: idx)
+            objectsByDatabase.removeValue(forKey: databaseName)
+            if profile.kind == .postgresql, let conn = connectionsByDatabase.removeValue(forKey: databaseName) {
+                if let active = activeConnection, ObjectIdentifier(active as AnyObject) != ObjectIdentifier(conn as AnyObject) {
+                    await conn.close()
+                }
+            }
+        } else {
+            activeDatabases.append(databaseName)
+        }
+        profile.selectedDatabases = activeDatabases
+        profile.databaseName = activeDatabases.first
+        profile.updatedAt = Date()
+        activeProfile = profile
+        await saveProfile(profile, password: nil)
+        await refreshSchema()
     }
 
     func refreshSchema() async {
-        guard let conn = activeConnection else { return }
+        guard let primaryConn = activeConnection, let profile = activeProfile else { return }
         isLoadingSchema = true
         defer { isLoadingSchema = false }
 
         do {
-            let fetched = try await conn.listObjects(database: activeProfile?.databaseName)
-            objects = fetched
-            cachedColumnsByTable = (try? await conn.listAllColumns(database: activeProfile?.databaseName)) ?? [:]
+            if profile.kind.isFileBased {
+                let fetched = try await primaryConn.listObjects(database: nil)
+                objectsByDatabase = ["main": fetched]
+                objects = fetched
+                cachedColumnsByTable = (try? await primaryConn.listAllColumns(database: nil)) ?? [:]
+                return
+            }
+
+            let targetDBs = activeDatabases.isEmpty ? (profile.effectiveDatabases.isEmpty ? [] : profile.effectiveDatabases) : activeDatabases
+            var mergedObjects: [DatabaseObjectSummary] = []
+            var newByDB: [String: [DatabaseObjectSummary]] = [:]
+            var newColumnCache: [String: [ColumnMetadata]] = [:]
+            let password = try? secretStore.getSecret(forKey: profile.id.uuidString)
+
+            for db in targetDBs {
+                let dbConn: any DatabaseConnection
+                if profile.kind == .postgresql {
+                    if let existing = connectionsByDatabase[db] {
+                        dbConn = existing
+                    } else if profile.databaseName == db {
+                        connectionsByDatabase[db] = primaryConn
+                        dbConn = primaryConn
+                    } else {
+                        var subProfile = profile
+                        subProfile.databaseName = db
+                        subProfile.selectedDatabases = [db]
+                        let opened = try await postgresDriver.connect(profile: subProfile, password: password)
+                        connectionsByDatabase[db] = opened
+                        dbConn = opened
+                    }
+                } else {
+                    dbConn = primaryConn
+                }
+
+                let dbObjects = try await dbConn.listObjects(database: db)
+                newByDB[db] = dbObjects
+                mergedObjects.append(contentsOf: dbObjects)
+
+                if let colsMap = try? await dbConn.listAllColumns(database: db) {
+                    for (tbl, cols) in colsMap {
+                        newColumnCache[tbl] = cols
+                        if targetDBs.count > 1 {
+                            newColumnCache["\(db).\(tbl)"] = cols
+                        }
+                    }
+                }
+            }
+
+            objectsByDatabase = newByDB
+            objects = mergedObjects
+            cachedColumnsByTable = newColumnCache
         } catch {
             AppLogger.shared.error("AppState", "refreshSchema failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
     }
 
-    func openTableData(_ tableName: String) {
+    func openTableData(_ tableName: String, database: String? = nil) {
+        let resolvedDB = database ?? activeDatabases.first ?? activeProfile?.databaseName
         if let existing = tabs.first(where: {
-            if case .tableData(_, let name) = $0 { return name == tableName }
+            if case .tableData(_, let db, let name) = $0 {
+                return name == tableName && db == resolvedDB
+            }
             return false
         }) {
             selectedTabID = existing.id
             return
         }
-        let tab = WorkspaceTabKind.tableData(id: UUID(), tableName: tableName)
+        let tab = WorkspaceTabKind.tableData(id: UUID(), database: resolvedDB, tableName: tableName)
         tabs.append(tab)
         selectedTabID = tab.id
     }
 
-    func openTableStructure(_ tableName: String) {
+    func openTableStructure(_ tableName: String, database: String? = nil) {
+        let resolvedDB = database ?? activeDatabases.first ?? activeProfile?.databaseName
         if let existing = tabs.first(where: {
-            if case .tableStructure(_, let name) = $0 { return name == tableName }
+            if case .tableStructure(_, let db, let name) = $0 {
+                return name == tableName && db == resolvedDB
+            }
             return false
         }) {
             selectedTabID = existing.id
             return
         }
-        let tab = WorkspaceTabKind.tableStructure(id: UUID(), tableName: tableName)
+        let tab = WorkspaceTabKind.tableStructure(id: UUID(), database: resolvedDB, tableName: tableName)
         tabs.append(tab)
         selectedTabID = tab.id
     }
 
-    func openNewSQLConsole(initialTitle: String? = nil, initialSQL: String? = nil) {
+    func openNewSQLConsole(database: String? = nil, initialTitle: String? = nil, initialSQL: String? = nil) {
         let id = UUID()
+        let resolvedDB = database ?? activeDatabases.first ?? activeProfile?.databaseName
         let title = initialTitle ?? "Query \(consoleCounter)"
         consoleCounter += 1
         if let initialSQL {
             initialSQLByConsoleID[id] = initialSQL
         }
-        let tab = WorkspaceTabKind.sqlConsole(id: id, title: title)
+        let tab = WorkspaceTabKind.sqlConsole(id: id, database: resolvedDB, title: title)
         tabs.append(tab)
         selectedTabID = tab.id
     }
@@ -340,15 +477,16 @@ final class AppState {
         closeTab(selectedTabID)
     }
 
-    func openERDiagram() {
+    func openERDiagram(database: String? = nil) {
+        let resolvedDB = database ?? activeDatabases.first ?? activeProfile?.databaseName
         if let existing = tabs.first(where: {
-            if case .erDiagram = $0 { return true }
+            if case .erDiagram(_, let db) = $0 { return db == resolvedDB }
             return false
         }) {
             selectedTabID = existing.id
             return
         }
-        let tab = WorkspaceTabKind.erDiagram(id: UUID())
+        let tab = WorkspaceTabKind.erDiagram(id: UUID(), database: resolvedDB)
         tabs.append(tab)
         selectedTabID = tab.id
     }

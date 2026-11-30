@@ -4,6 +4,7 @@ import TableForgeCore
 
 struct TableStructureView: View {
     @Environment(AppState.self) private var appState
+    let database: String?
     let tableName: String
 
     @State private var structure: TableStructure?
@@ -43,7 +44,7 @@ struct TableStructureView: View {
                 }
 
                 Button {
-                    appState.openTableData(tableName)
+                    appState.openTableData(tableName, database: database)
                 } label: {
                     Label("Open Data", systemImage: "tablecells")
                 }
@@ -245,11 +246,11 @@ struct TableStructureView: View {
     }
 
     private func loadStructure() async {
-        guard let conn = appState.activeConnection else { return }
+        guard let conn = appState.connection(for: database) else { return }
         errorMessage = nil
         do {
             structure = try await conn.describeTable(
-                database: appState.activeProfile?.databaseName,
+                database: database,
                 table: tableName
             )
         } catch {
@@ -258,12 +259,12 @@ struct TableStructureView: View {
     }
 
     private func previewOrExecuteAlter(_ operations: [TableAlterOperation]) async {
-        guard let conn = appState.activeConnection,
+        guard let conn = appState.connection(for: database),
               let kind = appState.activeProfile?.kind else { return }
         do {
             let sqls = try TableAlterSQLBuilder.buildSQL(
                 table: tableName,
-                schema: (kind == .sqlite) ? nil : appState.activeProfile?.databaseName,
+                schema: (kind == .mysql) ? database : nil,
                 operations: operations,
                 dialect: conn.dialect,
                 kind: kind
@@ -275,7 +276,7 @@ struct TableStructureView: View {
     }
 
     private func executeAlterSQL(_ sql: String) async {
-        guard let conn = appState.activeConnection else { return }
+        guard let conn = appState.connection(for: database) else { return }
         errorMessage = nil
         do {
             let statements = SQLStatementSplitter.split(sql)

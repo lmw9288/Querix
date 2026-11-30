@@ -5,9 +5,8 @@ import TableForgeCore
 struct SchemaSidebarView: View {
     @Environment(AppState.self) private var appState
 
-    @State private var tablesExpanded = true
-    @State private var viewsExpanded = true
-    @State private var indexesExpanded = false
+    @State private var expandedDatabases: Set<String> = []
+    @State private var showManageDBsPopover: Bool = false
 
     var body: some View {
         @Bindable var state = appState
@@ -36,28 +35,18 @@ struct SchemaSidebarView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    if !appState.availableDatabases.isEmpty && !profile.kind.isFileBased {
-                        Menu {
-                            ForEach(appState.availableDatabases, id: \.self) { dbName in
-                                Button {
-                                    Task { await appState.switchDatabase(to: dbName) }
-                                } label: {
-                                    HStack {
-                                        Text(dbName)
-                                        if dbName == profile.databaseName {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                            }
+                    if !profile.kind.isFileBased && !appState.availableDatabases.isEmpty {
+                        Button {
+                            showManageDBsPopover.toggle()
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "cylinder")
+                                Image(systemName: "cylinder.split.1x2")
                                     .font(.caption2)
-                                Text(profile.databaseName ?? "Select Database")
+                                Text(databaseSummaryText)
                                     .font(.caption)
+                                    .lineLimit(1)
                                 Spacer()
-                                Image(systemName: "chevron.up.chevron.down")
+                                Image(systemName: "checklist")
                                     .font(.caption2)
                             }
                             .padding(.horizontal, 8)
@@ -65,7 +54,10 @@ struct SchemaSidebarView: View {
                             .background(Color(nsColor: .controlBackgroundColor))
                             .clipShape(RoundedRectangle(cornerRadius: 5))
                         }
-                        .menuStyle(.borderlessButton)
+                        .buttonStyle(.plain)
+                        .popover(isPresented: $showManageDBsPopover, arrowEdge: .bottom) {
+                            manageDatabasesPopover
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -96,46 +88,160 @@ struct SchemaSidebarView: View {
                 Divider()
 
                 List {
-                    DisclosureGroup(isExpanded: $tablesExpanded) {
-                        ForEach(appState.filteredTables) { item in
-                            objectRow(item, icon: "tablecells", allowStructure: true)
-                        }
-                    } label: {
-                        Label("Tables (\(appState.filteredTables.count))", systemImage: "folder")
-                            .font(.caption.weight(.semibold))
+                    if appState.activeDatabases.isEmpty {
+                        Text("Select one or more databases above to browse tables.")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                    }
-
-                    DisclosureGroup(isExpanded: $viewsExpanded) {
-                        ForEach(appState.filteredViews) { item in
-                            objectRow(item, icon: "eye", allowStructure: true)
+                            .padding(.vertical, 8)
+                    } else if profile.kind.isFileBased || appState.activeDatabases.count == 1 {
+                        let singleDB = appState.activeDatabases.first
+                        databaseObjectGroups(database: singleDB)
+                    } else {
+                        ForEach(appState.activeDatabases, id: \.self) { dbName in
+                            DisclosureGroup(
+                                isExpanded: Binding(
+                                    get: { expandedDatabases.contains(dbName) },
+                                    set: { isOpen in
+                                        if isOpen { expandedDatabases.insert(dbName) }
+                                        else { expandedDatabases.remove(dbName) }
+                                    }
+                                )
+                            ) {
+                                databaseObjectGroups(database: dbName)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "cylinder.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(dbName)
+                                        .font(.callout.weight(.semibold))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    let count = appState.filteredObjects(for: dbName, kind: .table).count
+                                    Text("\(count)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .contextMenu {
+                                    Button("New SQL Tab for \(dbName)") {
+                                        appState.openNewSQLConsole(database: dbName)
+                                    }
+                                    Button("ER Diagram for \(dbName)") {
+                                        appState.openERDiagram(database: dbName)
+                                    }
+                                    Divider()
+                                    Button("Hide from Sidebar") {
+                                        Task { await appState.toggleMountedDatabase(dbName) }
+                                    }
+                                }
+                            }
                         }
-                    } label: {
-                        Label("Views (\(appState.filteredViews.count))", systemImage: "folder")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    DisclosureGroup(isExpanded: $indexesExpanded) {
-                        ForEach(appState.filteredIndexes) { item in
-                            objectRow(item, icon: "bolt.horizontal", allowStructure: false)
-                        }
-                    } label: {
-                        Label("Indexes (\(appState.filteredIndexes.count))", systemImage: "folder")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
                     }
                 }
                 .listStyle(.sidebar)
+                .onChange(of: appState.activeDatabases) { _, newDBs in
+                    for db in newDBs {
+                        expandedDatabases.insert(db)
+                    }
+                }
+                .onAppear {
+                    for db in appState.activeDatabases {
+                        expandedDatabases.insert(db)
+                    }
+                }
             } else {
                 savedConnectionsSidebar
             }
         }
-        .frame(minWidth: 230)
+        .frame(minWidth: 240)
+    }
+
+    private var databaseSummaryText: String {
+        if appState.activeDatabases.isEmpty {
+            return "Select Databases..."
+        }
+        if appState.activeDatabases.count == 1 {
+            return appState.activeDatabases[0]
+        }
+        return "\(appState.activeDatabases.count) DBs mounted"
+    }
+
+    private var manageDatabasesPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Mounted Databases")
+                    .font(.headline)
+                Spacer()
+                Text("\(appState.activeDatabases.count) active")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding([.top, .horizontal], 12)
+
+            Divider()
+
+            List(appState.availableDatabases, id: \.self) { db in
+                let isSelected = appState.activeDatabases.contains(db)
+                HStack(spacing: 8) {
+                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    Text(db)
+                        .font(.system(.callout, design: .monospaced))
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    Task { await appState.toggleMountedDatabase(db) }
+                }
+            }
+            .listStyle(.plain)
+        }
+        .frame(width: 280, height: 320)
     }
 
     @ViewBuilder
-    private func objectRow(_ item: DatabaseObjectSummary, icon: String, allowStructure: Bool) -> some View {
+    private func databaseObjectGroups(database: String?) -> some View {
+        let tables = appState.filteredObjects(for: database, kind: .table)
+        let views = appState.filteredObjects(for: database, kind: .view)
+        let indexes = appState.filteredObjects(for: database, kind: .index)
+
+        Section {
+            ForEach(tables) { item in
+                objectRow(item, database: database, icon: "tablecells", allowStructure: true)
+            }
+        } header: {
+            Label("Tables (\(tables.count))", systemImage: "folder")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+
+        if !views.isEmpty {
+            Section {
+                ForEach(views) { item in
+                    objectRow(item, database: database, icon: "eye", allowStructure: true)
+                }
+            } header: {
+                Label("Views (\(views.count))", systemImage: "folder")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        if !indexes.isEmpty {
+            Section {
+                ForEach(indexes) { item in
+                    objectRow(item, database: database, icon: "bolt.horizontal", allowStructure: false)
+                }
+            } header: {
+                Label("Indexes (\(indexes.count))", systemImage: "folder")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func objectRow(_ item: DatabaseObjectSummary, database: String?, icon: String, allowStructure: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: icon)
                 .foregroundStyle(.secondary)
@@ -148,25 +254,32 @@ struct SchemaSidebarView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             if item.kind == .table || item.kind == .view {
-                appState.openTableData(item.name)
+                appState.openTableData(item.name, database: database)
             }
         }
         .contextMenu {
             if item.kind == .table || item.kind == .view {
                 Button("Open Data") {
-                    appState.openTableData(item.name)
+                    appState.openTableData(item.name, database: database)
                 }
                 Button("New SELECT Query") {
-                    let quoted = appState.activeConnection?.dialect.quoteIdentifier(item.name) ?? "\"\(item.name)\""
+                    let conn = appState.connection(for: database)
+                    let qualified: String
+                    if let conn, let db = database, appState.activeProfile?.kind == .mysql {
+                        qualified = conn.dialect.qualifiedTableName(table: item.name, schema: db)
+                    } else {
+                        qualified = conn?.dialect.quoteIdentifier(item.name) ?? "\"\(item.name)\""
+                    }
                     appState.openNewSQLConsole(
+                        database: database,
                         initialTitle: "SELECT \(item.name)",
-                        initialSQL: "SELECT * FROM \(quoted) LIMIT 100;"
+                        initialSQL: "SELECT * FROM \(qualified) LIMIT 100;"
                     )
                 }
             }
             if allowStructure {
                 Button("View Structure & DDL") {
-                    appState.openTableStructure(item.name)
+                    appState.openTableStructure(item.name, database: database)
                 }
             }
             Divider()

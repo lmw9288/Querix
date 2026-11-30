@@ -153,7 +153,7 @@ struct WorkspaceView: View {
                         Image(systemName: tab.iconName)
                             .font(.caption)
                             .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                        Text(tab.title)
+                        Text(tab.displayTitle(showDatabasePrefix: appState.activeDatabases.count > 1))
                             .font(.callout)
                             .lineLimit(1)
                         Button {
@@ -186,17 +186,21 @@ struct WorkspaceView: View {
         if let selectedID = appState.selectedTabID,
            let tab = appState.tabs.first(where: { $0.id == selectedID }) {
             switch tab {
-            case .tableData(_, let tableName):
-                TableDataView(tableName: tableName)
+            case .tableData(_, let database, let tableName):
+                TableDataView(
+                    database: database,
+                    tableName: tableName,
+                    isMySQLMultiDB: appState.activeProfile?.kind == .mysql
+                )
+                .id(tab.id)
+            case .tableStructure(_, let database, let tableName):
+                TableStructureView(database: database, tableName: tableName)
                     .id(tab.id)
-            case .tableStructure(_, let tableName):
-                TableStructureView(tableName: tableName)
+            case .sqlConsole(let id, let database, _):
+                SQLConsoleView(consoleID: id, database: database)
                     .id(tab.id)
-            case .sqlConsole(let id, _):
-                SQLConsoleView(consoleID: id)
-                    .id(tab.id)
-            case .erDiagram:
-                ERDiagramView()
+            case .erDiagram(_, let database):
+                ERDiagramView(database: database)
                     .id(tab.id)
             }
         } else {

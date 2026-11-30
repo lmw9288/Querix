@@ -3,6 +3,7 @@ import TableForgeCore
 
 struct ERDiagramView: View {
     @Environment(AppState.self) private var appState
+    let database: String?
 
     @State private var structures: [TableStructure] = []
     @State private var positions: [String: CGPoint] = [:]
@@ -152,7 +153,7 @@ struct ERDiagramView: View {
                     .lineLimit(1)
                 Spacer()
                 Button {
-                    appState.openTableData(table.name)
+                    appState.openTableData(table.name, database: database)
                 } label: {
                     Image(systemName: "arrow.up.right.square")
                         .font(.caption)
@@ -236,16 +237,17 @@ struct ERDiagramView: View {
     }
 
     private func loadDiagram() async {
-        guard let conn = appState.activeConnection else { return }
+        guard let conn = appState.connection(for: database) else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
         do {
-            let tableObjects = appState.objects.filter { $0.kind == .table }
+            let sourceObjects = database.flatMap { appState.objectsByDatabase[$0] } ?? appState.objects
+            let tableObjects = sourceObjects.filter { $0.kind == .table }
             var loaded: [TableStructure] = []
             for obj in tableObjects.prefix(30) {
-                if let desc = try? await conn.describeTable(database: appState.activeProfile?.databaseName, table: obj.name) {
+                if let desc = try? await conn.describeTable(database: database, table: obj.name) {
                     loaded.append(desc)
                 }
             }

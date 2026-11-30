@@ -5,6 +5,7 @@ import TableForgeCore
 
 struct TableDataView: View {
     @Environment(AppState.self) private var appState
+    let database: String?
     let tableName: String
 
     @State private var result: QueryResult?
@@ -27,9 +28,15 @@ struct TableDataView: View {
     @State private var selectedRowIndex: Int?
     @State private var showRowInspector: Bool = false
 
-    init(tableName: String) {
+    init(database: String?, tableName: String, isMySQLMultiDB: Bool = false) {
+        self.database = database
         self.tableName = tableName
-        _pendingChanges = State(initialValue: PendingChangeSet(table: tableName))
+        _pendingChanges = State(
+            initialValue: PendingChangeSet(
+                table: tableName,
+                schema: isMySQLMultiDB ? database : nil
+            )
+        )
     }
 
     var body: some View {
@@ -178,7 +185,7 @@ struct TableDataView: View {
             .help("Inspect & Pretty-Print Selected Row")
 
             Button {
-                appState.openTableStructure(tableName)
+                appState.openTableStructure(tableName, database: database)
             } label: {
                 Label("Structure", systemImage: "list.bullet.rectangle")
             }
@@ -309,14 +316,14 @@ struct TableDataView: View {
     }
 
     private func loadData() async {
-        guard let conn = appState.activeConnection else { return }
+        guard let conn = appState.connection(for: database) else { return }
         isLoading = true
         localError = nil
         defer { isLoading = false }
 
         do {
             let fetched = try await conn.fetchTableData(
-                database: appState.activeProfile?.databaseName,
+                database: database,
                 table: tableName,
                 page: PageRequest(offset: pageIndex * pageSize, limit: pageSize),
                 sort: sortOrder,
@@ -396,7 +403,7 @@ struct TableDataView: View {
     }
 
     private func preparePreviewSQL() {
-        guard let conn = appState.activeConnection else { return }
+        guard let conn = appState.connection(for: database) else { return }
         do {
             let statements = try pendingChanges.buildSQLStatements(dialect: conn.dialect)
             previewSQLText = (["BEGIN TRANSACTION;"] + statements + ["COMMIT;"]).joined(separator: "\n")
@@ -407,7 +414,7 @@ struct TableDataView: View {
     }
 
     private func commitPendingChanges() async {
-        guard let conn = appState.activeConnection else { return }
+        guard let conn = appState.connection(for: database) else { return }
         do {
             let statements = try pendingChanges.buildSQLStatements(dialect: conn.dialect)
             guard !statements.isEmpty else { return }
@@ -420,7 +427,7 @@ struct TableDataView: View {
     }
 
     private func exportResult(format: ExportFormat) {
-        guard let result, let conn = appState.activeConnection else { return }
+        guard let result, let conn = appState.connection(for: database) else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(tableName).\(format.fileExtension)"
         if panel.runModal() == .OK, let url = panel.url {

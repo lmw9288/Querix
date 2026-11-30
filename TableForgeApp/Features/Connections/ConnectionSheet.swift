@@ -15,7 +15,8 @@ struct ConnectionSheet: View {
     @State private var filePath: String = ""
     @State private var host: String = "localhost"
     @State private var port: String = "5432"
-    @State private var databaseName: String = ""
+    @State private var selectedDatabases: [String] = []
+    @State private var manualDatabaseInput: String = ""
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var useSSL: Bool = false
@@ -31,7 +32,6 @@ struct ConnectionSheet: View {
     @State private var isTesting: Bool = false
     @State private var availableDatabases: [String] = []
     @State private var isFetchingDatabases: Bool = false
-    @State private var showManualDatabaseEntry: Bool = false
 
     init(existingProfile: ConnectionProfile? = nil) {
         self.existingProfile = existingProfile
@@ -43,7 +43,7 @@ struct ConnectionSheet: View {
             _filePath = State(initialValue: p.filePath ?? "")
             _host = State(initialValue: p.host ?? "localhost")
             _port = State(initialValue: p.port.map(String.init) ?? "")
-            _databaseName = State(initialValue: p.databaseName ?? "")
+            _selectedDatabases = State(initialValue: p.effectiveDatabases)
             _username = State(initialValue: p.username ?? "")
             _useSSL = State(initialValue: p.useSSL)
             _useSSHTunnel = State(initialValue: p.sshTunnel?.isEnabled ?? false)
@@ -81,7 +81,7 @@ struct ConnectionSheet: View {
                             port = String(defaultPort)
                         }
                         availableDatabases = []
-                        databaseName = ""
+                        selectedDatabases = []
                         testResultMessage = nil
                     }
 
@@ -109,44 +109,76 @@ struct ConnectionSheet: View {
                         TextField("Port", text: $port)
                         TextField("Username", text: $username)
                         SecureField("Password (Saved in Encrypted Vault)", text: $password)
+                        Toggle("Require SSL/TLS", isOn: $useSSL)
+                    }
 
+                    Section("Databases (Optional • Multi-Select)") {
                         HStack(spacing: 8) {
-                            if showManualDatabaseEntry {
-                                TextField("Database (Optional)", text: $databaseName)
-                                Button("List") {
-                                    showManualDatabaseEntry = false
-                                }
-                            } else {
-                                Picker("Database", selection: $databaseName) {
-                                    Text("Default (Optional)").tag("")
-                                    ForEach(selectableDatabases, id: \.self) { db in
-                                        Text(db).tag(db)
-                                    }
-                                }
-                            }
-
+                            Text(selectedDatabases.isEmpty ? "None selected (browse all after connect)" : "\(selectedDatabases.count) selected: \(selectedDatabases.joined(separator: ", "))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                            Spacer()
                             Button {
                                 Task { await fetchDatabaseList() }
                             } label: {
                                 if isFetchingDatabases {
                                     ProgressView().controlSize(.small)
                                 } else {
-                                    Label("Fetch", systemImage: "arrow.clockwise")
+                                    Label("Fetch Databases", systemImage: "arrow.clockwise")
                                 }
                             }
                             .disabled(isFetchingDatabases || !canSubmit)
-                            .help("Fetch available databases from server")
-
-                            Button {
-                                showManualDatabaseEntry.toggle()
-                            } label: {
-                                Image(systemName: showManualDatabaseEntry ? "list.bullet" : "pencil")
-                            }
-                            .buttonStyle(.borderless)
-                            .help(showManualDatabaseEntry ? "Switch to Dropdown" : "Enter Manually")
                         }
 
-                        Toggle("Require SSL/TLS", isOn: $useSSL)
+                        if !selectableDatabases.isEmpty {
+                            HStack {
+                                Button("Select User DBs") {
+                                    selectedDatabases = selectableDatabases.filter {
+                                        !["information_schema", "mysql", "performance_schema", "sys", "template0", "template1"].contains($0.lowercased())
+                                    }
+                                }
+                                .controlSize(.small)
+                                Button("Clear") {
+                                    selectedDatabases = []
+                                }
+                                .controlSize(.small)
+                                Spacer()
+                            }
+
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach(selectableDatabases, id: \.self) { db in
+                                        let isChecked = selectedDatabases.contains(db)
+                                        HStack(spacing: 8) {
+                                            Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                                                .foregroundStyle(isChecked ? Color.accentColor : .secondary)
+                                            Text(db)
+                                                .font(.system(.callout, design: .monospaced))
+                                            Spacer()
+                                        }
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
+                                            toggleDatabaseSelection(db)
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .frame(maxHeight: 130)
+                        }
+
+                        HStack(spacing: 6) {
+                            TextField("Optional: add DB name manually...", text: $manualDatabaseInput)
+                            Button("Add") {
+                                let trimmed = manualDatabaseInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !trimmed.isEmpty && !selectedDatabases.contains(trimmed) {
+                                    selectedDatabases.append(trimmed)
+                                }
+                                manualDatabaseInput = ""
+                            }
+                            .disabled(manualDatabaseInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
                     }
 
                     Section("SSH Tunnel") {
@@ -260,7 +292,8 @@ struct ConnectionSheet: View {
             filePath: kind.isFileBased ? filePath.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             host: kind.isFileBased ? nil : host.trimmingCharacters(in: .whitespacesAndNewlines),
             port: Int(port),
-            databaseName: databaseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : databaseName.trimmingCharacters(in: .whitespacesAndNewlines),
+            databaseName: kind.isFileBased ? nil : selectedDatabases.first,
+            selectedDatabases: kind.isFileBased ? [] : selectedDatabases,
             username: username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : username.trimmingCharacters(in: .whitespacesAndNewlines),
             useSSL: useSSL,
             sshTunnel: tunnelConfig,
@@ -271,11 +304,19 @@ struct ConnectionSheet: View {
     }
 
     private var selectableDatabases: [String] {
-        var set = availableDatabases
-        if !databaseName.isEmpty && !set.contains(databaseName) {
-            set.insert(databaseName, at: 0)
+        var list = availableDatabases
+        for db in selectedDatabases where !list.contains(db) {
+            list.append(db)
         }
-        return set
+        return list
+    }
+
+    private func toggleDatabaseSelection(_ db: String) {
+        if let idx = selectedDatabases.firstIndex(of: db) {
+            selectedDatabases.remove(at: idx)
+        } else {
+            selectedDatabases.append(db)
+        }
     }
 
     private func runTest() async {
@@ -325,7 +366,6 @@ struct ConnectionSheet: View {
         switch result {
         case .success(let dbs):
             availableDatabases = dbs
-            showManualDatabaseEntry = false
             testSucceeded = true
             testResultMessage = "Loaded \(dbs.count) database(s)."
         case .failure(let error):

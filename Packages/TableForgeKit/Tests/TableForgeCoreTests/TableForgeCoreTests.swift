@@ -198,4 +198,27 @@ struct TableForgeCoreTests {
         let extracted = SQLFormatter.statementAtCursor(in: script, utf16Offset: cursorInSecond)
         #expect(extracted == "SELECT * FROM users WHERE name = 'a;b'")
     }
+
+    @Test("ConnectionProfile decodes legacy single database and supports multi-database selection")
+    func multiDatabaseProfileCoding() throws {
+        let legacyJSON = """
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "name": "Legacy MySQL",
+          "kind": "mysql",
+          "databaseName": "app_db"
+        }
+        """
+        let decoded = try JSONDecoder().decode(ConnectionProfile.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.effectiveDatabases == ["app_db"])
+
+        let multi = ConnectionProfile(
+            name: "Multi MySQL",
+            kind: .mysql,
+            selectedDatabases: ["db1", "db2", "db1"]
+        )
+        #expect(multi.effectiveDatabases == ["db1", "db2"])
+        #expect(multi.databaseName == "db1")
+        #expect(multi.subtitle.contains("(2 DBs)"))
+    }
 }

@@ -10,8 +10,8 @@ struct QuickOpenPalette: View {
     @FocusState private var isSearchFocused: Bool
 
     private enum ActionTarget {
-        case openTableData(String)
-        case openTableStructure(String)
+        case openTableData(database: String?, name: String)
+        case openTableStructure(database: String?, name: String)
         case newSQLConsole
         case erDiagram
         case viewLogs
@@ -125,27 +125,34 @@ struct QuickOpenPalette: View {
         var list: [PaletteItem] = []
 
         if appState.activeConnection != nil {
-            for obj in appState.objects where obj.kind == .table || obj.kind == .view {
-                list.append(
-                    PaletteItem(
-                        id: "data.\(obj.id)",
-                        title: obj.name,
-                        subtitle: obj.kind == .table ? "Open Table Data" : "Open View Data",
-                        icon: obj.kind == .table ? "tablecells" : "eye",
-                        target: .openTableData(obj.name)
+            let dbList: [String?] = appState.activeDatabases.isEmpty ? [nil] : appState.activeDatabases.map { Optional($0) }
+            let multiDB = appState.activeDatabases.count > 1
+
+            for db in dbList {
+                let objs = db.flatMap { appState.objectsByDatabase[$0] } ?? appState.objects
+                let prefix = (multiDB && db != nil) ? "\(db!)." : ""
+                for obj in objs where obj.kind == .table || obj.kind == .view {
+                    list.append(
+                        PaletteItem(
+                            id: "data.\(db ?? "default").\(obj.id)",
+                            title: "\(prefix)\(obj.name)",
+                            subtitle: obj.kind == .table ? "Open Table Data" : "Open View Data",
+                            icon: obj.kind == .table ? "tablecells" : "eye",
+                            target: .openTableData(database: db, name: obj.name)
+                        )
                     )
-                )
-            }
-            for obj in appState.objects where obj.kind == .table {
-                list.append(
-                    PaletteItem(
-                        id: "struct.\(obj.id)",
-                        title: "\(obj.name) — Structure & DDL",
-                        subtitle: "Inspect columns, indexes, foreign keys, ALTER TABLE",
-                        icon: "list.bullet.rectangle",
-                        target: .openTableStructure(obj.name)
+                }
+                for obj in objs where obj.kind == .table {
+                    list.append(
+                        PaletteItem(
+                            id: "struct.\(db ?? "default").\(obj.id)",
+                            title: "\(prefix)\(obj.name) — Structure & DDL",
+                            subtitle: "Inspect columns, indexes, foreign keys, ALTER TABLE",
+                            icon: "list.bullet.rectangle",
+                            target: .openTableStructure(database: db, name: obj.name)
+                        )
                     )
-                )
+                }
             }
             list.append(
                 PaletteItem(
@@ -205,10 +212,10 @@ struct QuickOpenPalette: View {
     private func execute(_ item: PaletteItem) {
         dismiss()
         switch item.target {
-        case .openTableData(let name):
-            appState.openTableData(name)
-        case .openTableStructure(let name):
-            appState.openTableStructure(name)
+        case .openTableData(let db, let name):
+            appState.openTableData(name, database: db)
+        case .openTableStructure(let db, let name):
+            appState.openTableStructure(name, database: db)
         case .newSQLConsole:
             appState.openNewSQLConsole()
         case .erDiagram:
