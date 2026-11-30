@@ -4,7 +4,51 @@ import TableForgeCore
 public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
     public init() {}
 
+    static func shouldOmitTemperatureProactively(model: String) -> Bool {
+        let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let bare = lower.split(separator: "/").last.map(String.init) ?? lower
+        return lower == "copilot/auto"
+            || bare == "auto"
+            || bare.hasPrefix("o1")
+            || bare.hasPrefix("o3")
+            || bare.hasPrefix("o4")
+            || bare.hasPrefix("gpt-5")
+    }
+
     public func complete(
+        request: AgentChatRequest,
+        profile: AIModelProfile,
+        apiKey: String?
+    ) async throws -> AgentChatChoice {
+        let initialRequest: AgentChatRequest
+        if request.temperature != nil && Self.shouldOmitTemperatureProactively(model: request.model) {
+            initialRequest = AgentChatRequest(
+                model: request.model,
+                messages: request.messages,
+                tools: request.tools,
+                temperature: nil
+            )
+        } else {
+            initialRequest = request
+        }
+
+        do {
+            return try await performComplete(request: initialRequest, profile: profile, apiKey: apiKey)
+        } catch AIServiceError.httpError(let statusCode, let body)
+            where initialRequest.temperature != nil
+                && (statusCode == 400 || statusCode == 422)
+                && body.lowercased().contains("temperature") {
+            let fallbackRequest = AgentChatRequest(
+                model: initialRequest.model,
+                messages: initialRequest.messages,
+                tools: initialRequest.tools,
+                temperature: nil
+            )
+            return try await performComplete(request: fallbackRequest, profile: profile, apiKey: apiKey)
+        }
+    }
+
+    private func performComplete(
         request: AgentChatRequest,
         profile: AIModelProfile,
         apiKey: String?
@@ -146,9 +190,11 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
         var payload: [String: Any] = [
             "model": request.model,
             "max_tokens": 4096,
-            "temperature": request.temperature,
             "messages": anthropicMessages
         ]
+        if let temp = request.temperature {
+            payload["temperature"] = temp
+        }
         if !systemPrompts.isEmpty {
             payload["system"] = systemPrompts
         }

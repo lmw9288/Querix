@@ -234,6 +234,28 @@ struct AIAssistantTests {
         #expect(choice.toolCalls[0].function.name == "describe_table")
         #expect(choice.toolCalls[0].function.arguments.contains("orders"))
     }
+
+    @Test("Omits unsupported temperature for copilot/auto and reasoning models")
+    func omitsTemperatureWhenNilOrAutoModel() throws {
+        #expect(URLSessionAgentTransport.shouldOmitTemperatureProactively(model: "copilot/auto"))
+        #expect(URLSessionAgentTransport.shouldOmitTemperatureProactively(model: "o3-mini"))
+        #expect(URLSessionAgentTransport.shouldOmitTemperatureProactively(model: "gpt-5"))
+        #expect(!URLSessionAgentTransport.shouldOmitTemperatureProactively(model: "gpt-4o"))
+
+        let req = AgentChatRequest(
+            model: "copilot/auto",
+            messages: [AgentWireMessage(role: "user", content: "SELECT 1")],
+            tools: nil,
+            temperature: nil
+        )
+        let encoded = try JSONEncoder().encode(req)
+        let json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(json["temperature"] == nil)
+
+        let anthEncoded = try URLSessionAgentTransport.encodeAnthropicRequest(from: req)
+        let anthJson = try #require(try JSONSerialization.jsonObject(with: anthEncoded) as? [String: Any])
+        #expect(anthJson["temperature"] == nil)
+    }
 }
 
 private actor ScriptedAgentTransport: AgentChatTransport {
