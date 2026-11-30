@@ -1,4 +1,11 @@
 import SwiftUI
+import AppKit
+
+final class TableForgeAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
 
 private struct ActiveAppStateFocusedKey: FocusedValueKey {
     typealias Value = AppState
@@ -23,6 +30,7 @@ private struct WorkspaceWindowRoot: View {
 }
 
 struct TableForgeApp: App {
+    @NSApplicationDelegateAdaptor(TableForgeAppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.activeAppState) private var focusedAppState
     @State private var fallbackAppState = AppState()
