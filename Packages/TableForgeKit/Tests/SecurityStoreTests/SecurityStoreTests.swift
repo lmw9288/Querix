@@ -50,4 +50,29 @@ struct SecurityStoreTests {
         try secrets.deleteSecret(forKey: "conn-1")
         #expect(try secrets.getSecret(forKey: "conn-1") == nil)
     }
+
+    @Test("VaultSecretStore encrypts, persists across instances, and deletes cleanly")
+    func vaultSecretStorePersistence() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tableforge_vault_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let writer = VaultSecretStore(baseDirectory: tempDir)
+        try writer.setSecret("my-db-pass!", forKey: "conn-42")
+        try writer.setSecret("sk-test-key", forKey: "ai.api_key")
+
+        // Verify ciphertext on disk does not contain plaintext password
+        let rawVault = try Data(contentsOf: tempDir.appendingPathComponent("secrets.vault"))
+        #expect(!String(decoding: rawVault, as: UTF8.self).contains("my-db-pass!"))
+
+        // Verify new instance reads and decrypts cleanly
+        let reader = VaultSecretStore(baseDirectory: tempDir)
+        #expect(try reader.getSecret(forKey: "conn-42") == "my-db-pass!")
+        #expect(try reader.getSecret(forKey: "ai.api_key") == "sk-test-key")
+
+        try reader.deleteSecret(forKey: "conn-42")
+        let readerAfterDelete = VaultSecretStore(baseDirectory: tempDir)
+        #expect(try readerAfterDelete.getSecret(forKey: "conn-42") == nil)
+        #expect(try readerAfterDelete.getSecret(forKey: "ai.api_key") == "sk-test-key")
+    }
 }

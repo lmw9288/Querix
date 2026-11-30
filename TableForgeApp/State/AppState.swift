@@ -76,7 +76,7 @@ final class AppState {
     var dangerPrompt: PendingDangerPrompt?
 
     private let profileStore = ProfileStore()
-    private let secretStore: any SecretStore = KeychainSecretStore()
+    private let secretStore: any SecretStore = VaultSecretStore()
     private let aiConfigStore = AIConfigStore()
     let aiService = AIService()
     var aiConfig = AIConfiguration()
@@ -141,6 +141,10 @@ final class AppState {
 
     func loadAIApiKey() -> String? {
         try? secretStore.getSecret(forKey: "ai.api_key")
+    }
+
+    func savedPassword(for profile: ConnectionProfile) -> String? {
+        try? secretStore.getSecret(forKey: profile.id.uuidString)
     }
 
     func saveAIConfiguration(_ config: AIConfiguration, apiKey: String) async {

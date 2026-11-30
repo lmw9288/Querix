@@ -104,7 +104,7 @@ struct ConnectionSheet: View {
                         TextField("Port", text: $port)
                         TextField("Database", text: $databaseName)
                         TextField("Username", text: $username)
-                        SecureField("Password (Saved in Keychain)", text: $password)
+                        SecureField("Password (Saved in Encrypted Vault)", text: $password)
                         Toggle("Require SSL/TLS", isOn: $useSSL)
                     }
 
@@ -174,6 +174,11 @@ struct ConnectionSheet: View {
             .padding()
         }
         .frame(width: 560, height: 620)
+        .onAppear {
+            if let existingProfile, password.isEmpty {
+                password = appState.savedPassword(for: existingProfile) ?? ""
+            }
+        }
     }
 
     private var canSubmit: Bool {

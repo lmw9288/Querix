@@ -186,7 +186,7 @@ struct AISettingsSheet: View {
 
                 TextField("Chat Completions Endpoint", text: $endpointURL)
                 TextField("Model", text: $model)
-                SecureField("API Key (Optional for Ollama, stored in Keychain)", text: $apiKey)
+                SecureField("API Key (Optional for Ollama, encrypted locally)", text: $apiKey)
             }
             .formStyle(.grouped)
 

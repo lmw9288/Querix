@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import TableForgeCore
@@ -5,6 +6,7 @@ import TableForgeCore
 public enum SecurityStoreError: Error, LocalizedError, Sendable {
     case keychainError(OSStatus)
     case encodingFailed
+    case vaultCorrupted
 
     public var errorDescription: String? {
         switch self {
@@ -15,6 +17,8 @@ public enum SecurityStoreError: Error, LocalizedError, Sendable {
             return "Keychain error: \(status)"
         case .encodingFailed:
             return "Failed to encode or decode credential data."
+        case .vaultCorrupted:
+            return "Encrypted credential vault could not be decrypted."
         }
     }
 }
@@ -48,6 +52,106 @@ public final class InMemorySecretStore: SecretStore, @unchecked Sendable {
         lock.lock()
         storage.removeValue(forKey: key)
         lock.unlock()
+    }
+}
+
+/// Local AES-256-GCM encrypted credential vault stored with 0600 owner-only permissions.
+/// Avoids repeated macOS login keychain ACL password prompts across local/ad-hoc builds.
+public final class VaultSecretStore: SecretStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private let baseDirectory: URL
+    private let keyFileURL: URL
+    private let vaultFileURL: URL
+    private var cachedSecrets: [String: String]?
+
+    public init(baseDirectory: URL? = nil) {
+        let resolvedDir: URL
+        if let baseDirectory {
+            resolvedDir = baseDirectory
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            resolvedDir = appSupport.appendingPathComponent("TableForge", isDirectory: true)
+        }
+        self.baseDirectory = resolvedDir
+        self.keyFileURL = resolvedDir.appendingPathComponent(".vault.key")
+        self.vaultFileURL = resolvedDir.appendingPathComponent("secrets.vault")
+    }
+
+    public func setSecret(_ secret: String, forKey key: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var secrets = try loadSecretsLocked()
+        secrets[key] = secret
+        try saveSecretsLocked(secrets)
+        cachedSecrets = secrets
+    }
+
+    public func getSecret(forKey key: String) throws -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let secrets = try loadSecretsLocked()
+        return secrets[key]
+    }
+
+    public func deleteSecret(forKey key: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var secrets = try loadSecretsLocked()
+        if secrets.removeValue(forKey: key) != nil {
+            try saveSecretsLocked(secrets)
+            cachedSecrets = secrets
+        }
+    }
+
+    private func loadSecretsLocked() throws -> [String: String] {
+        if let cachedSecrets {
+            return cachedSecrets
+        }
+        guard FileManager.default.fileExists(atPath: vaultFileURL.path) else {
+            cachedSecrets = [:]
+            return [:]
+        }
+
+        let key = try loadOrCreateKeyLocked()
+        let sealedData = try Data(contentsOf: vaultFileURL)
+        let box = try AES.GCM.SealedBox(combined: sealedData)
+        let plaintext = try AES.GCM.open(box, using: key)
+        let decoded = try JSONDecoder().decode([String: String].self, from: plaintext)
+        cachedSecrets = decoded
+        return decoded
+    }
+
+    private func saveSecretsLocked(_ secrets: [String: String]) throws {
+        try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        let key = try loadOrCreateKeyLocked()
+        let plaintext = try JSONEncoder().encode(secrets)
+        let sealed = try AES.GCM.seal(plaintext, using: key)
+        guard let combined = sealed.combined else {
+            throw SecurityStoreError.vaultCorrupted
+        }
+        try combined.write(to: vaultFileURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: vaultFileURL.path)
+    }
+
+    private func loadOrCreateKeyLocked() throws -> SymmetricKey {
+        if FileManager.default.fileExists(atPath: keyFileURL.path) {
+            let keyData = try Data(contentsOf: keyFileURL)
+            guard keyData.count == 32 else {
+                throw SecurityStoreError.vaultCorrupted
+            }
+            return SymmetricKey(data: keyData)
+        }
+
+        try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        let key = SymmetricKey(size: .bits256)
+        let keyData = key.withUnsafeBytes { Data($0) }
+        try keyData.write(to: keyFileURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFileURL.path)
+        return key
     }
 }
 
