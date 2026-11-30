@@ -1,6 +1,6 @@
 import Foundation
 
-public enum SQLSafetyRisk: Sendable, Equatable {
+public enum SQLSafetyRisk: Sendable, Equatable, Codable {
     case safe
     case mutating(verb: String)
     case dangerousWithoutWhere(verb: String)

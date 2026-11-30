@@ -26,6 +26,8 @@ struct ConnectionSheet: View {
     @State private var sshPort: String = "22"
     @State private var sshUsername: String = ""
     @State private var sshKeyPath: String = ""
+    @State private var sshSecret: String = ""
+    @State private var sshConfigHosts: [SSHConfigHostEntry] = []
     @State private var groupName: String = ""
     @State private var tags: [String] = []
     @State private var tagInput: String = ""
@@ -277,7 +279,26 @@ struct ConnectionSheet: View {
                     }
 
                     Section(appState.t("SSH 隧道", "SSH Tunnel")) {
-                        Toggle(appState.t("通过 SSH 隧道连接", "Connect via SSH Tunnel"), isOn: $useSSHTunnel)
+                        HStack {
+                            Toggle(appState.t("通过 SSH 隧道连接", "Connect via SSH Tunnel"), isOn: $useSSHTunnel)
+                            if useSSHTunnel && !sshConfigHosts.isEmpty {
+                                Spacer()
+                                Menu {
+                                    ForEach(sshConfigHosts) { entry in
+                                        Button("\(entry.alias) (\(entry.username.isEmpty ? "user" : entry.username)@\(entry.hostName):\(entry.port))") {
+                                            sshHost = entry.hostName
+                                            sshPort = String(entry.port)
+                                            if !entry.username.isEmpty { sshUsername = entry.username }
+                                            if let key = entry.identityFile { sshKeyPath = key }
+                                        }
+                                    }
+                                } label: {
+                                    Label(appState.t("从 ~/.ssh/config 导入", "From ~/.ssh/config"), systemImage: "doc.text")
+                                        .font(.caption)
+                                }
+                                .fixedSize()
+                            }
+                        }
                         if useSSHTunnel {
                             TextField(appState.t("SSH 主机", "SSH Host"), text: $sshHost, prompt: Text("bastion.example.com"))
                             TextField(appState.t("SSH 端口", "SSH Port"), text: $sshPort)
@@ -286,6 +307,7 @@ struct ConnectionSheet: View {
                                 TextField(appState.t("私钥路径（可选）", "Private Key (Optional)"), text: $sshKeyPath, prompt: Text("~/.ssh/id_ed25519"))
                                 Button(appState.t("浏览...", "Browse...")) { pickSSHKeyFile() }
                             }
+                            SecureField(appState.t("SSH 密码 / 私钥密码短语（可选，加密保存）", "SSH Password / Passphrase (Optional, Encrypted)"), text: $sshSecret)
                         }
                     }
                 }
@@ -321,7 +343,11 @@ struct ConnectionSheet: View {
                 Button(appState.t("保存", "Save")) {
                     Task {
                         let profile = buildProfile()
-                        await appState.saveProfile(profile, password: password.isEmpty ? nil : password)
+                        await appState.saveProfile(
+                            profile,
+                            password: password.isEmpty ? nil : password,
+                            sshSecret: sshSecret
+                        )
                         dismiss()
                     }
                 }
@@ -330,7 +356,11 @@ struct ConnectionSheet: View {
                 Button(appState.t("保存并连接", "Save & Connect")) {
                     Task {
                         let profile = buildProfile()
-                        await appState.saveProfile(profile, password: password.isEmpty ? nil : password)
+                        await appState.saveProfile(
+                            profile,
+                            password: password.isEmpty ? nil : password,
+                            sshSecret: sshSecret
+                        )
                         dismiss()
                         await appState.connect(to: profile)
                     }
@@ -341,10 +371,18 @@ struct ConnectionSheet: View {
             }
             .padding()
         }
-        .frame(width: 560, height: 620)
+        .frame(width: 560, height: 640)
         .onAppear {
-            if let existingProfile, password.isEmpty {
-                password = appState.savedPassword(for: existingProfile) ?? ""
+            if let existingProfile {
+                if password.isEmpty {
+                    password = appState.savedPassword(for: existingProfile) ?? ""
+                }
+                if sshSecret.isEmpty {
+                    sshSecret = appState.savedSSHSecret(for: existingProfile) ?? ""
+                }
+            }
+            if sshConfigHosts.isEmpty {
+                sshConfigHosts = SSHConfigParser.loadDefaultEntries()
             }
         }
     }
@@ -403,7 +441,8 @@ struct ConnectionSheet: View {
                 host: sshHost.trimmingCharacters(in: .whitespacesAndNewlines),
                 port: Int(sshPort) ?? 22,
                 username: sshUsername.trimmingCharacters(in: .whitespacesAndNewlines),
-                privateKeyPath: sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                privateKeyPath: sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines),
+                usesPassphraseOrPassword: !sshSecret.trimmingCharacters(in: .newlines).isEmpty
             )
             : nil
 
@@ -471,8 +510,9 @@ struct ConnectionSheet: View {
         defer { isTesting = false }
         let profile = buildProfile()
         let pwd = password.isEmpty ? nil : password
+        let sshPwd = sshSecret.isEmpty ? nil : sshSecret
         if profile.kind.isFileBased {
-            let result = await appState.testConnection(profile: profile, password: pwd)
+            let result = await appState.testConnection(profile: profile, password: pwd, sshSecret: sshPwd)
             switch result {
             case .success:
                 testSucceeded = true
@@ -484,7 +524,7 @@ struct ConnectionSheet: View {
             return
         }
 
-        let result = await appState.fetchDatabases(profile: profile, password: pwd)
+        let result = await appState.fetchDatabases(profile: profile, password: pwd, sshSecret: sshPwd)
         switch result {
         case .success(let dbs):
             testSucceeded = true
@@ -509,7 +549,8 @@ struct ConnectionSheet: View {
             profile.databaseName = nil
         }
         let pwd = password.isEmpty ? nil : password
-        let result = await appState.fetchDatabases(profile: profile, password: pwd)
+        let sshPwd = sshSecret.isEmpty ? nil : sshSecret
+        let result = await appState.fetchDatabases(profile: profile, password: pwd, sshSecret: sshPwd)
         switch result {
         case .success(let dbs):
             availableDatabases = dbs

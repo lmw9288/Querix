@@ -2,6 +2,74 @@ import Foundation
 import AIAssistant
 import TableForgeCore
 
+enum AppThemeMode: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    func title(for language: AppLanguage) -> String {
+        switch self {
+        case .system: return language.t("跟随系统", "System")
+        case .light: return language.t("浅色模式", "Light")
+        case .dark: return language.t("深色模式", "Dark")
+        }
+    }
+
+    private static let storageKey = "tableforge.theme_mode"
+
+    static func loadPersisted() -> AppThemeMode {
+        if let raw = UserDefaults.standard.string(forKey: storageKey),
+           let parsed = AppThemeMode(rawValue: raw) {
+            return parsed
+        }
+        return .system
+    }
+
+    static func persist(_ mode: AppThemeMode) {
+        UserDefaults.standard.set(mode.rawValue, forKey: storageKey)
+    }
+}
+
+enum GridRowDensity: String, CaseIterable, Identifiable, Sendable {
+    case compact
+    case standard
+    case comfortable
+
+    var id: String { rawValue }
+
+    var rowHeight: CGFloat {
+        switch self {
+        case .compact: return 20
+        case .standard: return 24
+        case .comfortable: return 30
+        }
+    }
+
+    func title(for language: AppLanguage) -> String {
+        switch self {
+        case .compact: return language.t("紧凑 (20px)", "Compact (20px)")
+        case .standard: return language.t("标准 (24px)", "Standard (24px)")
+        case .comfortable: return language.t("宽松 (30px)", "Comfortable (30px)")
+        }
+    }
+
+    private static let storageKey = "tableforge.grid_density"
+
+    static func loadPersisted() -> GridRowDensity {
+        if let raw = UserDefaults.standard.string(forKey: storageKey),
+           let parsed = GridRowDensity(rawValue: raw) {
+            return parsed
+        }
+        return .standard
+    }
+
+    static func persist(_ density: GridRowDensity) {
+        UserDefaults.standard.set(density.rawValue, forKey: storageKey)
+    }
+}
+
 enum AppLanguage: String, CaseIterable, Codable, Identifiable, Sendable {
     case zhHans = "zh-Hans"
     case en = "en"

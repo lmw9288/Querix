@@ -40,6 +40,22 @@ struct SecurityStoreTests {
         let history = try await store.loadHistory()
         #expect(history.count == 3)
         #expect(history[0].sql == "SELECT 4;")
+
+        let saved = SavedQuery(name: "Active Users", sql: "SELECT * FROM users;", folder: "Analytics", connectionID: profile.id)
+        try await store.saveSavedQueries([saved])
+        let loadedQueries = try await store.loadSavedQueries()
+        #expect(loadedQueries.count == 1)
+        #expect(loadedQueries[0].name == "Active Users")
+
+        let session = WorkspaceSessionSnapshot(
+            connectionID: profile.id,
+            tabs: [WorkspaceTabSnapshot(kind: .sqlConsole, title: "Scratch", sqlText: "SELECT 1;")],
+            selectedTabIndex: 0
+        )
+        try await store.saveWorkspaceSessions([session])
+        let loadedSessions = try await store.loadWorkspaceSessions()
+        #expect(loadedSessions.count == 1)
+        #expect(loadedSessions[0].tabs[0].sqlText == "SELECT 1;")
     }
 
     @Test("InMemorySecretStore supports set, get, and delete")

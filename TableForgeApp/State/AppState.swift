@@ -74,6 +74,20 @@ struct PendingDangerPrompt: Identifiable {
     let onConfirm: @MainActor () -> Void
 }
 
+struct PinnedQueryResult: Identifiable, Hashable {
+    let id: UUID
+    var title: String
+    var result: QueryResult
+    let pinnedAt: Date
+
+    init(id: UUID = UUID(), title: String, result: QueryResult, pinnedAt: Date = Date()) {
+        self.id = id
+        self.title = title
+        self.result = result
+        self.pinnedAt = pinnedAt
+    }
+}
+
 struct SQLConsoleSession {
     var sqlText: String
     var database: String?
@@ -81,16 +95,21 @@ struct SQLConsoleSession {
     var selectedResultIndex: Int = 0
     var errorMessage: String?
     var statusBanner: String?
+    var pinnedResults: [PinnedQueryResult] = []
 }
 
 struct TableDataViewState {
     var pageIndex: Int = 0
     var pageSize: Int = 200
     var sortOrder: TableSortOrder?
+    var sortOrders: [TableSortOrder] = []
     var filterColumn: String = ""
     var filterOperator: FilterOperator = .contains
     var filterValue: String = ""
     var activeFilter: TableFilter?
+    var filterSpec: TableFilterSpec = TableFilterSpec()
+    var hiddenColumns: Set<String> = []
+    var pinnedColumns: [String] = []
 }
 
 @MainActor
@@ -124,13 +143,32 @@ final class AppState {
 
     var showConnectionSheet: Bool = false
     var showConnectionOrganizerSheet: Bool = false
+    var showConnectionTransferSheet: Bool = false
     var showLogViewerSheet: Bool = false
     var showQuickOpenPalette: Bool = false
     var showAIAgentPanel: Bool = false
+    var showCreateTableSheet: Bool = false
+    var showDataImportSheet: Bool = false
+    var showSchemaDiffSheet: Bool = false
+    var showServerMonitorSheet: Bool = false
+    var showAppearanceSheet: Bool = false
     var editingProfile: ConnectionProfile?
     var draftConnectionGroupName: String?
     var dangerPrompt: PendingDangerPrompt?
     var initialSQLByConsoleID: [UUID: String] = [:]
+
+    var savedQueries: [SavedQuery] = []
+    var workspaceSessions: [WorkspaceSessionSnapshot] = []
+    var themeMode: AppThemeMode = AppThemeMode.loadPersisted()
+    var gridDensity: GridRowDensity = GridRowDensity.loadPersisted()
+    var editorFontSize: Double = {
+        let v = UserDefaults.standard.double(forKey: "tableforge.editor_font_size")
+        return v >= 10 && v <= 24 ? v : 13
+    }()
+    var gridFontSize: Double = {
+        let v = UserDefaults.standard.double(forKey: "tableforge.grid_font_size")
+        return v >= 10 && v <= 20 ? v : 12
+    }()
 
     var customConnectionGroups: [String] = UserDefaults.standard.stringArray(forKey: "tableforge.custom_connection_groups") ?? []
     var customConnectionTags: [String] = UserDefaults.standard.stringArray(forKey: "tableforge.custom_connection_tags") ?? []
@@ -172,6 +210,28 @@ final class AppState {
     func setLanguage(_ newLanguage: AppLanguage) {
         language = newLanguage
         AppLanguage.persist(newLanguage)
+    }
+
+    func setThemeMode(_ mode: AppThemeMode) {
+        themeMode = mode
+        AppThemeMode.persist(mode)
+    }
+
+    func setGridDensity(_ density: GridRowDensity) {
+        gridDensity = density
+        GridRowDensity.persist(density)
+    }
+
+    func setEditorFontSize(_ size: Double) {
+        let clamped = min(24, max(10, size))
+        editorFontSize = clamped
+        UserDefaults.standard.set(clamped, forKey: "tableforge.editor_font_size")
+    }
+
+    func setGridFontSize(_ size: Double) {
+        let clamped = min(20, max(10, size))
+        gridFontSize = clamped
+        UserDefaults.standard.set(clamped, forKey: "tableforge.grid_font_size")
     }
 
     var filteredTables: [DatabaseObjectSummary] {
@@ -230,10 +290,52 @@ final class AppState {
         do {
             profiles = try await profileStore.loadProfiles()
             history = try await profileStore.loadHistory()
+            savedQueries = try await profileStore.loadSavedQueries()
+            workspaceSessions = try await profileStore.loadWorkspaceSessions()
         } catch {
             AppLogger.shared.error("AppState", "Failed to load initial data: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
+    }
+
+    func savedSSHSecret(for profile: ConnectionProfile) -> String? {
+        try? secretStore.getSecret(forKey: "ssh:\(profile.id.uuidString)")
+    }
+
+    func saveProfile(_ profile: ConnectionProfile, password: String?, sshSecret: String? = nil) async {
+        var normalized = profile
+        normalized.groupName = ConnectionProfile.normalizeGroupName(profile.groupName)
+        normalized.tags = ConnectionProfile.normalizeTags(profile.tags)
+        normalized.updatedAt = Date()
+
+        if let idx = profiles.firstIndex(where: { $0.id == normalized.id }) {
+            profiles[idx] = normalized
+        } else {
+            profiles.append(normalized)
+        }
+        if activeProfile?.id == normalized.id {
+            activeProfile = normalized
+        }
+        if let g = normalized.groupName {
+            registerCustomGroupIfNeeded(g)
+        }
+        for tag in normalized.tags {
+            registerCustomTagIfNeeded(tag)
+        }
+
+        if let password, !password.isEmpty {
+            try? secretStore.setSecret(password, forKey: normalized.id.uuidString)
+        }
+        if let sshSecret {
+            let trimmed = sshSecret.trimmingCharacters(in: .newlines)
+            if trimmed.isEmpty {
+                try? secretStore.deleteSecret(forKey: "ssh:\(normalized.id.uuidString)")
+            } else {
+                try? secretStore.setSecret(trimmed, forKey: "ssh:\(normalized.id.uuidString)")
+            }
+        }
+
+        await persistProfiles()
     }
 
     func loadAIApiKey(for profileID: UUID? = nil) -> String? {
@@ -313,40 +415,13 @@ final class AppState {
         }
     }
 
-    func saveProfile(_ profile: ConnectionProfile, password: String?) async {
-        var normalized = profile
-        normalized.groupName = ConnectionProfile.normalizeGroupName(profile.groupName)
-        normalized.tags = ConnectionProfile.normalizeTags(profile.tags)
-        normalized.updatedAt = Date()
-
-        if let idx = profiles.firstIndex(where: { $0.id == normalized.id }) {
-            profiles[idx] = normalized
-        } else {
-            profiles.append(normalized)
-        }
-        if activeProfile?.id == normalized.id {
-            activeProfile = normalized
-        }
-        if let g = normalized.groupName {
-            registerCustomGroupIfNeeded(g)
-        }
-        for tag in normalized.tags {
-            registerCustomTagIfNeeded(tag)
-        }
-
-        if let password, !password.isEmpty {
-            try? secretStore.setSecret(password, forKey: normalized.id.uuidString)
-        }
-
-        await persistProfiles()
-    }
-
     func deleteProfile(_ profile: ConnectionProfile) async {
         if activeProfile?.id == profile.id {
             await disconnect()
         }
         profiles.removeAll { $0.id == profile.id }
         try? secretStore.deleteSecret(forKey: profile.id.uuidString)
+        try? secretStore.deleteSecret(forKey: "ssh:\(profile.id.uuidString)")
         await persistProfiles()
     }
 
@@ -372,7 +447,8 @@ final class AppState {
             updatedAt: now
         )
         let password = savedPassword(for: profile)
-        await saveProfile(copy, password: password)
+        let sshSecret = savedSSHSecret(for: profile)
+        await saveProfile(copy, password: password, sshSecret: sshSecret)
         statusMessage = t("已复制连接 '\(profile.name)'", "Duplicated connection '\(profile.name)'")
     }
 
@@ -561,9 +637,10 @@ final class AppState {
         }
     }
 
-    func testConnection(profile: ConnectionProfile, password: String?) async -> Result<Void, Error> {
+    func testConnection(profile: ConnectionProfile, password: String?, sshSecret: String? = nil) async -> Result<Void, Error> {
         do {
-            let conn = try await makeDriver(for: profile.kind).connect(profile: profile, password: password)
+            let resolvedSSH = sshSecret ?? savedSSHSecret(for: profile)
+            let conn = try await makeDriver(for: profile.kind).connect(profile: profile, password: password, sshSecret: resolvedSSH)
             try await conn.testConnection()
             await conn.close()
             return .success(())
@@ -572,9 +649,10 @@ final class AppState {
         }
     }
 
-    func fetchDatabases(profile: ConnectionProfile, password: String?) async -> Result<[String], Error> {
+    func fetchDatabases(profile: ConnectionProfile, password: String?, sshSecret: String? = nil) async -> Result<[String], Error> {
         do {
-            let conn = try await makeDriver(for: profile.kind).connect(profile: profile, password: password)
+            let resolvedSSH = sshSecret ?? savedSSHSecret(for: profile)
+            let conn = try await makeDriver(for: profile.kind).connect(profile: profile, password: password, sshSecret: resolvedSSH)
             let databases = try await conn.listDatabases()
             await conn.close()
             return .success(databases)
@@ -593,7 +671,8 @@ final class AppState {
 
         do {
             let password = try? secretStore.getSecret(forKey: profile.id.uuidString)
-            let conn = try await makeDriver(for: profile.kind).connect(profile: profile, password: password)
+            let sshSecret = savedSSHSecret(for: profile)
+            let conn = try await makeDriver(for: profile.kind).connect(profile: profile, password: password, sshSecret: sshSecret)
             try await conn.testConnection()
 
             activeProfile = profile
@@ -624,13 +703,19 @@ final class AppState {
                 }
             }
 
-            statusMessage = "Connected to \(profile.name)"
+            statusMessage = t("已连接：\(profile.name)", "Connected to \(profile.name)")
             AppLogger.shared.info("AppState", "Connected to '\(profile.name)' with active DBs: \(activeDatabases)")
             await refreshSchema()
 
+            // Restore persisted AI Agent conversation for this connection.
+            agentMessages = await aiConfigStore.loadAgentMessages(connectionID: profile.id)
+
+            // Restore open workspace tabs if available; otherwise open starter tabs.
             if tabs.isEmpty {
-                openNewSQLConsole(database: activeDatabases.first)
-                openTableMetadataList(database: activeDatabases.count > 1 ? nil : activeDatabases.first)
+                if !restoreWorkspaceSession(for: profile.id) {
+                    openNewSQLConsole(database: activeDatabases.first)
+                    openTableMetadataList(database: activeDatabases.count > 1 ? nil : activeDatabases.first)
+                }
             }
         } catch {
             AppLogger.shared.error("AppState", "Connect failed for '\(profile.name)': \(error.localizedDescription)")
@@ -647,6 +732,9 @@ final class AppState {
     }
 
     func disconnect() async {
+        await saveCurrentWorkspaceSession()
+        await persistActiveAgentChat()
+
         var closedObjects: Set<ObjectIdentifier> = []
         if let conn = activeConnection {
             closedObjects.insert(ObjectIdentifier(conn as AnyObject))
@@ -884,9 +972,9 @@ final class AppState {
         selectedTabID = tab.id
     }
 
-    func openTableData(_ tableName: String, database: String? = nil) {
+    func openTableData(_ tableName: String, database: String? = nil, initialFilter: TableFilter? = nil) {
         let resolvedDB = database ?? activeDatabases.first ?? activeProfile?.databaseName
-        if let existing = tabs.first(where: {
+        if initialFilter == nil, let existing = tabs.first(where: {
             if case .tableData(_, let db, let name) = $0 {
                 return name == tableName && db == resolvedDB
             }
@@ -895,7 +983,17 @@ final class AppState {
             selectedTabID = existing.id
             return
         }
-        let tab = WorkspaceTabKind.tableData(id: UUID(), database: resolvedDB, tableName: tableName)
+        let id = UUID()
+        if let initialFilter {
+            var state = TableDataViewState()
+            state.filterColumn = initialFilter.column
+            state.filterOperator = initialFilter.op
+            state.filterValue = initialFilter.value
+            state.activeFilter = initialFilter
+            state.filterSpec = TableFilterSpec(legacyFilter: initialFilter)
+            tableDataStates[id] = state
+        }
+        let tab = WorkspaceTabKind.tableData(id: id, database: resolvedDB, tableName: tableName)
         tabs.append(tab)
         selectedTabID = tab.id
     }
@@ -1122,6 +1220,7 @@ final class AppState {
             self.agentCurrentStepText = nil
             self.agentLiveSteps = []
             self.agentTask = nil
+            await self.persistActiveAgentChat()
         }
     }
 
@@ -1138,6 +1237,230 @@ final class AppState {
         stopAgentRun()
         agentMessages.removeAll()
         agentLiveSteps.removeAll()
+        Task { await persistActiveAgentChat() }
+    }
+
+    private func persistActiveAgentChat() async {
+        guard let profileID = activeProfile?.id else { return }
+        try? await aiConfigStore.saveAgentMessages(agentMessages, connectionID: profileID)
+    }
+
+    // MARK: - Saved Queries
+
+    func saveQuery(name: String, sql: String, database: String?, folder: String? = nil) async {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let now = Date()
+        let item = SavedQuery(
+            name: trimmedName,
+            sql: sql,
+            folder: folder?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : folder,
+            database: database,
+            connectionID: activeProfile?.id,
+            createdAt: now,
+            updatedAt: now
+        )
+        savedQueries.insert(item, at: 0)
+        try? await profileStore.saveSavedQueries(savedQueries)
+        statusMessage = t("已收藏 SQL '\(trimmedName)'", "Saved query '\(trimmedName)'")
+    }
+
+    func deleteSavedQuery(_ id: UUID) async {
+        savedQueries.removeAll { $0.id == id }
+        try? await profileStore.saveSavedQueries(savedQueries)
+    }
+
+    // MARK: - Workspace Session Save / Restore
+
+    func saveCurrentWorkspaceSession() async {
+        guard let profileID = activeProfile?.id else { return }
+        guard !tabs.isEmpty else {
+            workspaceSessions.removeAll { $0.connectionID == profileID }
+            try? await profileStore.saveWorkspaceSessions(workspaceSessions)
+            return
+        }
+        let snapshots: [WorkspaceTabSnapshot] = tabs.map { tab in
+            switch tab {
+            case .tableMetadata(_, let db):
+                return WorkspaceTabSnapshot(kind: .tableMetadataList, database: db)
+            case .tableData(_, let db, let table):
+                return WorkspaceTabSnapshot(kind: .tableData, database: db, tableName: table)
+            case .tableStructure(_, let db, let table):
+                return WorkspaceTabSnapshot(kind: .tableStructure, database: db, tableName: table)
+            case .erDiagram(_, let db):
+                return WorkspaceTabSnapshot(kind: .erDiagram, database: db)
+            case .sqlConsole(let id, let db, let title):
+                return WorkspaceTabSnapshot(
+                    kind: .sqlConsole,
+                    database: sqlSessions[id]?.database ?? db,
+                    title: title,
+                    sqlText: sqlSessions[id]?.sqlText
+                )
+            }
+        }
+        let selectedIndex = selectedTabID.flatMap { sid in tabs.firstIndex(where: { $0.id == sid }) } ?? 0
+        let snap = WorkspaceSessionSnapshot(connectionID: profileID, tabs: snapshots, selectedTabIndex: selectedIndex)
+        if let idx = workspaceSessions.firstIndex(where: { $0.connectionID == profileID }) {
+            workspaceSessions[idx] = snap
+        } else {
+            workspaceSessions.append(snap)
+        }
+        try? await profileStore.saveWorkspaceSessions(workspaceSessions)
+    }
+
+    private func restoreWorkspaceSession(for profileID: UUID) -> Bool {
+        guard let snap = workspaceSessions.first(where: { $0.connectionID == profileID }),
+              !snap.tabs.isEmpty else {
+            return false
+        }
+        var restored: [WorkspaceTabKind] = []
+        for item in snap.tabs {
+            let tabID = UUID()
+            switch item.kind {
+            case .tableMetadataList:
+                restored.append(.tableMetadata(id: tabID, database: item.database))
+            case .tableData:
+                if let t = item.tableName {
+                    restored.append(.tableData(id: tabID, database: item.database, tableName: t))
+                }
+            case .tableStructure:
+                if let t = item.tableName {
+                    restored.append(.tableStructure(id: tabID, database: item.database, tableName: t))
+                }
+            case .erDiagram:
+                restored.append(.erDiagram(id: tabID, database: item.database))
+            case .sqlConsole:
+                let title = item.title ?? "Query \(consoleCounter)"
+                consoleCounter += 1
+                if let sql = item.sqlText {
+                    initialSQLByConsoleID[tabID] = sql
+                }
+                restored.append(.sqlConsole(id: tabID, database: item.database, title: title))
+            }
+        }
+        guard !restored.isEmpty else { return false }
+        tabs = restored
+        let safeIdx = restored.indices.contains(snap.selectedTabIndex) ? snap.selectedTabIndex : 0
+        selectedTabID = restored[safeIdx].id
+        return true
+    }
+
+    // MARK: - Server Activity & SQLite Maintenance
+
+    func fetchServerActivity() async throws -> [ServerActivityItem] {
+        guard let profile = activeProfile, let conn = activeConnection else { return [] }
+        switch profile.kind {
+        case .mysql:
+            let res = try await conn.execute(sql: "SHOW FULL PROCESSLIST;")
+            return res.rows.compactMap { row in
+                guard row.count >= 8 else { return nil }
+                let cmd = row[4].displayText
+                let state = row[6].displayText
+                return ServerActivityItem(
+                    pid: row[0].displayText,
+                    user: "\(row[1].displayText)@\(row[2].displayText)",
+                    database: row[3].isNull ? "—" : row[3].displayText,
+                    state: state.isEmpty || row[6].isNull ? cmd : state,
+                    durationText: "\(row[5].displayText)s",
+                    query: row[7].isNull ? "" : row[7].displayText,
+                    isWaiting: state.lowercased().contains("lock") || state.lowercased().contains("wait")
+                )
+            }
+        case .postgresql:
+            let sql = """
+            SELECT
+                pid::text,
+                COALESCE(usename, ''),
+                COALESCE(datname, ''),
+                COALESCE(state, ''),
+                COALESCE(ROUND(EXTRACT(EPOCH FROM (now() - query_start))::numeric, 2)::text || 's', '—'),
+                COALESCE(query, ''),
+                wait_event IS NOT NULL
+            FROM pg_stat_activity
+            ORDER BY (state = 'active') DESC, query_start DESC NULLS LAST
+            LIMIT 100;
+            """
+            let res = try await conn.execute(sql: sql)
+            return res.rows.compactMap { row in
+                guard row.count >= 7 else { return nil }
+                let waiting: Bool = {
+                    if case .boolean(let b) = row[6] { return b }
+                    return false
+                }()
+                return ServerActivityItem(
+                    pid: row[0].displayText,
+                    user: row[1].displayText,
+                    database: row[2].displayText,
+                    state: row[3].displayText,
+                    durationText: row[4].displayText,
+                    query: row[5].displayText,
+                    isWaiting: waiting
+                )
+            }
+        case .sqlite:
+            return []
+        }
+    }
+
+    func killServerSession(pid: String) async throws {
+        guard let profile = activeProfile, let conn = activeConnection, let pidInt = Int64(pid) else { return }
+        switch profile.kind {
+        case .mysql:
+            _ = try await conn.execute(sql: "KILL \(pidInt);")
+        case .postgresql:
+            _ = try await conn.execute(sql: "SELECT pg_terminate_backend(\(pidInt));")
+        case .sqlite:
+            break
+        }
+    }
+
+    func fetchSQLiteMaintenanceInfo() async throws -> SQLiteMaintenanceInfo {
+        guard let conn = activeConnection, activeProfile?.kind == .sqlite else {
+            return SQLiteMaintenanceInfo()
+        }
+        let pageSize = (try? await conn.execute(sql: "PRAGMA page_size;").rows.first?.first?.int64Value) ?? 0
+        let pageCount = (try? await conn.execute(sql: "PRAGMA page_count;").rows.first?.first?.int64Value) ?? 0
+        let freelist = (try? await conn.execute(sql: "PRAGMA freelist_count;").rows.first?.first?.int64Value) ?? 0
+        let journal = (try? await conn.execute(sql: "PRAGMA journal_mode;").rows.first?.first?.nonEmptyString) ?? "delete"
+        return SQLiteMaintenanceInfo(
+            pageSize: pageSize,
+            pageCount: pageCount,
+            freelistCount: freelist,
+            journalMode: journal,
+            integrityCheck: nil
+        )
+    }
+
+    func exportFullTableData(database: String?, tableName: String, format: ExportFormat) async throws -> String {
+        guard let conn = connection(for: database) else {
+            throw DatabaseError.closed
+        }
+        var allRows: [[CellValue]] = []
+        var cols: [ColumnMetadata] = []
+        let chunk = 1000
+        var offset = 0
+
+        while true {
+            let page = try await conn.fetchTableData(
+                database: database,
+                table: tableName,
+                page: PageRequest(offset: offset, limit: chunk),
+                sort: nil,
+                filter: nil
+            )
+            if cols.isEmpty { cols = page.columns }
+            allRows.append(contentsOf: page.rows)
+            if page.rows.count < chunk || allRows.count >= 50_000 { break }
+            offset += chunk
+        }
+
+        let merged = QueryResult(
+            columns: cols,
+            rows: allRows,
+            totalRowCount: Int64(allRows.count),
+            sourceTable: tableName
+        )
+        return ResultExporter.export(result: merged, format: format, tableName: tableName, dialect: conn.dialect)
     }
 
     func approveMutationProposal(messageID: UUID, proposalID: UUID, editedSQL: String? = nil) async {

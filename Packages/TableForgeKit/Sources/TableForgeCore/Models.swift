@@ -56,19 +56,36 @@ public struct SSHTunnelConfig: Codable, Sendable, Hashable {
     public var port: Int
     public var username: String
     public var privateKeyPath: String?
+    public var usesPassphraseOrPassword: Bool
 
     public init(
         isEnabled: Bool = false,
         host: String = "",
         port: Int = 22,
         username: String = "",
-        privateKeyPath: String? = nil
+        privateKeyPath: String? = nil,
+        usesPassphraseOrPassword: Bool = false
     ) {
         self.isEnabled = isEnabled
         self.host = host
         self.port = port
         self.username = username
         self.privateKeyPath = privateKeyPath
+        self.usesPassphraseOrPassword = usesPassphraseOrPassword
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case isEnabled, host, port, username, privateKeyPath, usesPassphraseOrPassword
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        privateKeyPath = try c.decodeIfPresent(String.self, forKey: .privateKeyPath)
+        usesPassphraseOrPassword = try c.decodeIfPresent(Bool.self, forKey: .usesPassphraseOrPassword) ?? false
     }
 }
 
@@ -516,13 +533,147 @@ public enum FilterOperator: String, CaseIterable, Sendable, Hashable, Codable {
     case equals = "="
     case notEquals = "!="
     case contains = "CONTAINS"
+    case startsWith = "STARTS WITH"
     case greaterThan = ">"
+    case greaterOrEqual = ">="
     case lessThan = "<"
+    case lessOrEqual = "<="
     case isNull = "IS NULL"
     case isNotNull = "IS NOT NULL"
 
     public var requiresValue: Bool {
         self != .isNull && self != .isNotNull
+    }
+}
+
+public enum FilterCombinator: String, CaseIterable, Sendable, Hashable, Codable {
+    case and = "AND"
+    case or = "OR"
+}
+
+public struct TableFilterCondition: Identifiable, Sendable, Hashable, Codable {
+    public var id: UUID
+    public var column: String
+    public var op: FilterOperator
+    public var value: String
+    public var isEnabled: Bool
+
+    public init(
+        id: UUID = UUID(),
+        column: String,
+        op: FilterOperator,
+        value: String = "",
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.column = column
+        self.op = op
+        self.value = value
+        self.isEnabled = isEnabled
+    }
+}
+
+public struct TableFilterSpec: Sendable, Hashable, Codable {
+    public var conditions: [TableFilterCondition]
+    public var combinator: FilterCombinator
+    public var rawWhere: String
+
+    public init(
+        conditions: [TableFilterCondition] = [],
+        combinator: FilterCombinator = .and,
+        rawWhere: String = ""
+    ) {
+        self.conditions = conditions
+        self.combinator = combinator
+        self.rawWhere = rawWhere
+    }
+
+    public init(legacyFilter: TableFilter?) {
+        if let legacyFilter {
+            self.conditions = [TableFilterCondition(column: legacyFilter.column, op: legacyFilter.op, value: legacyFilter.value)]
+        } else {
+            self.conditions = []
+        }
+        self.combinator = .and
+        self.rawWhere = ""
+    }
+
+    public var activeConditions: [TableFilterCondition] {
+        conditions.filter { cond in
+            cond.isEnabled && !cond.column.isEmpty && (!cond.op.requiresValue || !cond.value.isEmpty)
+        }
+    }
+
+    public var trimmedRawWhere: String? {
+        let trimmed = rawWhere.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.uppercased().hasPrefix("WHERE ") {
+            return String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
+    public var isEmpty: Bool {
+        activeConditions.isEmpty && trimmedRawWhere == nil
+    }
+}
+
+public struct TableGridColumnStats: Sendable, Hashable {
+    public var columnName: String
+    public var rowCount: Int
+    public var nonNullCount: Int
+    public var nullCount: Int
+    public var numericCount: Int
+    public var sum: Double?
+    public var average: Double?
+    public var minValue: Double?
+    public var maxValue: Double?
+
+    public static func compute(
+        result: QueryResult,
+        columnName: String,
+        rowIndices: [Int]? = nil,
+        pendingChanges: PendingChangeSet? = nil
+    ) -> TableGridColumnStats? {
+        guard let colIdx = result.columns.firstIndex(where: { $0.name == columnName }) else { return nil }
+        let targetRows = rowIndices ?? Array(result.rows.indices)
+        var nonNull = 0
+        var nulls = 0
+        var numbers: [Double] = []
+
+        for r in targetRows where r >= 0 && r < result.rows.count && colIdx < result.rows[r].count {
+            let val = pendingChanges?.effectiveValue(rowIndex: r, column: columnName, original: result.rows[r][colIdx])
+                ?? result.rows[r][colIdx]
+            if val.isNull {
+                nulls += 1
+            } else {
+                nonNull += 1
+                switch val {
+                case .integer(let v): numbers.append(Double(v))
+                case .real(let v) where v.isFinite: numbers.append(v)
+                case .text(let s):
+                    if let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)), d.isFinite {
+                        numbers.append(d)
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        let sumVal: Double? = numbers.isEmpty ? nil : numbers.reduce(0, +)
+        let avgVal: Double? = sumVal.map { $0 / Double(numbers.count) }
+        return TableGridColumnStats(
+            columnName: columnName,
+            rowCount: nonNull + nulls,
+            nonNullCount: nonNull,
+            nullCount: nulls,
+            numericCount: numbers.count,
+            sum: sumVal,
+            average: avgVal,
+            minValue: numbers.min(),
+            maxValue: numbers.max()
+        )
     }
 }
 
@@ -548,7 +699,7 @@ public struct PageRequest: Sendable, Hashable, Codable {
     }
 }
 
-public struct QueryResult: Sendable, Hashable {
+public struct QueryResult: Sendable, Hashable, Codable {
     public let id: UUID
     public var columns: [ColumnMetadata]
     public var rows: [[CellValue]]
@@ -614,5 +765,139 @@ public struct QueryHistoryItem: Identifiable, Codable, Sendable, Hashable {
         self.succeeded = succeeded
         self.errorMessage = errorMessage
         self.rowCount = rowCount
+    }
+}
+
+public struct SavedQuery: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var name: String
+    public var sql: String
+    public var folder: String?
+    public var database: String?
+    public var connectionID: UUID?
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        sql: String,
+        folder: String? = nil,
+        database: String? = nil,
+        connectionID: UUID? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.sql = sql
+        self.folder = folder
+        self.database = database
+        self.connectionID = connectionID
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct WorkspaceTabSnapshot: Codable, Sendable, Hashable {
+    public enum Kind: String, Codable, Sendable, Hashable {
+        case tableData
+        case tableStructure
+        case tableMetadataList
+        case erDiagram
+        case sqlConsole
+    }
+
+    public var kind: Kind
+    public var database: String?
+    public var tableName: String?
+    public var title: String?
+    public var sqlText: String?
+
+    public init(
+        kind: Kind,
+        database: String? = nil,
+        tableName: String? = nil,
+        title: String? = nil,
+        sqlText: String? = nil
+    ) {
+        self.kind = kind
+        self.database = database
+        self.tableName = tableName
+        self.title = title
+        self.sqlText = sqlText
+    }
+}
+
+public struct WorkspaceSessionSnapshot: Codable, Sendable, Hashable {
+    public var connectionID: UUID
+    public var tabs: [WorkspaceTabSnapshot]
+    public var selectedTabIndex: Int
+    public var updatedAt: Date
+
+    public init(
+        connectionID: UUID,
+        tabs: [WorkspaceTabSnapshot],
+        selectedTabIndex: Int = 0,
+        updatedAt: Date = Date()
+    ) {
+        self.connectionID = connectionID
+        self.tabs = tabs
+        self.selectedTabIndex = selectedTabIndex
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct ServerActivityItem: Identifiable, Sendable, Hashable {
+    public var id: String { pid }
+    public var pid: String
+    public var user: String
+    public var database: String
+    public var state: String
+    public var durationText: String
+    public var query: String
+    public var isWaiting: Bool
+
+    public init(
+        pid: String,
+        user: String,
+        database: String,
+        state: String,
+        durationText: String,
+        query: String,
+        isWaiting: Bool = false
+    ) {
+        self.pid = pid
+        self.user = user
+        self.database = database
+        self.state = state
+        self.durationText = durationText
+        self.query = query
+        self.isWaiting = isWaiting
+    }
+}
+
+public struct SQLiteMaintenanceInfo: Sendable, Hashable {
+    public var pageSize: Int64
+    public var pageCount: Int64
+    public var freelistCount: Int64
+    public var journalMode: String
+    public var integrityCheck: String?
+
+    public var estimatedFileBytes: Int64 { pageSize * pageCount }
+    public var reclaimableBytes: Int64 { pageSize * freelistCount }
+
+    public init(
+        pageSize: Int64 = 0,
+        pageCount: Int64 = 0,
+        freelistCount: Int64 = 0,
+        journalMode: String = "delete",
+        integrityCheck: String? = nil
+    ) {
+        self.pageSize = pageSize
+        self.pageCount = pageCount
+        self.freelistCount = freelistCount
+        self.journalMode = journalMode
+        self.integrityCheck = integrityCheck
     }
 }

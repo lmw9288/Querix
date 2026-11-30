@@ -20,6 +20,10 @@ public struct MySQLDriver: DatabaseDriver, Sendable {
     public init() {}
 
     public func connect(profile: ConnectionProfile, password: String?) async throws -> any DatabaseConnection {
+        try await connect(profile: profile, password: password, sshSecret: nil)
+    }
+
+    public func connect(profile: ConnectionProfile, password: String?, sshSecret: String?) async throws -> any DatabaseConnection {
         guard profile.kind == .mysql else {
             throw DatabaseError.invalidConfiguration("Expected MySQL profile.")
         }
@@ -41,7 +45,8 @@ public struct MySQLDriver: DatabaseDriver, Sendable {
             let openedTunnel = try await SSHTunnel.open(
                 config: sshConfig,
                 remoteHost: host,
-                remotePort: port
+                remotePort: port,
+                secret: sshSecret
             )
             tunnel = openedTunnel
             connectHost = "127.0.0.1"
@@ -456,12 +461,28 @@ public actor MySQLDriverConnection: DatabaseConnection {
         sort: TableSortOrder?,
         filter: TableFilter?
     ) async throws -> QueryResult {
+        try await fetchTableData(
+            database: database,
+            table: table,
+            page: page,
+            sorts: sort.map { [$0] } ?? [],
+            filterSpec: TableFilterSpec(legacyFilter: filter)
+        )
+    }
+
+    public func fetchTableData(
+        database: String?,
+        table: String,
+        page: PageRequest,
+        sorts: [TableSortOrder],
+        filterSpec: TableFilterSpec
+    ) async throws -> QueryResult {
         let targetDB = database ?? profile.databaseName
         let columns = try await fetchColumnMetadata(database: targetDB, table: table)
         let pkCols = columns.filter(\.isPrimaryKey).map(\.name)
 
         let totalCount: Int64?
-        if filter == nil {
+        if filterSpec.isEmpty {
             // Use O(1) InnoDB table row estimate for unfiltered browsing to avoid multi-second full scans.
             let dbClause: String = {
                 if let targetDB, !targetDB.isEmpty {
@@ -484,7 +505,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
                 }
             }
         } else {
-            let countSQL = dialect.buildCountQuery(table: table, schema: targetDB, filter: filter)
+            let countSQL = dialect.buildCountQuery(table: table, schema: targetDB, filterSpec: filterSpec)
             let countRes = try await executeInternal(sql: countSQL)
             totalCount = countRes.rows.first?.first.flatMap { cell -> Int64? in
                 switch cell {
@@ -498,8 +519,8 @@ public actor MySQLDriverConnection: DatabaseConnection {
         let selectSQL = dialect.buildSelectQuery(
             table: table,
             schema: targetDB,
-            filter: filter,
-            sort: sort,
+            filterSpec: filterSpec,
+            sorts: sorts,
             page: page
         )
         var result = try await executeInternal(sql: selectSQL)

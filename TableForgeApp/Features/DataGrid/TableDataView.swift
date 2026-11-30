@@ -11,8 +11,9 @@ struct TableDataView: View {
 
     @State private var result: QueryResult?
     @State private var columns: [ColumnMetadata] = []
+    @State private var foreignKeys: [ForeignKeyMetadata] = []
     @State private var pendingChanges: PendingChangeSet
-    @State private var sortOrder: TableSortOrder?
+    @State private var sortOrders: [TableSortOrder] = []
     @State private var pageIndex: Int = 0
     @State private var pageSize: Int = 200
     @State private var exactTotalCount: Int64?
@@ -22,10 +23,18 @@ struct TableDataView: View {
     @State private var filterColumn: String = ""
     @State private var filterOperator: FilterOperator = .contains
     @State private var filterValue: String = ""
-    @State private var activeFilter: TableFilter?
+    @State private var filterSpec: TableFilterSpec = TableFilterSpec()
+    @State private var rawWhereDraft: String = ""
+    @State private var showRawWherePopover: Bool = false
     @FocusState private var isFilterFocused: Bool
 
+    @State private var hiddenColumns: Set<String> = []
+    @State private var pinnedColumns: [String] = []
+    @State private var showColumnManagerPopover: Bool = false
+    @State private var selectedRowIndices: [Int] = []
+
     @State private var isLoading: Bool = false
+    @State private var isExportingFull: Bool = false
     @State private var localError: String?
     @State private var showSQLPreviewSheet: Bool = false
     @State private var previewSQLText: String = ""
@@ -34,6 +43,24 @@ struct TableDataView: View {
     @State private var selectedCellColumn: String?
     @State private var showCellTransformBar: Bool = true
     @State private var showRowInspector: Bool = false
+    @State private var quickLookCell: QuickLookTarget?
+    @State private var fkPeekTarget: FKPeekTarget?
+    @State private var fkPeekResult: QueryResult?
+    @State private var isLoadingFKPeek: Bool = false
+
+    private struct QuickLookTarget: Identifiable {
+        let id = UUID()
+        let rowIndex: Int
+        let column: ColumnMetadata
+        let value: CellValue
+        let isEditable: Bool
+    }
+
+    private struct FKPeekTarget: Identifiable {
+        let id = UUID()
+        let fk: ForeignKeyMetadata
+        let value: CellValue
+    }
 
     init(tabID: UUID = UUID(), database: String?, tableName: String, isMySQLMultiDB: Bool = false) {
         self.tabID = tabID
@@ -50,6 +77,10 @@ struct TableDataView: View {
     var body: some View {
         VStack(spacing: 0) {
             filterAndActionBar
+            if !filterSpec.conditions.isEmpty || filterSpec.trimmedRawWhere != nil {
+                Divider()
+                activeFilterChipsBar
+            }
             Divider()
 
             if let localError {
@@ -72,10 +103,16 @@ struct TableDataView: View {
                     FastDataGridView(
                         result: result,
                         pendingChanges: pendingChanges,
-                        sortOrder: sortOrder,
+                        sortOrder: sortOrders.first,
+                        sortOrders: sortOrders,
                         isEditable: gridEditable,
-                        onSortColumn: { column in
-                            toggleSort(column)
+                        hiddenColumns: hiddenColumns,
+                        pinnedColumns: pinnedColumns,
+                        foreignKeys: foreignKeys,
+                        rowHeight: appState.gridDensity.rowHeight,
+                        fontSize: CGFloat(appState.gridFontSize),
+                        onMultiSortColumn: { column, extend in
+                            toggleSort(column, extend: extend)
                         },
                         onEditCell: { rowIndex, columnName, newValue in
                             stageCellEdit(rowIndex: rowIndex, columnName: columnName, newValue: newValue)
@@ -86,16 +123,36 @@ struct TableDataView: View {
                         onSelectRow: { rowIdx in
                             selectedRowIndex = rowIdx
                         },
+                        onSelectionChanged: { rows, activeCol in
+                            selectedRowIndices = rows
+                            if let activeCol { selectedCellColumn = activeCol }
+                        },
                         onSelectCell: { rowIdx, columnName in
                             selectedRowIndex = rowIdx
                             selectedCellColumn = columnName
                             showCellTransformBar = true
+                        },
+                        onQuickLookCell: { rowIdx, columnName in
+                            openQuickLook(rowIndex: rowIdx, columnName: columnName)
                         },
                         onDuplicateRow: { rowIdx in
                             duplicateRow(rowIdx)
                         },
                         onFilterByValue: { columnName, value in
                             filterByCellValue(column: columnName, value: value)
+                        },
+                        onPeekForeignKey: { fk, value in
+                            startFKPeek(fk: fk, value: value)
+                        },
+                        onJumpForeignKey: { fk, value in
+                            jumpToForeignKey(fk: fk, value: value)
+                        },
+                        onTogglePinColumn: { colName in
+                            togglePinColumn(colName)
+                        },
+                        onHideColumn: { colName in
+                            hiddenColumns.insert(colName)
+                            persistTabState()
                         },
                         dialect: appState.connection(for: database)?.dialect,
                         language: appState.language
@@ -171,11 +228,18 @@ struct TableDataView: View {
                 if let saved = appState.tableDataStates[tabID] {
                     pageIndex = saved.pageIndex
                     pageSize = saved.pageSize
-                    sortOrder = saved.sortOrder
+                    sortOrders = !saved.sortOrders.isEmpty ? saved.sortOrders : (saved.sortOrder.map { [$0] } ?? [])
                     filterColumn = saved.filterColumn
                     filterOperator = saved.filterOperator
                     filterValue = saved.filterValue
-                    activeFilter = saved.activeFilter
+                    if !saved.filterSpec.isEmpty {
+                        filterSpec = saved.filterSpec
+                    } else if let legacy = saved.activeFilter {
+                        filterSpec = TableFilterSpec(legacyFilter: legacy)
+                    }
+                    rawWhereDraft = filterSpec.rawWhere
+                    hiddenColumns = saved.hiddenColumns
+                    pinnedColumns = saved.pinnedColumns
                 }
             }
             await loadData()
@@ -200,6 +264,29 @@ struct TableDataView: View {
                 }
             }
         }
+        .sheet(item: $quickLookCell) { target in
+            CellQuickLookSheet(
+                rowIndex: target.rowIndex,
+                column: target.column,
+                value: target.value,
+                isEditable: target.isEditable,
+                onApplyValue: target.isEditable ? { newVal in
+                    stageCellEdit(rowIndex: target.rowIndex, columnName: target.column.name, newValue: newVal)
+                } : nil
+            )
+        }
+        .sheet(item: $fkPeekTarget) { target in
+            ForeignKeyPeekSheet(
+                fk: target.fk,
+                value: target.value,
+                result: fkPeekResult,
+                isLoading: isLoadingFKPeek,
+                onJump: {
+                    fkPeekTarget = nil
+                    jumpToForeignKey(fk: target.fk, value: target.value)
+                }
+            )
+        }
     }
 
     private var filterAndActionBar: some View {
@@ -211,7 +298,7 @@ struct TableDataView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 140)
+                .frame(width: 130)
 
                 Picker(appState.t("运算符", "Operator"), selection: $filterOperator) {
                     ForEach(FilterOperator.allCases, id: \.self) { op in
@@ -219,20 +306,44 @@ struct TableDataView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 115)
+                .frame(width: 112)
 
                 if filterOperator.requiresValue {
                     TextField(appState.t("筛选值 (⌘F)...", "Filter value (⌘F)..."), text: $filterValue)
                         .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 220)
+                        .frame(maxWidth: 190)
                         .focused($isFilterFocused)
                         .onSubmit {
-                            applyFilter()
+                            applySingleQuickFilter()
                         }
                 }
 
-                Button(appState.t("筛选", "Filter")) { applyFilter() }
-                if activeFilter != nil {
+                Button(appState.t("筛选", "Filter")) { applySingleQuickFilter() }
+
+                Button {
+                    addQuickFilterCondition()
+                } label: {
+                    Image(systemName: "plus.circle")
+                }
+                .buttonStyle(.borderless)
+                .help(appState.t("叠加一条筛选条件", "Add Condition to Multi-Filter"))
+                .disabled(filterColumn.isEmpty || (filterOperator.requiresValue && filterValue.isEmpty))
+
+                Button {
+                    rawWhereDraft = filterSpec.rawWhere
+                    showRawWherePopover.toggle()
+                } label: {
+                    Text("WHERE")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(filterSpec.trimmedRawWhere == nil ? Color.secondary : Color.accentColor)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .popover(isPresented: $showRawWherePopover, arrowEdge: .bottom) {
+                    rawWherePopover
+                }
+
+                if !filterSpec.isEmpty || !filterSpec.conditions.isEmpty {
                     Button(appState.t("清除", "Clear")) { clearFilter() }
                         .buttonStyle(.borderless)
                 }
@@ -249,12 +360,38 @@ struct TableDataView: View {
             }
 
             Button {
+                showColumnManagerPopover.toggle()
+            } label: {
+                Label(
+                    hiddenColumns.isEmpty && pinnedColumns.isEmpty
+                        ? appState.t("列", "Cols")
+                        : appState.t("列 (\(columns.count - hiddenColumns.count)/\(columns.count))", "Cols (\(columns.count - hiddenColumns.count)/\(columns.count))"),
+                    systemImage: "tablecolumns"
+                )
+            }
+            .disabled(columns.isEmpty)
+            .help(appState.t("列显示与冻结设置", "Column Visibility & Pinning"))
+            .popover(isPresented: $showColumnManagerPopover, arrowEdge: .bottom) {
+                columnManagerPopover
+            }
+
+            Button {
                 showCellTransformBar.toggle()
             } label: {
                 Label(appState.t("转换", "Transform"), systemImage: "wand.and.stars")
             }
             .disabled(result == nil || selectedRowIndex == nil || selectedCellColumn == nil)
             .help(appState.t("切换单元格数据转换器", "Toggle Cell Data Converter"))
+
+            Button {
+                if let rowIdx = selectedRowIndex, let colName = selectedCellColumn {
+                    openQuickLook(rowIndex: rowIdx, columnName: colName)
+                }
+            } label: {
+                Label(appState.t("预览", "Preview"), systemImage: "eye")
+            }
+            .disabled(result == nil || selectedRowIndex == nil || selectedCellColumn == nil)
+            .help(appState.t("快速查看选中单元格（空格）", "Quick Look Cell (Space)"))
 
             Button {
                 showRowInspector.toggle()
@@ -271,15 +408,28 @@ struct TableDataView: View {
             }
 
             Menu {
-                ForEach(ExportFormat.allCases, id: \.self) { fmt in
-                    Button(appState.t("导出为 \(fmt.rawValue)...", "Export as \(fmt.rawValue)...")) {
-                        exportResult(format: fmt)
+                Section(appState.t("导出当前页", "Export Current Page")) {
+                    ForEach(ExportFormat.allCases, id: \.self) { fmt in
+                        Button(appState.t("导出当前页为 \(fmt.rawValue)...", "Export Page as \(fmt.rawValue)...")) {
+                            exportResult(format: fmt)
+                        }
+                    }
+                }
+                Section(appState.t("导出整张表 (最多 5 万行)", "Export Full Table (up to 50k rows)")) {
+                    ForEach(ExportFormat.allCases, id: \.self) { fmt in
+                        Button(appState.t("导出整表为 \(fmt.rawValue)...", "Export Full Table as \(fmt.rawValue)...")) {
+                            Task { await exportFullTable(format: fmt) }
+                        }
                     }
                 }
             } label: {
-                Label(appState.t("导出", "Export"), systemImage: "square.and.arrow.up")
+                if isExportingFull {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label(appState.t("导出", "Export"), systemImage: "square.and.arrow.up")
+                }
             }
-            .disabled(result == nil)
+            .disabled(result == nil || isExportingFull)
 
             Button {
                 Task { await loadData() }
@@ -291,6 +441,183 @@ struct TableDataView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private var activeFilterChipsBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if filterSpec.conditions.count > 1 {
+                    Picker("", selection: Binding(
+                        get: { filterSpec.combinator },
+                        set: { next in
+                            filterSpec.combinator = next
+                            pageIndex = 0
+                            exactTotalCount = nil
+                            Task { await loadData() }
+                        }
+                    )) {
+                        Text("AND").tag(FilterCombinator.and)
+                        Text("OR").tag(FilterCombinator.or)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 90)
+                }
+
+                ForEach(filterSpec.conditions) { cond in
+                    HStack(spacing: 4) {
+                        Button {
+                            if let idx = filterSpec.conditions.firstIndex(where: { $0.id == cond.id }) {
+                                filterSpec.conditions[idx].isEnabled.toggle()
+                                pageIndex = 0
+                                exactTotalCount = nil
+                                Task { await loadData() }
+                            }
+                        } label: {
+                            Image(systemName: cond.isEnabled ? "checkmark.circle.fill" : "circle")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.borderless)
+
+                        Text("\(cond.column) \(cond.op.rawValue) \(cond.op.requiresValue ? cond.value : "")")
+                            .font(.system(.caption2, design: .monospaced))
+                            .strikethrough(!cond.isEnabled)
+
+                        Button {
+                            filterSpec.conditions.removeAll { $0.id == cond.id }
+                            pageIndex = 0
+                            exactTotalCount = nil
+                            Task { await loadData() }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(cond.isEnabled ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.1))
+                    .foregroundStyle(cond.isEnabled ? Color.accentColor : .secondary)
+                    .clipShape(Capsule())
+                }
+
+                if let raw = filterSpec.trimmedRawWhere {
+                    HStack(spacing: 4) {
+                        Text("WHERE \(raw)")
+                            .font(.system(.caption2, design: .monospaced))
+                            .lineLimit(1)
+                        Button {
+                            filterSpec.rawWhere = ""
+                            rawWhereDraft = ""
+                            pageIndex = 0
+                            exactTotalCount = nil
+                            Task { await loadData() }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.purple.opacity(0.14))
+                    .foregroundStyle(Color.purple)
+                    .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+    }
+
+    private var rawWherePopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(appState.t("自定义 SQL WHERE 条件", "Custom SQL WHERE Clause"))
+                .font(.headline)
+            TextField(appState.t("例如：status = 'active' AND amount > 100", "e.g. status = 'active' AND amount > 100"), text: $rawWhereDraft, axis: .vertical)
+                .font(.system(.callout, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(2...4)
+            HStack {
+                Button(appState.t("清空", "Clear")) {
+                    rawWhereDraft = ""
+                    filterSpec.rawWhere = ""
+                    showRawWherePopover = false
+                    pageIndex = 0
+                    exactTotalCount = nil
+                    Task { await loadData() }
+                }
+                Spacer()
+                Button(appState.t("应用 WHERE", "Apply WHERE")) {
+                    filterSpec.rawWhere = rawWhereDraft
+                    showRawWherePopover = false
+                    pageIndex = 0
+                    exactTotalCount = nil
+                    Task { await loadData() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(12)
+        .frame(width: 360)
+    }
+
+    private var columnManagerPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(appState.t("列显示与固定（冻结到左侧）", "Columns Visibility & Pinning"))
+                    .font(.headline)
+                Spacer()
+                Button(appState.t("全部重置", "Reset")) {
+                    hiddenColumns.removeAll()
+                    pinnedColumns.removeAll()
+                    persistTabState()
+                }
+                .font(.caption)
+                .buttonStyle(.borderless)
+            }
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(columns) { col in
+                        let isVisible = !hiddenColumns.contains(col.name)
+                        let isPinned = pinnedColumns.contains(col.name)
+                        HStack(spacing: 8) {
+                            Toggle(isOn: Binding(
+                                get: { isVisible },
+                                set: { show in
+                                    if show {
+                                        hiddenColumns.remove(col.name)
+                                    } else if columns.count - hiddenColumns.count > 1 {
+                                        hiddenColumns.insert(col.name)
+                                    }
+                                    persistTabState()
+                                }
+                            )) {
+                                Text(col.name)
+                                    .font(.system(.callout, design: .monospaced))
+                            }
+                            .toggleStyle(.checkbox)
+
+                            Spacer()
+
+                            Button {
+                                togglePinColumn(col.name)
+                            } label: {
+                                Image(systemName: isPinned ? "pin.fill" : "pin")
+                                    .font(.caption)
+                                    .foregroundStyle(isPinned ? Color.accentColor : .secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help(isPinned ? appState.t("取消固定", "Unpin") : appState.t("固定到左侧", "Pin Left"))
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 280)
+        }
+        .padding(12)
+        .frame(width: 280)
     }
 
     private var pendingChangesBar: some View {
@@ -326,7 +653,7 @@ struct TableDataView: View {
             if let result {
                 let start = pageIndex * pageSize + (result.rows.isEmpty ? 0 : 1)
                 let end = pageIndex * pageSize + result.rows.count
-                let usesEstimate = ((appState.activeProfile?.kind == .mysql || appState.activeProfile?.kind == .postgresql) && activeFilter == nil && exactTotalCount == nil)
+                let usesEstimate = ((appState.activeProfile?.kind == .mysql || appState.activeProfile?.kind == .postgresql) && filterSpec.isEmpty && exactTotalCount == nil)
                 let displayedTotal = exactTotalCount ?? result.totalRowCount
                 let totalText = displayedTotal.map { count -> String in
                     let prefix = usesEstimate ? "~" : ""
@@ -355,6 +682,23 @@ struct TableDataView: View {
                 Text(String(format: "%.1f ms", result.executionTimeMs))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
+
+                if let activeCol = selectedCellColumn,
+                   let stats = TableGridColumnStats.compute(
+                       result: result,
+                       columnName: activeCol,
+                       rowIndices: selectedRowIndices.count > 1 ? selectedRowIndices : nil,
+                       pendingChanges: pendingChanges
+                   ) {
+                    Text(statsSummaryText(stats, isSelectionSubset: selectedRowIndices.count > 1))
+                        .font(.system(.caption2, design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.1))
+                        .foregroundStyle(Color.accentColor)
+                        .clipShape(Capsule())
+                        .lineLimit(1)
+                }
 
                 if !result.isEditable {
                     Text(appState.t("只读表格（无主键）", "Read-only grid (no primary key)"))
@@ -459,8 +803,8 @@ struct TableDataView: View {
                 database: database,
                 table: tableName,
                 page: PageRequest(offset: pageIndex * pageSize, limit: pageSize),
-                sort: sortOrder,
-                filter: activeFilter
+                sorts: sortOrders,
+                filterSpec: filterSpec
             )
             result = fetched
             if !fetched.columns.isEmpty {
@@ -469,21 +813,38 @@ struct TableDataView: View {
                     filterColumn = first
                 }
             }
+            if foreignKeys.isEmpty {
+                if let desc = try? await conn.describeTable(database: database, table: tableName) {
+                    foreignKeys = desc.foreignKeys
+                }
+            }
         } catch {
             AppLogger.shared.error("TableDataView", "Failed to load \(tableName): \(error.localizedDescription)")
             localError = error.localizedDescription
         }
     }
 
-    private func toggleSort(_ column: String) {
-        if let current = sortOrder, current.column == column {
-            if current.ascending {
-                sortOrder = SortOrderToggle.descending(column)
+    private func toggleSort(_ column: String, extend: Bool) {
+        if extend {
+            if let idx = sortOrders.firstIndex(where: { $0.column == column }) {
+                if sortOrders[idx].ascending {
+                    sortOrders[idx].ascending = false
+                } else {
+                    sortOrders.remove(at: idx)
+                }
             } else {
-                sortOrder = nil
+                sortOrders.append(TableSortOrder(column: column, ascending: true))
             }
         } else {
-            sortOrder = TableSortOrder(column: column, ascending: true)
+            if sortOrders.count == 1, sortOrders[0].column == column {
+                if sortOrders[0].ascending {
+                    sortOrders = [TableSortOrder(column: column, ascending: false)]
+                } else {
+                    sortOrders = []
+                }
+            } else {
+                sortOrders = [TableSortOrder(column: column, ascending: true)]
+            }
         }
         pageIndex = 0
         Task { await loadData() }
@@ -493,11 +854,15 @@ struct TableDataView: View {
         appState.tableDataStates[tabID] = TableDataViewState(
             pageIndex: pageIndex,
             pageSize: pageSize,
-            sortOrder: sortOrder,
+            sortOrder: sortOrders.first,
+            sortOrders: sortOrders,
             filterColumn: filterColumn,
             filterOperator: filterOperator,
             filterValue: filterValue,
-            activeFilter: activeFilter
+            activeFilter: nil,
+            filterSpec: filterSpec,
+            hiddenColumns: hiddenColumns,
+            pinnedColumns: pinnedColumns
         )
     }
 
@@ -506,7 +871,7 @@ struct TableDataView: View {
         isCountingExact = true
         defer { isCountingExact = false }
         let targetSchema = appState.activeProfile?.kind == .mysql ? database : nil
-        let sql = conn.dialect.buildCountQuery(table: tableName, schema: targetSchema, filter: activeFilter)
+        let sql = conn.dialect.buildCountQuery(table: tableName, schema: targetSchema, filterSpec: filterSpec)
         if let res = try? await conn.execute(sql: sql),
            let count = res.rows.first?.first?.int64Value {
             exactTotalCount = count
@@ -522,7 +887,7 @@ struct TableDataView: View {
             filterOperator = .equals
             filterValue = value.displayText
         }
-        applyFilter()
+        applySingleQuickFilter()
     }
 
     private func duplicateRow(_ rowIndex: Int) {
@@ -536,24 +901,102 @@ struct TableDataView: View {
         _ = pendingChanges.addInsert(defaults: defaults)
     }
 
-    private func applyFilter() {
+    private func applySingleQuickFilter() {
         guard !filterColumn.isEmpty else { return }
         exactTotalCount = nil
         if filterOperator.requiresValue && filterValue.isEmpty {
-            activeFilter = nil
+            filterSpec.conditions = []
         } else {
-            activeFilter = TableFilter(column: filterColumn, op: filterOperator, value: filterValue)
+            filterSpec.conditions = [TableFilterCondition(column: filterColumn, op: filterOperator, value: filterValue)]
         }
+        pageIndex = 0
+        Task { await loadData() }
+    }
+
+    private func addQuickFilterCondition() {
+        guard !filterColumn.isEmpty else { return }
+        guard !filterOperator.requiresValue || !filterValue.isEmpty else { return }
+        exactTotalCount = nil
+        filterSpec.conditions.append(TableFilterCondition(column: filterColumn, op: filterOperator, value: filterValue))
         pageIndex = 0
         Task { await loadData() }
     }
 
     private func clearFilter() {
         filterValue = ""
-        activeFilter = nil
+        rawWhereDraft = ""
+        filterSpec = TableFilterSpec()
         exactTotalCount = nil
         pageIndex = 0
         Task { await loadData() }
+    }
+
+    private func togglePinColumn(_ columnName: String) {
+        if let idx = pinnedColumns.firstIndex(of: columnName) {
+            pinnedColumns.remove(at: idx)
+        } else {
+            pinnedColumns.append(columnName)
+        }
+        persistTabState()
+    }
+
+    private func openQuickLook(rowIndex: Int, columnName: String) {
+        guard let result,
+              rowIndex >= 0, rowIndex < result.rows.count,
+              let colIdx = result.columns.firstIndex(where: { $0.name == columnName }),
+              colIdx < result.rows[rowIndex].count else { return }
+        let colMeta = result.columns[colIdx]
+        let value = pendingChanges.effectiveValue(rowIndex: rowIndex, column: columnName, original: result.rows[rowIndex][colIdx])
+        let gridEditable = result.isEditable && !appState.isReadOnlyEffective && !pendingChanges.isRowMarkedForDelete(rowIndex)
+        quickLookCell = QuickLookTarget(rowIndex: rowIndex, column: colMeta, value: value, isEditable: gridEditable)
+    }
+
+    private func startFKPeek(fk: ForeignKeyMetadata, value: CellValue) {
+        fkPeekTarget = FKPeekTarget(fk: fk, value: value)
+        fkPeekResult = nil
+        isLoadingFKPeek = true
+        Task {
+            defer { isLoadingFKPeek = false }
+            guard let conn = appState.connection(for: database) else { return }
+            let targetSchema = (appState.activeProfile?.kind == .mysql) ? database : nil
+            let qualified = conn.dialect.qualifiedTableName(table: fk.toTable, schema: targetSchema)
+            let sql = "SELECT * FROM \(qualified) WHERE \(conn.dialect.quoteIdentifier(fk.toColumn)) = \(conn.dialect.formatLiteral(value)) LIMIT 5;"
+            fkPeekResult = try? await conn.execute(sql: sql)
+        }
+    }
+
+    private func jumpToForeignKey(fk: ForeignKeyMetadata, value: CellValue) {
+        let filter = TableFilter(column: fk.toColumn, op: value.isNull ? .isNull : .equals, value: value.displayText)
+        appState.openTableData(fk.toTable, database: database, initialFilter: filter)
+    }
+
+    private func statsSummaryText(_ stats: TableGridColumnStats, isSelectionSubset: Bool) -> String {
+        let scope = isSelectionSubset
+            ? appState.t("已选\(stats.rowCount)行", "Sel \(stats.rowCount)")
+            : stats.columnName
+        if let sum = stats.sum, let avg = stats.average, let minV = stats.minValue, let maxV = stats.maxValue {
+            let fmt: (Double) -> String = { v in
+                floor(v) == v ? String(format: "%.0f", v) : String(format: "%.2f", v)
+            }
+            return "\(scope): Σ \(fmt(sum)) · μ \(fmt(avg)) · [\(fmt(minV))..\(fmt(maxV))]"
+        }
+        return "\(scope): \(stats.nonNullCount)/\(stats.rowCount) non-null"
+    }
+
+    private func exportFullTable(format: ExportFormat) async {
+        isExportingFull = true
+        defer { isExportingFull = false }
+        do {
+            let content = try await appState.exportFullTableData(database: database, tableName: tableName, format: format)
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = "\(tableName)_full.\(format.fileExtension)"
+            if panel.runModal() == .OK, let url = panel.url {
+                try content.write(to: url, atomically: true, encoding: .utf8)
+                appState.statusMessage = appState.t("已导出整表 \(tableName)", "Exported full table \(tableName)")
+            }
+        } catch {
+            localError = error.localizedDescription
+        }
     }
 
     private func keyPairsForRow(_ rowIndex: Int) -> [KeyPair] {
@@ -624,9 +1067,63 @@ struct TableDataView: View {
     }
 }
 
-private enum SortOrderToggle {
-    static func descending(_ column: String) -> TableSortOrder {
-        TableSortOrder(column: column, ascending: false)
+private struct ForeignKeyPeekSheet: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+
+    let fk: ForeignKeyMetadata
+    let value: CellValue
+    let result: QueryResult?
+    let isLoading: Bool
+    let onJump: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(
+                    appState.t("外键关联预览：\(fk.toTable).\(fk.toColumn) = \(value.displayText)", "FK Peek: \(fk.toTable).\(fk.toColumn) = \(value.displayText)"),
+                    systemImage: "link"
+                )
+                .font(.headline)
+                Spacer()
+                Button(appState.t("在数据页打开", "Open in Tab")) {
+                    onJump()
+                }
+                .buttonStyle(.borderedProminent)
+                Button(appState.t("关闭", "Close")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            Divider()
+
+            if isLoading {
+                Spacer()
+                HStack {
+                    Spacer()
+                    ProgressView(appState.t("正在查询关联记录...", "Fetching referenced row..."))
+                    Spacer()
+                }
+                Spacer()
+            } else if let result, !result.rows.isEmpty {
+                FastDataGridView(
+                    result: result,
+                    pendingChanges: nil,
+                    sortOrder: nil,
+                    isEditable: false,
+                    onEditCell: nil,
+                    onToggleDeleteRow: nil,
+                    language: appState.language
+                )
+            } else {
+                ContentUnavailableView(
+                    appState.t("未找到关联记录", "No Referenced Row Found"),
+                    systemImage: "tray",
+                    description: Text("\(fk.toTable).\(fk.toColumn) = \(value.displayText)")
+                )
+            }
+        }
+        .padding()
+        .frame(width: 680, height: 340)
     }
 }
 

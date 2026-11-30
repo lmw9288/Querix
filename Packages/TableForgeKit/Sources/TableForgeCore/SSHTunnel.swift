@@ -13,7 +13,8 @@ public actor SSHTunnel {
     public static func open(
         config: SSHTunnelConfig,
         remoteHost: String,
-        remotePort: Int
+        remotePort: Int,
+        secret: String? = nil
     ) async throws -> SSHTunnel {
         let sshHost = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
         let sshUser = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -29,11 +30,33 @@ public actor SSHTunnel {
             "-N",
             "-L", "127.0.0.1:\(localPort):\(remoteHost):\(remotePort)",
             "-o", "ExitOnForwardFailure=yes",
-            "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=accept-new",
             "-o", "ConnectTimeout=10",
             "-p", String(config.port)
         ]
+
+        let trimmedSecret = secret?.trimmingCharacters(in: .newlines)
+        let hasSecret = !(trimmedSecret?.isEmpty ?? true)
+        var askPassURL: URL?
+
+        if hasSecret, let trimmedSecret {
+            let scriptURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("tf_askpass_\(UUID().uuidString).sh")
+            let escaped = trimmedSecret.replacingOccurrences(of: "'", with: "'\\''")
+            let script = "#!/bin/sh\nprintf '%s\\n' '\(escaped)'\n"
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+            askPassURL = scriptURL
+
+            var env = ProcessInfo.processInfo.environment
+            env["SSH_ASKPASS"] = scriptURL.path
+            env["SSH_ASKPASS_REQUIRE"] = "force"
+            env["DISPLAY"] = env["DISPLAY"] ?? "tableforge:0"
+            process.environment = env
+            args.append(contentsOf: ["-o", "NumberOfPasswordPrompts=1"])
+        } else {
+            args.append(contentsOf: ["-o", "BatchMode=yes"])
+        }
 
         if let keyPath = config.privateKeyPath?.trimmingCharacters(in: .whitespacesAndNewlines),
            !keyPath.isEmpty {
@@ -46,6 +69,12 @@ public actor SSHTunnel {
         let stderrPipe = Pipe()
         process.standardError = stderrPipe
         process.standardOutput = FileHandle.nullDevice
+
+        defer {
+            if let askPassURL {
+                try? FileManager.default.removeItem(at: askPassURL)
+            }
+        }
 
         do {
             AppLogger.shared.info("SSHTunnel", "Opening tunnel 127.0.0.1:\(localPort) -> \(remoteHost):\(remotePort) via \(sshHost):\(config.port)")

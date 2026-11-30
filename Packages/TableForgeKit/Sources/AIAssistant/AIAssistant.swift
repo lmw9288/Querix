@@ -332,6 +332,7 @@ public enum SchemaPromptBuilder {
 }
 
 public actor AIConfigStore {
+    private let baseDirectory: URL
     private let fileURL: URL
 
     public init(baseDirectory: URL? = nil) {
@@ -343,6 +344,7 @@ public actor AIConfigStore {
                 ?? FileManager.default.temporaryDirectory
             dir = appSupport.appendingPathComponent("TableForge", isDirectory: true)
         }
+        self.baseDirectory = dir
         self.fileURL = dir.appendingPathComponent("ai_config.json")
     }
 
@@ -361,6 +363,31 @@ public actor AIConfigStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(config)
         try data.write(to: fileURL, options: .atomic)
+    }
+
+    public func loadAgentMessages(connectionID: UUID) -> [AgentChatMessage] {
+        let url = agentHistoryURL(for: connectionID)
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return (try? dec.decode([AgentChatMessage].self, from: data)) ?? []
+    }
+
+    public func saveAgentMessages(_ messages: [AgentChatMessage], connectionID: UUID, maxEntries: Int = 80) throws {
+        let dir = baseDirectory.appendingPathComponent("agent_chats", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let clipped = messages.count > maxEntries ? Array(messages.suffix(maxEntries)) : messages
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        let data = try enc.encode(clipped)
+        try data.write(to: agentHistoryURL(for: connectionID), options: .atomic)
+    }
+
+    private func agentHistoryURL(for connectionID: UUID) -> URL {
+        baseDirectory
+            .appendingPathComponent("agent_chats", isDirectory: true)
+            .appendingPathComponent("\(connectionID.uuidString).json")
     }
 }
 

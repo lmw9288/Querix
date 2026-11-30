@@ -339,10 +339,26 @@ public actor SQLiteConnection: DatabaseConnection {
         sort: TableSortOrder?,
         filter: TableFilter?
     ) async throws -> QueryResult {
+        try await fetchTableData(
+            database: database,
+            table: table,
+            page: page,
+            sorts: sort.map { [$0] } ?? [],
+            filterSpec: TableFilterSpec(legacyFilter: filter)
+        )
+    }
+
+    public func fetchTableData(
+        database: String?,
+        table: String,
+        page: PageRequest,
+        sorts: [TableSortOrder],
+        filterSpec: TableFilterSpec
+    ) async throws -> QueryResult {
         let structure = try await describeTable(database: database, table: table)
         let pkCols = structure.columns.filter(\.isPrimaryKey).map(\.name)
 
-        let countSQL = dialect.buildCountQuery(table: table, schema: nil, filter: filter)
+        let countSQL = dialect.buildCountQuery(table: table, schema: nil, filterSpec: filterSpec)
         let countRes = try executeInternal(sql: countSQL)
         let totalCount: Int64? = {
             if let first = countRes.rows.first?.first, case .integer(let n) = first {
@@ -354,8 +370,8 @@ public actor SQLiteConnection: DatabaseConnection {
         let selectSQL = dialect.buildSelectQuery(
             table: table,
             schema: nil,
-            filter: filter,
-            sort: sort,
+            filterSpec: filterSpec,
+            sorts: sorts,
             page: page
         )
         var result = try executeInternal(sql: selectSQL)

@@ -230,6 +230,8 @@ public actor ProfileStore {
     private let baseDirectory: URL
     private let profilesFileURL: URL
     private let historyFileURL: URL
+    private let savedQueriesFileURL: URL
+    private let sessionsFileURL: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
@@ -245,6 +247,8 @@ public actor ProfileStore {
         self.baseDirectory = resolvedDir
         self.profilesFileURL = resolvedDir.appendingPathComponent("connections.json")
         self.historyFileURL = resolvedDir.appendingPathComponent("query_history.json")
+        self.savedQueriesFileURL = resolvedDir.appendingPathComponent("saved_queries.json")
+        self.sessionsFileURL = resolvedDir.appendingPathComponent("workspace_sessions.json")
 
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -287,6 +291,34 @@ public actor ProfileStore {
         try ensureDirectoryExists()
         let data = try encoder.encode(existing)
         try data.write(to: historyFileURL, options: .atomic)
+    }
+
+    public func loadSavedQueries() throws -> [SavedQuery] {
+        guard FileManager.default.fileExists(atPath: savedQueriesFileURL.path) else {
+            return []
+        }
+        let data = try Data(contentsOf: savedQueriesFileURL)
+        return try decoder.decode([SavedQuery].self, from: data)
+    }
+
+    public func saveSavedQueries(_ queries: [SavedQuery]) throws {
+        try ensureDirectoryExists()
+        let data = try encoder.encode(queries)
+        try data.write(to: savedQueriesFileURL, options: .atomic)
+    }
+
+    public func loadWorkspaceSessions() throws -> [WorkspaceSessionSnapshot] {
+        guard FileManager.default.fileExists(atPath: sessionsFileURL.path) else {
+            return []
+        }
+        let data = try Data(contentsOf: sessionsFileURL)
+        return try decoder.decode([WorkspaceSessionSnapshot].self, from: data)
+    }
+
+    public func saveWorkspaceSessions(_ sessions: [WorkspaceSessionSnapshot]) throws {
+        try ensureDirectoryExists()
+        let data = try encoder.encode(sessions)
+        try data.write(to: sessionsFileURL, options: .atomic)
     }
 
     private func ensureDirectoryExists() throws {

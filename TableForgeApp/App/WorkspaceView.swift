@@ -95,10 +95,28 @@ struct WorkspaceView: View {
                             }
                         }
                     }
+                    Divider()
+                    Menu(appState.t("外观主题", "Theme Mode")) {
+                        ForEach(AppThemeMode.allCases) { mode in
+                            Button {
+                                appState.setThemeMode(mode)
+                            } label: {
+                                HStack {
+                                    Text(mode.title(for: appState.language))
+                                    if appState.themeMode == mode {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Button(appState.t("外观与排版设置...", "Appearance & Typography...")) {
+                        appState.showAppearanceSheet = true
+                    }
                 } label: {
                     Label(appState.language == .zhHans ? "中文" : "EN", systemImage: "globe")
                 }
-                .help(appState.t("切换界面语言", "Switch Language"))
+                .help(appState.t("切换界面语言与外观设置", "Switch Language & Appearance"))
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
@@ -177,6 +195,25 @@ struct WorkspaceView: View {
         .sheet(isPresented: $state.showConnectionOrganizerSheet) {
             ConnectionOrganizationSheet()
         }
+        .sheet(isPresented: $state.showConnectionTransferSheet) {
+            ConnectionTransferSheet()
+        }
+        .sheet(isPresented: $state.showCreateTableSheet) {
+            CreateTableSheet()
+        }
+        .sheet(isPresented: $state.showDataImportSheet) {
+            DataImportSheet()
+        }
+        .sheet(isPresented: $state.showSchemaDiffSheet) {
+            SchemaDiffSheet()
+        }
+        .sheet(isPresented: $state.showServerMonitorSheet) {
+            ServerMonitorSheet()
+        }
+        .sheet(isPresented: $state.showAppearanceSheet) {
+            AppearanceSettingsSheet()
+        }
+        .preferredColorScheme(resolvedColorScheme)
         .sheet(isPresented: $state.showLogViewerSheet) {
             LogViewerSheet()
         }
@@ -459,5 +496,13 @@ struct WorkspaceView: View {
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var resolvedColorScheme: ColorScheme? {
+        switch appState.themeMode {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
     }
 }

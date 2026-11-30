@@ -305,4 +305,164 @@ struct TableForgeCoreTests {
         #expect(sqlite?.kind == .sqlite)
         #expect(sqlite?.filePath == "/tmp/local_test.sqlite")
     }
+
+    @Test("Builds multi-filter WHERE, multi-sort SELECT, and computes numeric grid stats")
+    func multiFilterSortAndStats() {
+        let dialect = TestDialect()
+        let spec = TableFilterSpec(
+            conditions: [
+                TableFilterCondition(column: "age", op: .greaterOrEqual, value: "18"),
+                TableFilterCondition(column: "status", op: .equals, value: "active"),
+                TableFilterCondition(column: "ignored", op: .equals, value: "x", isEnabled: false)
+            ],
+            combinator: .or,
+            rawWhere: "WHERE deleted_at IS NULL"
+        )
+        let sql = dialect.buildSelectQuery(
+            table: "users",
+            schema: nil,
+            filterSpec: spec,
+            sorts: [TableSortOrder(column: "score", ascending: false), TableSortOrder(column: "id", ascending: true)],
+            page: PageRequest(offset: 0, limit: 50)
+        )
+        #expect(sql.contains("(\"age\" >= 18 OR \"status\" = 'active')"))
+        #expect(sql.contains("(deleted_at IS NULL)"))
+        #expect(sql.contains("ORDER BY \"score\" DESC, \"id\" ASC"))
+
+        let res = QueryResult(
+            columns: [ColumnMetadata(name: "amount")],
+            rows: [[.integer(10)], [.real(25.5)], [.null], [.text("4.5")]]
+        )
+        let stats = TableGridColumnStats.compute(result: res, columnName: "amount")
+        #expect(stats?.rowCount == 4)
+        #expect(stats?.nullCount == 1)
+        #expect(stats?.numericCount == 3)
+        #expect(stats?.sum == 40.0)
+        #expect(stats?.minValue == 4.5)
+        #expect(stats?.maxValue == 25.5)
+    }
+
+    @Test("Generates CREATE TABLE, index, and FK migration SQL and SchemaDiff")
+    func createTableAlterIndexAndSchemaDiff() throws {
+        let dialect = TestDialect()
+        let createSQL = try TableCreateSQLBuilder.buildCreateTableSQL(
+            table: "orders",
+            columns: [
+                TableColumnDraft(name: "id", dataType: "INTEGER", isPrimaryKey: true, isAutoIncrement: true, isNullable: false),
+                TableColumnDraft(name: "user_id", dataType: "INTEGER", isNullable: false)
+            ],
+            dialect: dialect,
+            kind: .postgresql
+        )
+        #expect(createSQL.contains("SERIAL PRIMARY KEY"))
+
+        let fkSQL = try TableAlterSQLBuilder.buildSQL(
+            table: "orders",
+            operations: [.addForeignKey(constraintName: nil, column: "user_id", refTable: "users", refColumn: "id", onUpdate: "CASCADE", onDelete: "RESTRICT")],
+            dialect: dialect,
+            kind: .postgresql
+        )
+        #expect(fkSQL[0].contains("FOREIGN KEY (\"user_id\") REFERENCES \"users\" (\"id\")"))
+
+        let src = [
+            TableStructure(
+                name: "users",
+                columns: [
+                    ColumnMetadata(name: "id", declaredType: "INTEGER", isPrimaryKey: true),
+                    ColumnMetadata(name: "email", declaredType: "TEXT")
+                ],
+                indexes: [IndexMetadata(name: "idx_users_email", isUnique: true, columns: ["email"])]
+            )
+        ]
+        let dst = [
+            TableStructure(
+                name: "users",
+                columns: [ColumnMetadata(name: "id", declaredType: "INTEGER", isPrimaryKey: true)]
+            )
+        ]
+        let diff = SchemaDiffEngine.compare(source: src, target: dst, targetDialect: dialect, targetKind: .sqlite)
+        #expect(diff.items.count == 2)
+        #expect(diff.migrationScript.contains("ADD COLUMN \"email\""))
+        #expect(diff.migrationScript.contains("CREATE UNIQUE INDEX \"idx_users_email\""))
+    }
+
+    @Test("CSVJSONImporter parses quoted CSV and JSON arrays and generates INSERTs")
+    func csvAndJsonImporter() throws {
+        let csv = "id,name,active,note\n1,\"Alice, Jr.\",true,\"Line 1\nLine 2\"\n2,Bob,false,NULL\n"
+        let parsed = try CSVJSONImporter.parseCSV(csv)
+        #expect(parsed.columns == ["id", "name", "active", "note"])
+        #expect(parsed.rows.count == 2)
+        #expect(parsed.rows[0][0] == .integer(1))
+        #expect(parsed.rows[0][1] == .text("Alice, Jr."))
+        #expect(parsed.rows[1][3] == .null)
+
+        let jsonData = Data("[{\"name\":\"Ana\",\"score\":98.5}]".utf8)
+        let jsonParsed = try CSVJSONImporter.parseJSON(jsonData)
+        #expect(jsonParsed.columns == ["name", "score"])
+        #expect(jsonParsed.rows[0][1] == .real(98.5))
+
+        let inserts = try CSVJSONImporter.buildInsertStatements(
+            table: "users",
+            targetColumns: parsed.columns,
+            rows: parsed.rows,
+            dialect: TestDialect(),
+            batchSize: 10
+        )
+        #expect(inserts.count == 1)
+        #expect(inserts[0].contains("INSERT INTO \"users\""))
+    }
+
+    @Test("ExplainPlanParser, ResultDiffEngine, SQLContextAnalyzer, and SSHConfigParser work cleanly")
+    func explainResultDiffSQLContextAndSSH() throws {
+        let pgJSON = """
+        [{"Plan":{"Node Type":"Hash Join","Plan Rows":10,"Total Cost":42.5,"Actual Total Time":3.2,"Plans":[{"Node Type":"Seq Scan","Relation Name":"users","Alias":"u","Plan Rows":50,"Total Cost":12.0}]},"Execution Time":4.1}]
+        """
+        let pgPlan = ExplainPlanParser.parsePostgresJSON(pgJSON)
+        #expect(pgPlan?.hasFullTableScan == true)
+        #expect(pgPlan?.flattenedCount == 2)
+        #expect(pgPlan?.executionTimeMs == 4.1)
+
+        let base = QueryResult(
+            columns: [ColumnMetadata(name: "id", isPrimaryKey: true), ColumnMetadata(name: "name")],
+            rows: [[.integer(1), .text("Alice")], [.integer(2), .text("Bob")]],
+            primaryKeyColumns: ["id"]
+        )
+        let next = QueryResult(
+            columns: [ColumnMetadata(name: "id", isPrimaryKey: true), ColumnMetadata(name: "name")],
+            rows: [[.integer(1), .text("Alice V2")], [.integer(3), .text("Cara")]],
+            primaryKeyColumns: ["id"]
+        )
+        let rDiff = ResultDiffEngine.compare(baseline: base, target: next)
+        #expect(rDiff.modifiedCount == 1)
+        #expect(rDiff.removedCount == 1)
+        #expect(rDiff.addedCount == 1)
+
+        let sql = "SELECT u. FROM users u JOIN orders o ON o.user_id = u.id"
+        let dotOffset = (sql as NSString).range(of: "u.").upperBound
+        let suggestions = SQLContextAnalyzer.autocompleteSuggestions(
+            sql: sql,
+            utf16CursorOffset: dotOffset,
+            partialWord: "",
+            columnsByTable: [
+                "users": [ColumnMetadata(name: "email"), ColumnMetadata(name: "id")],
+                "orders": [ColumnMetadata(name: "total")]
+            ],
+            fallbackIdentifiers: ["users", "orders", "total"],
+            keywords: ["SELECT", "FROM"]
+        )
+        #expect(suggestions == ["email", "id"])
+
+        let sshCfg = """
+        Host prod-bastion
+            HostName 10.0.1.5
+            User deploy
+            Port 2222
+            IdentityFile ~/.ssh/prod_key
+        """
+        let hosts = SSHConfigParser.parse(sshCfg)
+        #expect(hosts.count == 1)
+        #expect(hosts[0].alias == "prod-bastion")
+        #expect(hosts[0].port == 2222)
+        #expect(hosts[0].username == "deploy")
+    }
 }

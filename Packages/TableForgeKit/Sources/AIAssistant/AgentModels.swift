@@ -45,7 +45,7 @@ public struct AgentRuntimeContext: Sendable {
     }
 }
 
-public struct AgentToolStep: Identifiable, Sendable, Equatable {
+public struct AgentToolStep: Identifiable, Sendable, Equatable, Codable {
     public let id: UUID
     public let toolName: String
     public let argumentsSummary: String
@@ -76,14 +76,14 @@ public struct AgentToolStep: Identifiable, Sendable, Equatable {
     }
 }
 
-public enum AgentProposalStatus: Sendable, Equatable {
+public enum AgentProposalStatus: Sendable, Equatable, Codable {
     case pending
     case executed(affectedRows: Int)
     case rejected
     case failed(String)
 }
 
-public struct AgentMutationProposal: Identifiable, Sendable, Equatable {
+public struct AgentMutationProposal: Identifiable, Sendable, Equatable, Codable {
     public let id: UUID
     public var sql: String
     public let database: String?
@@ -124,8 +124,8 @@ public struct AgentMutationProposal: Identifiable, Sendable, Equatable {
     }
 }
 
-public struct AgentChatMessage: Identifiable, Sendable, Equatable {
-    public enum Role: String, Sendable, Equatable {
+public struct AgentChatMessage: Identifiable, Sendable, Equatable, Codable {
+    public enum Role: String, Sendable, Equatable, Codable {
         case user
         case assistant
         case error

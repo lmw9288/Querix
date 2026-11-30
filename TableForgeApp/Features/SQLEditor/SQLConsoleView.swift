@@ -22,7 +22,15 @@ struct SQLConsoleView: View {
     @State private var errorMessage: String?
     @State private var statusBanner: String?
     @State private var showHistoryPopover: Bool = false
+    @State private var showSavedQueriesPopover: Bool = false
     @State private var showAIAssistant: Bool = false
+    @State private var pinnedResults: [PinnedQueryResult] = []
+    @State private var selectedPinnedID: UUID?
+    @State private var showChartMode: Bool = false
+    @State private var visualExplainSummary: ExplainPlanSummary?
+    @State private var showVisualExplain: Bool = true
+    @State private var showResultDiffSheet: Bool = false
+    @State private var quickLookTarget: (row: Int, col: ColumnMetadata, val: CellValue)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,6 +44,8 @@ struct SQLConsoleView: View {
                         selectedText: $selectedText,
                         cursorOffset: $cursorOffset,
                         autocompleteIdentifiers: appState.allKnownIdentifiers,
+                        columnsByTable: appState.cachedColumnsByTable,
+                        fontSize: CGFloat(appState.editorFontSize),
                         onRunCurrent: {
                             triggerRunCurrentOrSelection()
                         },
@@ -74,6 +84,7 @@ struct SQLConsoleView: View {
                     selectedResultIndex = saved.selectedResultIndex
                     errorMessage = saved.errorMessage
                     statusBanner = saved.statusBanner
+                    pinnedResults = saved.pinnedResults
                     updateFilteredResultCache()
                 } else {
                     selectedDatabase = database ?? appState.activeDatabases.first
@@ -90,6 +101,28 @@ struct SQLConsoleView: View {
         .onChange(of: selectedDatabase) { _, _ in persistSession() }
         .onChange(of: resultSearchText) { _, _ in updateFilteredResultCache() }
         .onChange(of: selectedResultIndex) { _, _ in updateFilteredResultCache() }
+        .sheet(isPresented: $showResultDiffSheet) {
+            ResultDiffSheet(candidates: diffCandidates)
+        }
+        .sheet(item: Binding(
+            get: { quickLookTarget.map { QuickLookWrapper(row: $0.row, col: $0.col, val: $0.val) } },
+            set: { if $0 == nil { quickLookTarget = nil } }
+        )) { item in
+            CellQuickLookSheet(
+                rowIndex: item.row,
+                column: item.col,
+                value: item.val,
+                isEditable: false,
+                onApplyValue: nil
+            )
+        }
+    }
+
+    private struct QuickLookWrapper: Identifiable {
+        let id = UUID()
+        let row: Int
+        let col: ColumnMetadata
+        let val: CellValue
     }
 
     private func starterSQL(for kind: DatabaseKind) -> String {
@@ -196,6 +229,38 @@ struct SQLConsoleView: View {
             .help(appState.t("插入 SQL 模板片段（⌘/ 切换注释）", "Insert SQL Snippet (⌘/ Toggle Comment)"))
 
             Button {
+                showSavedQueriesPopover.toggle()
+            } label: {
+                Label(appState.t("收藏", "Saved"), systemImage: "star")
+            }
+            .popover(isPresented: $showSavedQueriesPopover, arrowEdge: .bottom) {
+                SavedQueriesPopover(
+                    currentSQL: sqlText,
+                    activeDatabase: activeDatabase,
+                    onInsert: { savedSQL in
+                        sqlText = savedSQL
+                        showSavedQueriesPopover = false
+                    },
+                    onRun: { savedSQL in
+                        sqlText = savedSQL
+                        showSavedQueriesPopover = false
+                        triggerRun(selectionOnly: false)
+                    }
+                )
+            }
+
+            Menu {
+                Button(appState.t("打开本地 .sql 文件...", "Open .sql File...")) {
+                    openSQLFileFromDisk()
+                }
+                Button(appState.t("保存为 .sql 文件...", "Save to .sql File...")) {
+                    saveSQLFileToDisk()
+                }
+            } label: {
+                Label(appState.t("脚本", "File"), systemImage: "doc")
+            }
+
+            Button {
                 showHistoryPopover.toggle()
             } label: {
                 Label(appState.t("历史记录", "History"), systemImage: "clock.arrow.circlepath")
@@ -207,6 +272,8 @@ struct SQLConsoleView: View {
             Button {
                 sqlText = ""
                 results = []
+                selectedPinnedID = nil
+                visualExplainSummary = nil
                 selectedCell = nil
                 resultSearchText = ""
                 errorMessage = nil
@@ -272,29 +339,56 @@ struct SQLConsoleView: View {
                 Divider()
             }
 
-            if results.count > 1 {
-                HStack(spacing: 6) {
-                    Text(appState.t("结果集:", "Results:"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    ForEach(results.indices, id: \.self) { idx in
-                        Button(appState.t("结果 \(idx + 1)（\(results[idx].rows.count) 行）", "Set \(idx + 1) (\(results[idx].rows.count) rows)")) {
-                            selectedResultIndex = idx
+            if results.count > 1 || !pinnedResults.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Text(appState.t("结果集:", "Results:"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(results.indices, id: \.self) { idx in
+                            let isCurrent = selectedPinnedID == nil && selectedResultIndex == idx
+                            Button(appState.t("结果 \(idx + 1)（\(results[idx].rows.count) 行）", "Set \(idx + 1) (\(results[idx].rows.count) rows)")) {
+                                selectedPinnedID = nil
+                                selectedResultIndex = idx
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(isCurrent ? .accentColor : .secondary)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.bordered)
-                        .tint(selectedResultIndex == idx ? .accentColor : .secondary)
-                        .controlSize(.small)
+                        ForEach(pinnedResults) { pinned in
+                            let isCurrent = selectedPinnedID == pinned.id
+                            HStack(spacing: 3) {
+                                Button {
+                                    selectedPinnedID = pinned.id
+                                } label: {
+                                    Label("\(pinned.title) (\(pinned.result.rows.count))", systemImage: "pin.fill")
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(isCurrent ? .orange : .secondary)
+                                .controlSize(.small)
+
+                                Button {
+                                    pinnedResults.removeAll { $0.id == pinned.id }
+                                    if selectedPinnedID == pinned.id { selectedPinnedID = nil }
+                                    persistSession()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8, weight: .bold))
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        Spacer()
                     }
-                    Spacer()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
                 Divider()
             }
 
-            if results.indices.contains(selectedResultIndex) {
-                let rawResult = results[selectedResultIndex]
-                let activeResult = cachedFilteredResult ?? rawResult
+            if let displayedPair = activeResultPair {
+                let rawResult = displayedPair.raw
+                let activeResult = displayedPair.filtered
                 if rawResult.columns.isEmpty {
                     VStack(spacing: 8) {
                         Spacer()
@@ -331,45 +425,110 @@ struct SQLConsoleView: View {
                             .buttonStyle(.borderless)
                         }
                         Spacer()
+
+                        if visualExplainSummary != nil && selectedPinnedID == nil {
+                            Button {
+                                showVisualExplain.toggle()
+                            } label: {
+                                Label(showVisualExplain ? appState.t("原表", "Raw") : appState.t("执行计划图", "Plan Tree"), systemImage: "gauge.with.dots.needle.33percent")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+
+                        Button {
+                            showChartMode.toggle()
+                        } label: {
+                            Label(appState.t("图表", "Chart"), systemImage: showChartMode ? "tablecells" : "chart.bar")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(showChartMode ? .accentColor : .secondary)
+                        .controlSize(.mini)
+
+                        if selectedPinnedID == nil {
+                            Button {
+                                pinCurrentResult(rawResult)
+                            } label: {
+                                Label(appState.t("固定", "Pin"), systemImage: "pin")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help(appState.t("固定此结果集以便对比", "Pin result for comparison"))
+                        }
+
+                        if diffCandidates.count >= 2 {
+                            Button {
+                                showResultDiffSheet = true
+                            } label: {
+                                Label(appState.t("对比", "Diff"), systemImage: "square.split.2x1")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
                     Divider()
 
-                    FastDataGridView(
-                        result: activeResult,
-                        pendingChanges: nil,
-                        sortOrder: nil,
-                        isEditable: false,
-                        onSortColumn: nil,
-                        onEditCell: nil,
-                        onToggleDeleteRow: nil,
-                        onSelectCell: { rowIdx, columnName in
-                            selectedCell = (rowIdx, columnName)
-                            showCellTransformBar = true
-                        },
-                        dialect: appState.connection(for: activeDatabase)?.dialect,
-                        language: appState.language
-                    )
-
-                    if showCellTransformBar,
-                       let cell = selectedCell,
-                       cell.row >= 0,
-                       cell.row < activeResult.rows.count,
-                       let colIdx = activeResult.columns.firstIndex(where: { $0.name == cell.column }),
-                       colIdx < activeResult.rows[cell.row].count {
-                        Divider()
-                        CellTransformBar(
-                            rowIndex: cell.row,
-                            column: activeResult.columns[colIdx],
-                            value: activeResult.rows[cell.row][colIdx],
+                    if let plan = visualExplainSummary, showVisualExplain, selectedPinnedID == nil {
+                        ExplainPlanView(summary: plan) {
+                            appState.showAIAgentPanel = true
+                            appState.sendAgentMessage(
+                                appState.t("请分析当前 SQL 与执行计划瓶颈并给出优化建议：\n```sql\n\(sqlText)\n```", "Analyze this SQL and execution plan for bottlenecks:\n```sql\n\(sqlText)\n```"),
+                                includeTabContext: true
+                            )
+                        }
+                    } else if showChartMode {
+                        ResultChartView(result: activeResult)
+                    } else {
+                        FastDataGridView(
+                            result: activeResult,
+                            pendingChanges: nil,
+                            sortOrder: nil,
                             isEditable: false,
-                            onApplyValue: nil,
-                            onClose: {
-                                showCellTransformBar = false
-                            }
+                            rowHeight: appState.gridDensity.rowHeight,
+                            fontSize: CGFloat(appState.gridFontSize),
+                            onSortColumn: nil,
+                            onEditCell: nil,
+                            onToggleDeleteRow: nil,
+                            onSelectCell: { rowIdx, columnName in
+                                selectedCell = (rowIdx, columnName)
+                                showCellTransformBar = true
+                            },
+                            onQuickLookCell: { rowIdx, columnName in
+                                if let colIdx = activeResult.columns.firstIndex(where: { $0.name == columnName }),
+                                   rowIdx >= 0, rowIdx < activeResult.rows.count,
+                                   colIdx < activeResult.rows[rowIdx].count {
+                                    quickLookTarget = (rowIdx, activeResult.columns[colIdx], activeResult.rows[rowIdx][colIdx])
+                                }
+                            },
+                            dialect: appState.connection(for: activeDatabase)?.dialect,
+                            language: appState.language
                         )
+
+                        if showCellTransformBar,
+                           let cell = selectedCell,
+                           cell.row >= 0,
+                           cell.row < activeResult.rows.count,
+                           let colIdx = activeResult.columns.firstIndex(where: { $0.name == cell.column }),
+                           colIdx < activeResult.rows[cell.row].count {
+                            Divider()
+                            CellTransformBar(
+                                rowIndex: cell.row,
+                                column: activeResult.columns[colIdx],
+                                value: activeResult.rows[cell.row][colIdx],
+                                isEditable: false,
+                                onApplyValue: nil,
+                                onClose: {
+                                    showCellTransformBar = false
+                                }
+                            )
+                        }
                     }
                 }
             } else if isRunning {
@@ -477,17 +636,72 @@ struct SQLConsoleView: View {
         switch kind {
         case .sqlite:
             explainSQL = "EXPLAIN QUERY PLAN \(stmt)"
-        case .mysql, .postgresql:
-            explainSQL = "EXPLAIN \(stmt)"
+        case .mysql:
+            explainSQL = "EXPLAIN FORMAT=JSON \(stmt)"
+        case .postgresql:
+            explainSQL = "EXPLAIN (FORMAT JSON) \(stmt)"
         }
-        Task { await executeStatements([explainSQL]) }
+        Task {
+            await executeStatements([explainSQL])
+            if let first = results.first {
+                visualExplainSummary = ExplainPlanParser.parse(result: first, kind: kind)
+                showVisualExplain = visualExplainSummary != nil
+            }
+        }
     }
 
     private func triggerRun(selectionOnly: Bool) {
         let source = selectionOnly ? selectedText : sqlText
         let statements = SQLStatementSplitter.split(source)
         guard !statements.isEmpty else { return }
+        visualExplainSummary = nil
         runCheckedStatements(statements)
+    }
+
+    private var activeResultPair: (raw: QueryResult, filtered: QueryResult)? {
+        if let pinnedID = selectedPinnedID,
+           let pinned = pinnedResults.first(where: { $0.id == pinnedID }) {
+            return (pinned.result, filteredResult(pinned.result))
+        }
+        guard results.indices.contains(selectedResultIndex) else { return nil }
+        let raw = results[selectedResultIndex]
+        return (raw, cachedFilteredResult ?? raw)
+    }
+
+    private var diffCandidates: [ResultDiffSheet.CandidateResult] {
+        var list: [ResultDiffSheet.CandidateResult] = pinnedResults.map {
+            ResultDiffSheet.CandidateResult(id: $0.id, title: "Pin: \($0.title)", result: $0.result)
+        }
+        for (idx, res) in results.enumerated() where !res.columns.isEmpty {
+            list.append(ResultDiffSheet.CandidateResult(id: res.id, title: "Set \(idx + 1)", result: res))
+        }
+        return list
+    }
+
+    private func pinCurrentResult(_ result: QueryResult) {
+        let title = appState.t("固定 \(pinnedResults.count + 1)", "Pin \(pinnedResults.count + 1)")
+        pinnedResults.append(PinnedQueryResult(title: title, result: result))
+        persistSession()
+    }
+
+    private func openSQLFileFromDisk() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = appState.t("打开 SQL 脚本文件", "Open SQL Script File")
+        if panel.runModal() == .OK, let url = panel.url,
+           let content = try? String(contentsOf: url, encoding: .utf8) {
+            sqlText = content
+        }
+    }
+
+    private func saveSQLFileToDisk() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "query.sql"
+        if panel.runModal() == .OK, let url = panel.url {
+            try? sqlText.write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 
     private func runCheckedStatements(_ statements: [String]) {
@@ -524,7 +738,8 @@ struct SQLConsoleView: View {
             results: results,
             selectedResultIndex: selectedResultIndex,
             errorMessage: errorMessage,
-            statusBanner: statusBanner
+            statusBanner: statusBanner,
+            pinnedResults: pinnedResults
         )
     }
 

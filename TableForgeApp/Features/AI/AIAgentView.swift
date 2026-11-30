@@ -11,6 +11,7 @@ struct AIAgentView: View {
     @State private var showSettingsSheet: Bool = false
     @State private var expandedStepGroups: Set<UUID> = []
     @State private var expandedStepDetails: Set<UUID> = []
+    @State private var expandedChartPreviews: Set<UUID> = []
     @State private var editingProposalSQL: [UUID: String] = [:]
 
     private var quickPrompts: [String] {
@@ -370,12 +371,26 @@ struct AIAgentView: View {
     }
 
     private func inlineResultPreview(_ result: QueryResult) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let showingChart = expandedChartPreviews.contains(result.id)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(appState.t("结果预览（\(result.rows.count) 行）", "Result Preview (\(result.rows.count) rows)"))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
+                if !result.columns.isEmpty && !result.rows.isEmpty {
+                    Button {
+                        if showingChart {
+                            expandedChartPreviews.remove(result.id)
+                        } else {
+                            expandedChartPreviews.insert(result.id)
+                        }
+                    } label: {
+                        Label(showingChart ? appState.t("表格", "Table") : appState.t("图表", "Chart"), systemImage: showingChart ? "tablecells" : "chart.bar")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.borderless)
+                }
                 if !result.executedSQL.isEmpty {
                     Button(appState.t("打开查询", "Open Query")) {
                         appState.openNewSQLConsole(
@@ -389,7 +404,11 @@ struct AIAgentView: View {
                 }
             }
 
-            if !result.columns.isEmpty && !result.rows.isEmpty {
+            if showingChart {
+                ResultChartView(result: result, compact: true)
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else if !result.columns.isEmpty && !result.rows.isEmpty {
                 ScrollView(.horizontal, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 8) {

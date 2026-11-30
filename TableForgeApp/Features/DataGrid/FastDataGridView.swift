@@ -5,17 +5,82 @@ import TableForgeCore
 struct FastDataGridView: NSViewRepresentable {
     let result: QueryResult
     let pendingChanges: PendingChangeSet?
-    let sortOrder: TableSortOrder?
+    let sortOrders: [TableSortOrder]
     let isEditable: Bool
-    let onSortColumn: ((String) -> Void)?
+    var hiddenColumns: Set<String> = []
+    var pinnedColumns: [String] = []
+    var foreignKeys: [ForeignKeyMetadata] = []
+    var rowHeight: CGFloat = 24
+    var fontSize: CGFloat = 12
+    let onSortColumn: ((_ column: String, _ extendMultiSort: Bool) -> Void)?
     let onEditCell: ((_ rowIndex: Int, _ columnName: String, _ newValue: CellValue) -> Void)?
     let onToggleDeleteRow: ((_ rowIndex: Int) -> Void)?
     var onSelectRow: ((Int?) -> Void)? = nil
+    var onSelectionChanged: ((_ selectedRows: [Int], _ activeColumn: String?) -> Void)? = nil
     var onSelectCell: ((_ rowIndex: Int, _ columnName: String) -> Void)? = nil
+    var onQuickLookCell: ((_ rowIndex: Int, _ columnName: String) -> Void)? = nil
     var onDuplicateRow: ((_ rowIndex: Int) -> Void)? = nil
     var onFilterByValue: ((_ columnName: String, _ value: CellValue) -> Void)? = nil
+    var onPeekForeignKey: ((_ fk: ForeignKeyMetadata, _ value: CellValue) -> Void)? = nil
+    var onJumpForeignKey: ((_ fk: ForeignKeyMetadata, _ value: CellValue) -> Void)? = nil
+    var onTogglePinColumn: ((_ columnName: String) -> Void)? = nil
+    var onHideColumn: ((_ columnName: String) -> Void)? = nil
     var dialect: (any SQLDialect)? = nil
     var language: AppLanguage = .zhHans
+
+    init(
+        result: QueryResult,
+        pendingChanges: PendingChangeSet?,
+        sortOrder: TableSortOrder?,
+        sortOrders: [TableSortOrder] = [],
+        isEditable: Bool,
+        hiddenColumns: Set<String> = [],
+        pinnedColumns: [String] = [],
+        foreignKeys: [ForeignKeyMetadata] = [],
+        rowHeight: CGFloat = 24,
+        fontSize: CGFloat = 12,
+        onSortColumn: ((String) -> Void)? = nil,
+        onMultiSortColumn: ((_ column: String, _ extendMultiSort: Bool) -> Void)? = nil,
+        onEditCell: ((_ rowIndex: Int, _ columnName: String, _ newValue: CellValue) -> Void)?,
+        onToggleDeleteRow: ((_ rowIndex: Int) -> Void)?,
+        onSelectRow: ((Int?) -> Void)? = nil,
+        onSelectionChanged: ((_ selectedRows: [Int], _ activeColumn: String?) -> Void)? = nil,
+        onSelectCell: ((_ rowIndex: Int, _ columnName: String) -> Void)? = nil,
+        onQuickLookCell: ((_ rowIndex: Int, _ columnName: String) -> Void)? = nil,
+        onDuplicateRow: ((_ rowIndex: Int) -> Void)? = nil,
+        onFilterByValue: ((_ columnName: String, _ value: CellValue) -> Void)? = nil,
+        onPeekForeignKey: ((_ fk: ForeignKeyMetadata, _ value: CellValue) -> Void)? = nil,
+        onJumpForeignKey: ((_ fk: ForeignKeyMetadata, _ value: CellValue) -> Void)? = nil,
+        onTogglePinColumn: ((_ columnName: String) -> Void)? = nil,
+        onHideColumn: ((_ columnName: String) -> Void)? = nil,
+        dialect: (any SQLDialect)? = nil,
+        language: AppLanguage = .zhHans
+    ) {
+        self.result = result
+        self.pendingChanges = pendingChanges
+        self.sortOrders = !sortOrders.isEmpty ? sortOrders : (sortOrder.map { [$0] } ?? [])
+        self.isEditable = isEditable
+        self.hiddenColumns = hiddenColumns
+        self.pinnedColumns = pinnedColumns
+        self.foreignKeys = foreignKeys
+        self.rowHeight = rowHeight
+        self.fontSize = fontSize
+        self.onSortColumn = onMultiSortColumn ?? onSortColumn.map { cb in { col, _ in cb(col) } }
+        self.onEditCell = onEditCell
+        self.onToggleDeleteRow = onToggleDeleteRow
+        self.onSelectRow = onSelectRow
+        self.onSelectionChanged = onSelectionChanged
+        self.onSelectCell = onSelectCell
+        self.onQuickLookCell = onQuickLookCell
+        self.onDuplicateRow = onDuplicateRow
+        self.onFilterByValue = onFilterByValue
+        self.onPeekForeignKey = onPeekForeignKey
+        self.onJumpForeignKey = onJumpForeignKey
+        self.onTogglePinColumn = onTogglePinColumn
+        self.onHideColumn = onHideColumn
+        self.dialect = dialect
+        self.language = language
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -37,8 +102,8 @@ struct FastDataGridView: NSViewRepresentable {
         tableView.allowsColumnReordering = true
         tableView.allowsColumnResizing = true
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
-        tableView.allowsMultipleSelection = false
-        tableView.rowHeight = 24
+        tableView.allowsMultipleSelection = true
+        tableView.rowHeight = rowHeight
         tableView.intercellSpacing = NSSize(width: 6, height: 2)
         tableView.headerView = NSTableHeaderView()
 
@@ -49,6 +114,9 @@ struct FastDataGridView: NSViewRepresentable {
         }
         tableView.onCopyRequested = { [weak coordinator = context.coordinator] in
             coordinator?.copyHighlightedCellOrRow() ?? false
+        }
+        tableView.onQuickLookRequested = { [weak coordinator = context.coordinator] in
+            coordinator?.triggerQuickLookForHighlightedCell() ?? false
         }
 
         let menu = NSMenu()
@@ -83,30 +151,52 @@ struct FastDataGridView: NSViewRepresentable {
 
         private var lastResultID: UUID?
         private var lastPendingChanges: PendingChangeSet?
-        private var lastSortOrder: TableSortOrder?
+        private var lastSortOrders: [TableSortOrder] = []
         private var lastIsEditable: Bool?
+        private var lastHiddenColumns: Set<String> = []
+        private var lastPinnedColumns: [String] = []
+        private var lastRowHeight: CGFloat = 24
+        private var lastFontSize: CGFloat = 12
         private var currentColumnSignature: [String] = []
         private var columnIndexByName: [String: Int] = [:]
+        private var foreignKeyByColumn: [String: ForeignKeyMetadata] = [:]
         private var highlightedCell: (row: Int, colID: String)?
 
         init(parent: FastDataGridView) {
             self.parent = parent
         }
 
+        private func orderedVisibleColumns(from columns: [ColumnMetadata], hidden: Set<String>, pinned: [String]) -> [ColumnMetadata] {
+            let visible = columns.filter { !hidden.contains($0.name) }
+            let pinRank = Dictionary(uniqueKeysWithValues: pinned.enumerated().map { ($0.element, $0.offset) })
+            let leading = visible.filter { pinRank[$0.name] != nil }
+                .sorted { (pinRank[$0.name] ?? 0) < (pinRank[$1.name] ?? 0) }
+            let trailing = visible.filter { pinRank[$0.name] == nil }
+            return leading + trailing
+        }
+
         func syncIfNeeded(with newParent: FastDataGridView) {
             self.parent = newParent
             guard let tableView else { return }
 
+            foreignKeyByColumn = Dictionary(uniqueKeysWithValues: newParent.foreignKeys.map { ($0.fromColumn, $0) })
+
             let resultChanged = lastResultID != newParent.result.id
             let changesChanged = lastPendingChanges != newParent.pendingChanges
-            let sortChanged = lastSortOrder != newParent.sortOrder
+            let sortChanged = lastSortOrders != newParent.sortOrders
             let editableChanged = lastIsEditable != newParent.isEditable
+            let visibilityChanged = lastHiddenColumns != newParent.hiddenColumns || lastPinnedColumns != newParent.pinnedColumns
+            let styleChanged = lastRowHeight != newParent.rowHeight || lastFontSize != newParent.fontSize
 
-            guard resultChanged || changesChanged || sortChanged || editableChanged else {
+            if styleChanged {
+                tableView.rowHeight = newParent.rowHeight
+            }
+
+            guard resultChanged || changesChanged || sortChanged || editableChanged || visibilityChanged || styleChanged else {
                 return
             }
 
-            if resultChanged {
+            if resultChanged || visibilityChanged {
                 var idxMap: [String: Int] = [:]
                 idxMap.reserveCapacity(newParent.result.columns.count)
                 for (index, col) in newParent.result.columns.enumerated() {
@@ -114,7 +204,12 @@ struct FastDataGridView: NSViewRepresentable {
                 }
                 columnIndexByName = idxMap
 
-                let signature = newParent.result.columns.map { "\($0.name)|\($0.isPrimaryKey)" }
+                let displayCols = orderedVisibleColumns(
+                    from: newParent.result.columns,
+                    hidden: newParent.hiddenColumns,
+                    pinned: newParent.pinnedColumns
+                )
+                let signature = displayCols.map { "\($0.name)|\($0.isPrimaryKey)|\(newParent.pinnedColumns.contains($0.name))|\(foreignKeyByColumn[$0.name] != nil)" }
                 if signature != currentColumnSignature {
                     for existing in tableView.tableColumns {
                         tableView.removeTableColumn(existing)
@@ -127,9 +222,15 @@ struct FastDataGridView: NSViewRepresentable {
                     rowNumCol.maxWidth = 80
                     tableView.addTableColumn(rowNumCol)
 
-                    for (colIndex, col) in newParent.result.columns.enumerated() {
+                    for col in displayCols {
+                        let colIndex = idxMap[col.name] ?? 0
                         let tableCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(col.name))
-                        tableCol.title = headerTitle(for: col, sortOrder: newParent.sortOrder)
+                        tableCol.title = headerTitle(
+                            for: col,
+                            sortOrders: newParent.sortOrders,
+                            isPinned: newParent.pinnedColumns.contains(col.name),
+                            hasFK: foreignKeyByColumn[col.name] != nil
+                        )
                         tableCol.width = estimatedColumnWidth(for: colIndex, column: col, result: newParent.result)
                         tableCol.minWidth = 60
                         tableCol.headerToolTip = "\(col.name) (\(col.declaredType.isEmpty ? "ANY" : col.declaredType))"
@@ -145,8 +246,7 @@ struct FastDataGridView: NSViewRepresentable {
                 if sortChanged {
                     updateHeaderTitles(in: tableView, with: newParent)
                 }
-                if changesChanged || editableChanged {
-                    // Only reload currently visible rows/columns to preserve scroll offset and avoid full reload lag.
+                if changesChanged || editableChanged || styleChanged {
                     let visibleRows = tableView.rows(in: tableView.visibleRect)
                     let rowIndexes = visibleRows.length > 0
                         ? IndexSet(integersIn: visibleRows.location..<(visibleRows.location + visibleRows.length))
@@ -158,8 +258,12 @@ struct FastDataGridView: NSViewRepresentable {
 
             lastResultID = newParent.result.id
             lastPendingChanges = newParent.pendingChanges
-            lastSortOrder = newParent.sortOrder
+            lastSortOrders = newParent.sortOrders
             lastIsEditable = newParent.isEditable
+            lastHiddenColumns = newParent.hiddenColumns
+            lastPinnedColumns = newParent.pinnedColumns
+            lastRowHeight = newParent.rowHeight
+            lastFontSize = newParent.fontSize
         }
 
         private func estimatedColumnWidth(for colIndex: Int, column: ColumnMetadata, result: QueryResult) -> CGFloat {
@@ -176,20 +280,28 @@ struct FastDataGridView: NSViewRepresentable {
             for tableCol in tableView.tableColumns where tableCol.identifier.rawValue != "__row_num__" {
                 let colName = tableCol.identifier.rawValue
                 if let colIdx = columnIndexByName[colName], colIdx < newParent.result.columns.count {
-                    tableCol.title = headerTitle(for: newParent.result.columns[colIdx], sortOrder: newParent.sortOrder)
+                    tableCol.title = headerTitle(
+                        for: newParent.result.columns[colIdx],
+                        sortOrders: newParent.sortOrders,
+                        isPinned: newParent.pinnedColumns.contains(colName),
+                        hasFK: foreignKeyByColumn[colName] != nil
+                    )
                 }
             }
         }
 
-        private func headerTitle(for col: ColumnMetadata, sortOrder: TableSortOrder?) -> String {
-            let pkPrefix = col.isPrimaryKey ? "🔑 " : ""
+        private func headerTitle(for col: ColumnMetadata, sortOrders: [TableSortOrder], isPinned: Bool, hasFK: Bool) -> String {
+            let pinPrefix = isPinned ? "📌 " : ""
+            let pkPrefix = col.isPrimaryKey ? "🔑 " : (hasFK ? "🔗 " : "")
             let sortSuffix: String
-            if let sortOrder, sortOrder.column == col.name {
-                sortSuffix = sortOrder.ascending ? " ▲" : " ▼"
+            if let idx = sortOrders.firstIndex(where: { $0.column == col.name }) {
+                let order = sortOrders[idx]
+                let arrow = order.ascending ? "▲" : "▼"
+                sortSuffix = sortOrders.count > 1 ? " \(arrow)\(idx + 1)" : " \(arrow)"
             } else {
                 sortSuffix = ""
             }
-            return "\(pkPrefix)\(col.name)\(sortSuffix)"
+            return "\(pinPrefix)\(pkPrefix)\(col.name)\(sortSuffix)"
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int {
@@ -245,15 +357,18 @@ struct FastDataGridView: NSViewRepresentable {
 
                 if effectiveVal.isNull {
                     tf.stringValue = "NULL"
-                    tf.font = Self.italicNullFont
+                    tf.font = NSFontManager.shared.convert(
+                        NSFont.monospacedSystemFont(ofSize: parent.fontSize, weight: .regular),
+                        toHaveTrait: .italicFontMask
+                    )
                     tf.textColor = .tertiaryLabelColor
                 } else if case .blob(let data) = effectiveVal {
                     tf.stringValue = "<BLOB \(data.count) B>"
-                    tf.font = Self.blobCellFont
+                    tf.font = NSFont.monospacedSystemFont(ofSize: max(10, parent.fontSize - 1), weight: .medium)
                     tf.textColor = .systemPurple
                 } else {
                     tf.stringValue = previewText(for: effectiveVal)
-                    tf.font = Self.regularCellFont
+                    tf.font = NSFont.monospacedSystemFont(ofSize: parent.fontSize, weight: .regular)
                     tf.textColor = isDeletedRow ? .systemRed : (isDirty ? .systemOrange : .labelColor)
                 }
 
@@ -292,13 +407,16 @@ struct FastDataGridView: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
             let colID = tableColumn.identifier.rawValue
             guard colID != "__row_num__" else { return }
-            parent.onSortColumn?(colID)
+            let extend = NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift)
+            parent.onSortColumn?(colID, extend)
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard let tableView else { return }
             let row = tableView.selectedRow
             parent.onSelectRow?(row >= 0 ? row : nil)
+            let rows = Array(tableView.selectedRowIndexes).sorted()
+            parent.onSelectionChanged?(rows, highlightedCell?.colID)
         }
 
         func handleCellClick(row: Int, tableColumnIndex: Int) {
@@ -309,6 +427,14 @@ struct FastDataGridView: NSViewRepresentable {
             guard colID != "__row_num__", columnIndexByName[colID] != nil else { return }
             updateHighlightedCell(row: row, colID: colID, in: tableView)
             parent.onSelectCell?(row, colID)
+            let rows = Array(tableView.selectedRowIndexes).sorted()
+            parent.onSelectionChanged?(rows.isEmpty ? [row] : rows, colID)
+        }
+
+        func triggerQuickLookForHighlightedCell() -> Bool {
+            guard let cell = highlightedCell else { return false }
+            parent.onQuickLookCell?(cell.row, cell.colID)
+            return true
         }
 
         private func updateHighlightedCell(row: Int, colID: String, in tableView: NSTableView) {
@@ -377,6 +503,41 @@ struct FastDataGridView: NSViewRepresentable {
                     parent.onSelectCell?(clickedRow, colMeta.name)
 
                     let lang = parent.language
+                    if parent.onQuickLookCell != nil {
+                        let quickLookItem = NSMenuItem(
+                            title: lang.t("快速查看单元格 (空格)...", "Quick Look Cell (Space)..."),
+                            action: #selector(quickLookClickedCell(_:)),
+                            keyEquivalent: ""
+                        )
+                        quickLookItem.target = self
+                        quickLookItem.representedObject = (clickedRow, colMeta.name)
+                        menu.addItem(quickLookItem)
+                    }
+
+                    if let fk = foreignKeyByColumn[colMeta.name], !cellValue.isNull {
+                        if parent.onPeekForeignKey != nil {
+                            let peekItem = NSMenuItem(
+                                title: lang.t("预览外键行 (\(fk.toTable).\(fk.toColumn))...", "Peek FK Row (\(fk.toTable).\(fk.toColumn))..."),
+                                action: #selector(peekClickedForeignKey(_:)),
+                                keyEquivalent: ""
+                            )
+                            peekItem.target = self
+                            peekItem.representedObject = (fk, cellValue)
+                            menu.addItem(peekItem)
+                        }
+                        if parent.onJumpForeignKey != nil {
+                            let jumpItem = NSMenuItem(
+                                title: lang.t("跳转到关联表 \(fk.toTable)", "Jump to \(fk.toTable)"),
+                                action: #selector(jumpClickedForeignKey(_:)),
+                                keyEquivalent: ""
+                            )
+                            jumpItem.target = self
+                            jumpItem.representedObject = (fk, cellValue)
+                            menu.addItem(jumpItem)
+                        }
+                        menu.addItem(.separator())
+                    }
+
                     let copyCell = NSMenuItem(title: lang.t("复制单元格值", "Copy Cell Value"), action: #selector(copyClickedCell(_:)), keyEquivalent: "")
                     copyCell.target = self
                     copyCell.representedObject = cellValue.displayText
@@ -469,6 +630,33 @@ struct FastDataGridView: NSViewRepresentable {
             let fitCols = NSMenuItem(title: lang.t("自动调整列宽", "Auto-Fit Column Widths"), action: #selector(autoFitColumns(_:)), keyEquivalent: "")
             fitCols.target = self
             menu.addItem(fitCols)
+
+            if clickedCol >= 0 && clickedCol < tableView.tableColumns.count {
+                let colID = tableView.tableColumns[clickedCol].identifier.rawValue
+                if colID != "__row_num__" {
+                    if parent.onTogglePinColumn != nil {
+                        let isPinned = parent.pinnedColumns.contains(colID)
+                        let pinItem = NSMenuItem(
+                            title: isPinned ? lang.t("取消固定列 '\(colID)'", "Unpin Column '\(colID)'") : lang.t("固定列到左侧 '\(colID)'", "Pin Column Left '\(colID)'"),
+                            action: #selector(togglePinClickedColumn(_:)),
+                            keyEquivalent: ""
+                        )
+                        pinItem.target = self
+                        pinItem.representedObject = colID
+                        menu.addItem(pinItem)
+                    }
+                    if parent.onHideColumn != nil {
+                        let hideItem = NSMenuItem(
+                            title: lang.t("隐藏列 '\(colID)'", "Hide Column '\(colID)'"),
+                            action: #selector(hideClickedColumn(_:)),
+                            keyEquivalent: ""
+                        )
+                        hideItem.target = self
+                        hideItem.representedObject = colID
+                        menu.addItem(hideItem)
+                    }
+                }
+            }
 
             if parent.isEditable {
                 menu.addItem(.separator())
@@ -593,6 +781,31 @@ struct FastDataGridView: NSViewRepresentable {
             parent.onFilterByValue?(info.0, info.1)
         }
 
+        @objc private func quickLookClickedCell(_ sender: NSMenuItem) {
+            guard let info = sender.representedObject as? (Int, String) else { return }
+            parent.onQuickLookCell?(info.0, info.1)
+        }
+
+        @objc private func peekClickedForeignKey(_ sender: NSMenuItem) {
+            guard let info = sender.representedObject as? (ForeignKeyMetadata, CellValue) else { return }
+            parent.onPeekForeignKey?(info.0, info.1)
+        }
+
+        @objc private func jumpClickedForeignKey(_ sender: NSMenuItem) {
+            guard let info = sender.representedObject as? (ForeignKeyMetadata, CellValue) else { return }
+            parent.onJumpForeignKey?(info.0, info.1)
+        }
+
+        @objc private func togglePinClickedColumn(_ sender: NSMenuItem) {
+            guard let col = sender.representedObject as? String else { return }
+            parent.onTogglePinColumn?(col)
+        }
+
+        @objc private func hideClickedColumn(_ sender: NSMenuItem) {
+            guard let col = sender.representedObject as? String else { return }
+            parent.onHideColumn?(col)
+        }
+
         @objc private func duplicateRow(_ sender: NSMenuItem) {
             parent.onDuplicateRow?(sender.tag)
         }
@@ -626,6 +839,7 @@ struct FastDataGridView: NSViewRepresentable {
 private final class DataGridTableView: NSTableView {
     var onCellClicked: ((_ row: Int, _ column: Int) -> Void)?
     var onCopyRequested: (() -> Bool)?
+    var onQuickLookRequested: (() -> Bool)?
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
@@ -635,6 +849,14 @@ private final class DataGridTableView: NSTableView {
         if clickedRow >= 0 && clickedCol >= 0 {
             onCellClicked?(clickedRow, clickedCol)
         }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        // Spacebar triggers rich Quick Look on the highlighted cell when not editing text.
+        if event.keyCode == 49, editedRow == -1, onQuickLookRequested?() == true {
+            return
+        }
+        super.keyDown(with: event)
     }
 
     @objc func copy(_ sender: Any?) {

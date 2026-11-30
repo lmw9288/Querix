@@ -2,6 +2,7 @@ import Foundation
 import TableForgeCore
 
 public struct MySQLDialect: SQLDialect, Sendable {
+    public var textCastType: String { "CHAR" }
     public init() {}
 
     public func quoteIdentifier(_ identifier: String) -> String {

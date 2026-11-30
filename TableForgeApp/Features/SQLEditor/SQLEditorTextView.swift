@@ -1,11 +1,14 @@
 import SwiftUI
 import AppKit
+import TableForgeCore
 
 struct SQLEditorTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var selectedText: String
     @Binding var cursorOffset: Int
     let autocompleteIdentifiers: [String]
+    var columnsByTable: [String: [ColumnMetadata]] = [:]
+    var fontSize: CGFloat = 13
     let onRunCurrent: () -> Void
     let onRunAll: () -> Void
 
@@ -29,7 +32,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         textView.textContainer?.containerSize = NSSize(width: scrollView.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
 
-        textView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        textView.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
         textView.isRichText = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
@@ -57,8 +60,14 @@ struct SQLEditorTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
+        let fontChanged = context.coordinator.lastFontSize != fontSize
         context.coordinator.parent = self
         guard let textView = context.coordinator.textView else { return }
+        if fontChanged {
+            context.coordinator.lastFontSize = fontSize
+            textView.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            context.coordinator.applySyntaxHighlighting()
+        }
         if textView.string != text && !context.coordinator.isUpdatingFromDelegate {
             let previousSelection = textView.selectedRange()
             textView.string = text
@@ -74,6 +83,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         var parent: SQLEditorTextView
         weak var textView: ShortcutAwareSQLTextView?
         var isUpdatingFromDelegate = false
+        var lastFontSize: CGFloat = 13
         private var highlightTask: Task<Void, Never>?
 
         private static let sqlKeywords: [String] = [
@@ -147,16 +157,15 @@ struct SQLEditorTextView: NSViewRepresentable {
         ) -> [String] {
             let nsText = textView.string as NSString
             guard charRange.location + charRange.length <= nsText.length else { return [] }
-            let prefix = nsText.substring(with: charRange).lowercased()
-            guard !prefix.isEmpty else { return [] }
-
-            let identifierMatches = parent.autocompleteIdentifiers.filter {
-                $0.lowercased().hasPrefix(prefix)
-            }
-            let keywordMatches = Self.sqlKeywords.filter {
-                $0.lowercased().hasPrefix(prefix)
-            }
-            return Array(NSOrderedSet(array: identifierMatches + keywordMatches)) as? [String] ?? []
+            let partial = nsText.substring(with: charRange)
+            return SQLContextAnalyzer.autocompleteSuggestions(
+                sql: textView.string,
+                utf16CursorOffset: charRange.location + charRange.length,
+                partialWord: partial,
+                columnsByTable: parent.columnsByTable,
+                fallbackIdentifiers: parent.autocompleteIdentifiers,
+                keywords: Self.sqlKeywords
+            )
         }
 
         func applySyntaxHighlighting() {

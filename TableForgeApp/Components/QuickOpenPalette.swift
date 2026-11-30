@@ -18,6 +18,12 @@ struct QuickOpenPalette: View {
         case erDiagram
         case viewLogs
         case toggleReadOnly
+        case createTable
+        case importData
+        case schemaDiff
+        case serverMonitor
+        case appearanceSettings
+        case connectionTransfer
     }
 
     private struct PaletteItem: Identifiable {
@@ -201,7 +207,62 @@ struct QuickOpenPalette: View {
                     target: .toggleReadOnly
                 )
             )
+            list.append(
+                PaletteItem(
+                    id: "cmd.create_table",
+                    title: appState.t("可视化新建数据表", "Create New Table"),
+                    subtitle: appState.t("表结构设计器", "Table Designer"),
+                    icon: "tablecells.badge.ellipsis",
+                    target: .createTable
+                )
+            )
+            list.append(
+                PaletteItem(
+                    id: "cmd.import_data",
+                    title: appState.t("导入 CSV / JSON 数据", "Import CSV / JSON Data"),
+                    subtitle: appState.t("批量事务导入", "Data Import Wizard"),
+                    icon: "square.and.arrow.down",
+                    target: .importData
+                )
+            )
+            list.append(
+                PaletteItem(
+                    id: "cmd.schema_diff",
+                    title: appState.t("库表结构对比 (Schema Diff)", "Schema Diff & Migration SQL"),
+                    subtitle: appState.t("结构比对", "Structure Diff"),
+                    icon: "arrow.left.arrow.right",
+                    target: .schemaDiff
+                )
+            )
+            list.append(
+                PaletteItem(
+                    id: "cmd.server_monitor",
+                    title: appState.t("服务器活动与数据库维护", "Server Activity & Maintenance"),
+                    subtitle: appState.t("进程监控 / VACUUM", "Process Monitor / Maintenance"),
+                    icon: "waveform.path.ecg",
+                    target: .serverMonitor
+                )
+            )
         }
+
+        list.append(
+            PaletteItem(
+                id: "cmd.appearance",
+                title: appState.t("外观、主题与字号设置", "Appearance & Typography Settings"),
+                subtitle: appState.t("设置", "Settings"),
+                icon: "paintbrush",
+                target: .appearanceSettings
+            )
+        )
+        list.append(
+            PaletteItem(
+                id: "cmd.transfer",
+                title: appState.t("批量导入 / 导出连接配置", "Import / Export Connections"),
+                subtitle: appState.t("连接管理", "Connections"),
+                icon: "arrow.up.arrow.down.circle",
+                target: .connectionTransfer
+            )
+        )
 
         list.append(
             PaletteItem(
@@ -248,6 +309,18 @@ struct QuickOpenPalette: View {
             appState.showLogViewerSheet = true
         case .toggleReadOnly:
             Task { await appState.toggleReadOnlyForActiveConnection() }
+        case .createTable:
+            appState.showCreateTableSheet = true
+        case .importData:
+            appState.showDataImportSheet = true
+        case .schemaDiff:
+            appState.showSchemaDiffSheet = true
+        case .serverMonitor:
+            appState.showServerMonitorSheet = true
+        case .appearanceSettings:
+            appState.showAppearanceSheet = true
+        case .connectionTransfer:
+            appState.showConnectionTransferSheet = true
         }
     }
 }

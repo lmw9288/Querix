@@ -12,6 +12,8 @@ struct TableStructureView: View {
     @State private var columnSearchText: String = ""
     @State private var errorMessage: String?
     @State private var showAddColumnSheet: Bool = false
+    @State private var showAddIndexSheet: Bool = false
+    @State private var showAddForeignKeySheet: Bool = false
     @State private var renamingColumn: ColumnMetadata?
     @State private var renameTargetName: String = ""
     @State private var pendingAlterSQL: String?
@@ -79,6 +81,18 @@ struct TableStructureView: View {
                     } label: {
                         Label(appState.t("添加列", "Add Column"), systemImage: "plus")
                     }
+                } else if selectedSection == .indexes && !appState.isReadOnlyEffective {
+                    Button {
+                        showAddIndexSheet = true
+                    } label: {
+                        Label(appState.t("添加索引", "Add Index"), systemImage: "plus")
+                    }
+                } else if selectedSection == .foreignKeys && !appState.isReadOnlyEffective && appState.activeProfile?.kind != .sqlite {
+                    Button {
+                        showAddForeignKeySheet = true
+                    } label: {
+                        Label(appState.t("添加外键", "Add Foreign Key"), systemImage: "plus")
+                    }
                 }
 
                 Button {
@@ -124,6 +138,23 @@ struct TableStructureView: View {
         }
         .sheet(isPresented: $showAddColumnSheet) {
             AddColumnSheet(tableName: tableName, kind: appState.activeProfile?.kind ?? .sqlite) { op in
+                await previewOrExecuteAlter([op])
+            }
+        }
+        .sheet(isPresented: $showAddIndexSheet) {
+            AddIndexSheet(
+                tableName: tableName,
+                columns: structure?.columns.map(\.name) ?? []
+            ) { op in
+                await previewOrExecuteAlter([op])
+            }
+        }
+        .sheet(isPresented: $showAddForeignKeySheet) {
+            AddForeignKeySheet(
+                tableName: tableName,
+                columns: structure?.columns.map(\.name) ?? [],
+                allTables: appState.objects.filter { $0.kind == .table }.map(\.name)
+            ) { op in
                 await previewOrExecuteAlter([op])
             }
         }
@@ -266,6 +297,17 @@ struct TableStructureView: View {
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
+                    TableColumn(appState.t("操作", "Actions")) { idx in
+                        if !appState.isReadOnlyEffective && !idx.name.uppercased().hasPrefix("PRIMARY") && !idx.name.hasPrefix("sqlite_autoindex_") {
+                            Button(appState.t("删除", "Drop"), role: .destructive) {
+                                Task { await previewOrExecuteAlter([.dropIndex(name: idx.name)]) }
+                            }
+                            .buttonStyle(.borderless)
+                        } else {
+                            Text("—").foregroundStyle(.tertiary)
+                        }
+                    }
+                    .width(min: 60, ideal: 75)
                 }
             }
         }
@@ -407,10 +449,147 @@ private struct AddColumnSheet: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(columnName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || columnType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(columnName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || columnType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding()
         .frame(width: 440, height: 300)
+    }
+}
+
+private struct AddIndexSheet: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+    let tableName: String
+    let columns: [String]
+    let onSubmit: (TableAlterOperation) async -> Void
+
+    @State private var indexName: String = ""
+    @State private var selectedColumns: [String] = []
+    @State private var isUnique: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(appState.t("为 \(tableName) 创建索引", "Create Index on \(tableName)"))
+                .font(.headline)
+
+            TextField(appState.t("索引名（如 idx_\(tableName)_col）", "Index name"), text: $indexName)
+                .textFieldStyle(.roundedBorder)
+
+            Toggle(appState.t("唯一索引 (UNIQUE)", "Unique Index"), isOn: $isUnique)
+
+            Text(appState.t("选择索引列（按选择顺序）", "Select Index Columns (in order)"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            List(columns, id: \.self) { col in
+                let checked = selectedColumns.contains(col)
+                HStack {
+                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(checked ? Color.accentColor : .secondary)
+                    Text(col).font(.system(.callout, design: .monospaced))
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if let idx = selectedColumns.firstIndex(of: col) {
+                        selectedColumns.remove(at: idx)
+                    } else {
+                        selectedColumns.append(col)
+                    }
+                    if indexName.isEmpty || indexName.hasPrefix("idx_\(tableName)_") {
+                        indexName = "idx_\(tableName)_\(selectedColumns.joined(separator: "_"))"
+                    }
+                }
+            }
+            .listStyle(.bordered)
+            .frame(height: 170)
+
+            HStack {
+                Spacer()
+                Button(appState.t("取消", "Cancel")) { dismiss() }
+                Button(appState.t("预览 SQL", "Preview SQL")) {
+                    let op = TableAlterOperation.createIndex(name: indexName, columns: selectedColumns, isUnique: isUnique)
+                    Task {
+                        await onSubmit(op)
+                        dismiss()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(indexName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedColumns.isEmpty)
+            }
+        }
+        .padding()
+        .frame(width: 440, height: 390)
+    }
+}
+
+private struct AddForeignKeySheet: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+    let tableName: String
+    let columns: [String]
+    let allTables: [String]
+    let onSubmit: (TableAlterOperation) async -> Void
+
+    @State private var constraintName: String = ""
+    @State private var sourceColumn: String = ""
+    @State private var refTable: String = ""
+    @State private var refColumn: String = "id"
+    @State private var onDelete: String = "CASCADE"
+    @State private var onUpdate: String = "CASCADE"
+
+    private let ruleOptions = ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(appState.t("为 \(tableName) 添加外键", "Add Foreign Key to \(tableName)"))
+                .font(.headline)
+
+            Form {
+                TextField(appState.t("约束名（可选）", "Constraint Name (Optional)"), text: $constraintName)
+                Picker(appState.t("本表列", "Source Column"), selection: $sourceColumn) {
+                    ForEach(columns, id: \.self) { Text($0).tag($0) }
+                }
+                Picker(appState.t("引用表", "Referenced Table"), selection: $refTable) {
+                    ForEach(allTables, id: \.self) { Text($0).tag($0) }
+                }
+                TextField(appState.t("引用列名", "Referenced Column"), text: $refColumn)
+                Picker("ON UPDATE", selection: $onUpdate) {
+                    ForEach(ruleOptions, id: \.self) { Text($0).tag($0) }
+                }
+                Picker("ON DELETE", selection: $onDelete) {
+                    ForEach(ruleOptions, id: \.self) { Text($0).tag($0) }
+                }
+            }
+            .formStyle(.grouped)
+
+            HStack {
+                Spacer()
+                Button(appState.t("取消", "Cancel")) { dismiss() }
+                Button(appState.t("预览 SQL", "Preview SQL")) {
+                    let op = TableAlterOperation.addForeignKey(
+                        constraintName: constraintName.isEmpty ? nil : constraintName,
+                        column: sourceColumn,
+                        refTable: refTable,
+                        refColumn: refColumn,
+                        onUpdate: onUpdate,
+                        onDelete: onDelete
+                    )
+                    Task {
+                        await onSubmit(op)
+                        dismiss()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(sourceColumn.isEmpty || refTable.isEmpty || refColumn.isEmpty)
+            }
+        }
+        .padding()
+        .frame(width: 460, height: 390)
+        .onAppear {
+            sourceColumn = columns.first ?? ""
+            refTable = allTables.first(where: { $0 != tableName }) ?? allTables.first ?? ""
+        }
     }
 }

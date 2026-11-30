@@ -18,6 +18,10 @@ public struct PostgresDriver: DatabaseDriver, Sendable {
     public init() {}
 
     public func connect(profile: ConnectionProfile, password: String?) async throws -> any DatabaseConnection {
+        try await connect(profile: profile, password: password, sshSecret: nil)
+    }
+
+    public func connect(profile: ConnectionProfile, password: String?, sshSecret: String?) async throws -> any DatabaseConnection {
         guard profile.kind == .postgresql else {
             throw DatabaseError.invalidConfiguration("Expected PostgreSQL profile.")
         }
@@ -39,7 +43,8 @@ public struct PostgresDriver: DatabaseDriver, Sendable {
             let openedTunnel = try await SSHTunnel.open(
                 config: sshConfig,
                 remoteHost: host,
-                remotePort: port
+                remotePort: port,
+                secret: sshSecret
             )
             tunnel = openedTunnel
             connectHost = "127.0.0.1"
@@ -360,7 +365,8 @@ public actor PostgresDriverConnection: DatabaseConnection {
             guard row.count >= 2, case .text(let name) = row[0] else { return nil }
             let def = row[1].isNull ? nil : row[1].displayText
             let isUnique = def?.uppercased().contains("CREATE UNIQUE INDEX") ?? false
-            return IndexMetadata(name: name, isUnique: isUnique, columns: [], ddl: def)
+            let cols = Self.extractIndexColumns(from: def)
+            return IndexMetadata(name: name, isUnique: isUnique, columns: cols, ddl: def)
         }
 
         let fkSQL = """
@@ -414,12 +420,28 @@ public actor PostgresDriverConnection: DatabaseConnection {
         sort: TableSortOrder?,
         filter: TableFilter?
     ) async throws -> QueryResult {
+        try await fetchTableData(
+            database: database,
+            table: table,
+            page: page,
+            sorts: sort.map { [$0] } ?? [],
+            filterSpec: TableFilterSpec(legacyFilter: filter)
+        )
+    }
+
+    public func fetchTableData(
+        database: String?,
+        table: String,
+        page: PageRequest,
+        sorts: [TableSortOrder],
+        filterSpec: TableFilterSpec
+    ) async throws -> QueryResult {
         let (schema, rawTable) = splitSchemaAndTable(table)
         let columns = try await fetchColumnMetadata(schema: schema, rawTable: rawTable)
         let pkCols = columns.filter(\.isPrimaryKey).map(\.name)
 
         let totalCount: Int64?
-        if filter == nil {
+        if filterSpec.isEmpty {
             // Use O(1) catalog row estimate for unfiltered browsing to avoid multi-second full scans.
             let estSQL = """
             SELECT COALESCE(st.n_live_tup, CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END)
@@ -432,7 +454,7 @@ public actor PostgresDriverConnection: DatabaseConnection {
             let estRes = try? await executeInternal(sql: estSQL)
             totalCount = estRes?.rows.first?.first?.int64Value
         } else {
-            let countSQL = dialect.buildCountQuery(table: rawTable, schema: schema, filter: filter)
+            let countSQL = dialect.buildCountQuery(table: rawTable, schema: schema, filterSpec: filterSpec)
             let countRes = try await executeInternal(sql: countSQL)
             totalCount = countRes.rows.first?.first?.int64Value
         }
@@ -440,8 +462,8 @@ public actor PostgresDriverConnection: DatabaseConnection {
         let selectSQL = dialect.buildSelectQuery(
             table: rawTable,
             schema: schema,
-            filter: filter,
-            sort: sort,
+            filterSpec: filterSpec,
+            sorts: sorts,
             page: page
         )
         var result = try await executeInternal(sql: selectSQL)
@@ -451,6 +473,22 @@ public actor PostgresDriverConnection: DatabaseConnection {
         result.sourceTable = table
         result.primaryKeyColumns = pkCols
         return result
+    }
+
+    private static func extractIndexColumns(from ddl: String?) -> [String] {
+        guard let ddl,
+              let rangeStart = ddl.range(of: "USING ") else { return [] }
+        let afterUsing = ddl[rangeStart.upperBound...]
+        guard let openParen = afterUsing.firstIndex(of: "("),
+              let closeParen = afterUsing[afterUsing.index(after: openParen)...].lastIndex(of: ")") else {
+            return []
+        }
+        let inner = afterUsing[afterUsing.index(after: openParen)..<closeParen]
+        return inner.split(separator: ",").map { part in
+            part.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                .split(separator: " ").first.map(String.init) ?? ""
+        }.filter { !$0.isEmpty }
     }
 
     public func execute(sql: String) async throws -> QueryResult {

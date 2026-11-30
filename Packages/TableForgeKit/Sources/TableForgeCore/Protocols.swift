@@ -42,6 +42,7 @@ public struct DriverCapabilities: Sendable, Hashable {
 }
 
 public protocol SQLDialect: Sendable {
+    var textCastType: String { get }
     func quoteIdentifier(_ identifier: String) -> String
     func formatLiteral(_ value: CellValue) -> String
     func buildSelectQuery(
@@ -59,6 +60,8 @@ public protocol SQLDialect: Sendable {
 }
 
 public extension SQLDialect {
+    var textCastType: String { "TEXT" }
+
     func qualifiedTableName(table: String, schema: String?) -> String {
         if let schema, !schema.isEmpty {
             return "\(quoteIdentifier(schema)).\(quoteIdentifier(table))"
@@ -66,41 +69,101 @@ public extension SQLDialect {
         return quoteIdentifier(table)
     }
 
-    func buildWhereClause(_ filter: TableFilter?) -> String {
-        guard let filter else { return "" }
-        let col = quoteIdentifier(filter.column)
-        switch filter.op {
+    func buildConditionExpression(_ condition: TableFilterCondition) -> String {
+        let col = quoteIdentifier(condition.column)
+        switch condition.op {
         case .equals:
-            return "WHERE \(col) = \(formatLiteral(.text(filter.value)))"
+            return "\(col) = \(formatLiteral(.text(condition.value)))"
         case .notEquals:
-            return "WHERE \(col) != \(formatLiteral(.text(filter.value)))"
+            return "\(col) != \(formatLiteral(.text(condition.value)))"
         case .contains:
-            let escaped = filter.value
+            let escaped = condition.value
                 .replacingOccurrences(of: "\\", with: "\\\\")
                 .replacingOccurrences(of: "%", with: "\\%")
                 .replacingOccurrences(of: "_", with: "\\_")
-            return "WHERE CAST(\(col) AS TEXT) LIKE \(formatLiteral(.text("%\(escaped)%"))) ESCAPE '\\'"
+            return "CAST(\(col) AS \(textCastType)) LIKE \(formatLiteral(.text("%\(escaped)%"))) ESCAPE '\\'"
+        case .startsWith:
+            let escaped = condition.value
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
+                .replacingOccurrences(of: "_", with: "\\_")
+            return "CAST(\(col) AS \(textCastType)) LIKE \(formatLiteral(.text("\(escaped)%"))) ESCAPE '\\'"
         case .greaterThan:
-            if let num = Int64(filter.value) {
-                return "WHERE \(col) > \(num)"
-            }
-            if let real = Double(filter.value) {
-                return "WHERE \(col) > \(real)"
-            }
-            return "WHERE \(col) > \(formatLiteral(.text(filter.value)))"
+            return comparisonExpression(col: col, op: ">", rawValue: condition.value)
+        case .greaterOrEqual:
+            return comparisonExpression(col: col, op: ">=", rawValue: condition.value)
         case .lessThan:
-            if let num = Int64(filter.value) {
-                return "WHERE \(col) < \(num)"
-            }
-            if let real = Double(filter.value) {
-                return "WHERE \(col) < \(real)"
-            }
-            return "WHERE \(col) < \(formatLiteral(.text(filter.value)))"
+            return comparisonExpression(col: col, op: "<", rawValue: condition.value)
+        case .lessOrEqual:
+            return comparisonExpression(col: col, op: "<=", rawValue: condition.value)
         case .isNull:
-            return "WHERE \(col) IS NULL"
+            return "\(col) IS NULL"
         case .isNotNull:
-            return "WHERE \(col) IS NOT NULL"
+            return "\(col) IS NOT NULL"
         }
+    }
+
+    private func comparisonExpression(col: String, op: String, rawValue: String) -> String {
+        if let num = Int64(rawValue) {
+            return "\(col) \(op) \(num)"
+        }
+        if let real = Double(rawValue) {
+            return "\(col) \(op) \(real)"
+        }
+        return "\(col) \(op) \(formatLiteral(.text(rawValue)))"
+    }
+
+    func buildWhereClause(_ filter: TableFilter?) -> String {
+        guard let filter else { return "" }
+        return buildWhereClause(filterSpec: TableFilterSpec(legacyFilter: filter))
+    }
+
+    func buildWhereClause(filterSpec: TableFilterSpec) -> String {
+        var clauses: [String] = []
+        let active = filterSpec.activeConditions
+        if !active.isEmpty {
+            let exprs = active.map { buildConditionExpression($0) }
+            let joined = exprs.joined(separator: " \(filterSpec.combinator.rawValue) ")
+            clauses.append(exprs.count > 1 ? "(\(joined))" : joined)
+        }
+        if let raw = filterSpec.trimmedRawWhere {
+            clauses.append("(\(raw))")
+        }
+        guard !clauses.isEmpty else { return "" }
+        return "WHERE " + clauses.joined(separator: " AND ")
+    }
+
+    func buildSelectQuery(
+        table: String,
+        schema: String?,
+        filterSpec: TableFilterSpec,
+        sorts: [TableSortOrder],
+        page: PageRequest
+    ) -> String {
+        var parts = ["SELECT * FROM \(qualifiedTableName(table: table, schema: schema))"]
+        let whereClause = buildWhereClause(filterSpec: filterSpec)
+        if !whereClause.isEmpty {
+            parts.append(whereClause)
+        }
+        if !sorts.isEmpty {
+            let orderItems = sorts.map { "\(quoteIdentifier($0.column)) \($0.ascending ? "ASC" : "DESC")" }
+            parts.append("ORDER BY \(orderItems.joined(separator: ", "))")
+        }
+        parts.append("LIMIT \(page.limit) OFFSET \(page.offset)")
+        return parts.joined(separator: " ")
+    }
+
+    func buildCountQuery(
+        table: String,
+        schema: String?,
+        filterSpec: TableFilterSpec
+    ) -> String {
+        var parts = ["SELECT COUNT(*) FROM \(qualifiedTableName(table: table, schema: schema))"]
+        let whereClause = buildWhereClause(filterSpec: filterSpec)
+        if !whereClause.isEmpty {
+            parts.append(whereClause)
+        }
+        return parts.joined(separator: " ")
     }
 }
 
@@ -122,6 +185,13 @@ public protocol DatabaseConnection: Sendable {
         sort: TableSortOrder?,
         filter: TableFilter?
     ) async throws -> QueryResult
+    func fetchTableData(
+        database: String?,
+        table: String,
+        page: PageRequest,
+        sorts: [TableSortOrder],
+        filterSpec: TableFilterSpec
+    ) async throws -> QueryResult
     func execute(sql: String) async throws -> QueryResult
     func executeBatch(statements: [String], inTransaction: Bool) async throws -> Int
     func cancelCurrentQuery() async
@@ -142,6 +212,56 @@ public extension DatabaseConnection {
                     rowCountEstimate: obj.rowCountEstimate
                 )
             }
+    }
+
+    func fetchTableData(
+        database: String?,
+        table: String,
+        page: PageRequest,
+        sorts: [TableSortOrder],
+        filterSpec: TableFilterSpec
+    ) async throws -> QueryResult {
+        let singleFilter: TableFilter? = {
+            if let first = filterSpec.activeConditions.first, filterSpec.activeConditions.count == 1, filterSpec.trimmedRawWhere == nil {
+                return TableFilter(column: first.column, op: first.op, value: first.value)
+            }
+            return nil
+        }()
+        if singleFilter != nil || filterSpec.isEmpty, sorts.count <= 1 {
+            return try await fetchTableData(
+                database: database,
+                table: table,
+                page: page,
+                sort: sorts.first,
+                filter: singleFilter
+            )
+        }
+        let sql = dialect.buildSelectQuery(
+            table: table,
+            schema: (profile.kind == .mysql) ? database : nil,
+            filterSpec: filterSpec,
+            sorts: sorts,
+            page: page
+        )
+        let res = try await execute(sql: sql)
+        let structure = try? await describeTable(database: database, table: table)
+        let pkCols = structure?.columns.filter(\.isPrimaryKey).map(\.name) ?? []
+        let countSQL = dialect.buildCountQuery(
+            table: table,
+            schema: (profile.kind == .mysql) ? database : nil,
+            filterSpec: filterSpec
+        )
+        let count = (try? await execute(sql: countSQL).rows.first?.first?.int64Value) ?? nil
+        return QueryResult(
+            columns: structure?.columns ?? res.columns,
+            rows: res.rows,
+            totalRowCount: count,
+            affectedRows: res.affectedRows,
+            executionTimeMs: res.executionTimeMs,
+            executedSQL: sql,
+            sourceTable: table,
+            primaryKeyColumns: pkCols
+        )
     }
 
     func listAllForeignKeys(database: String?) async throws -> [String: [ForeignKeyMetadata]] {
@@ -167,4 +287,11 @@ public protocol DatabaseDriver: Sendable {
     var dialect: any SQLDialect { get }
 
     func connect(profile: ConnectionProfile, password: String?) async throws -> any DatabaseConnection
+    func connect(profile: ConnectionProfile, password: String?, sshSecret: String?) async throws -> any DatabaseConnection
+}
+
+public extension DatabaseDriver {
+    func connect(profile: ConnectionProfile, password: String?, sshSecret: String?) async throws -> any DatabaseConnection {
+        try await connect(profile: profile, password: password)
+    }
 }

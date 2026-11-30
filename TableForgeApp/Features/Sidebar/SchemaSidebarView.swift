@@ -247,6 +247,37 @@ struct SchemaSidebarView: View {
             .buttonStyle(.borderless)
             .help(appState.t("新建 SQL 页签", "New SQL Tab"))
 
+            Menu {
+                Button(appState.t("新建数据表...", "Create New Table...")) {
+                    appState.showCreateTableSheet = true
+                }
+                .disabled(appState.isReadOnlyEffective)
+
+                Button(appState.t("导入 CSV / JSON 数据...", "Import CSV / JSON...")) {
+                    appState.showDataImportSheet = true
+                }
+                .disabled(appState.isReadOnlyEffective)
+
+                Button(appState.t("库表结构对比 (Schema Diff)...", "Schema Diff...")) {
+                    appState.showSchemaDiffSheet = true
+                }
+
+                Button(appState.t("服务器监控与维护...", "Server Monitor & Maintenance...")) {
+                    appState.showServerMonitorSheet = true
+                }
+
+                Divider()
+
+                Button(appState.t("外观与排版设置...", "Appearance & Typography...")) {
+                    appState.showAppearanceSheet = true
+                }
+            } label: {
+                Image(systemName: "wrench.and.screwdriver")
+                    .font(.caption)
+            }
+            .menuStyle(.borderlessButton)
+            .help(appState.t("建表、导入、对比与运维工具", "Table, Import, Diff & Server Tools"))
+
             Spacer()
 
             if appState.activeDatabases.count > 1 {
@@ -428,6 +459,14 @@ struct SchemaSidebarView: View {
                 Text(appState.t("连接列表", "Connections"))
                     .font(.headline)
                 Spacer()
+                Button {
+                    appState.showConnectionTransferSheet = true
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down.circle")
+                }
+                .buttonStyle(.borderless)
+                .help(appState.t("批量导入 / 导出连接", "Import / Export Connections"))
+
                 Button {
                     appState.showConnectionOrganizerSheet = true
                 } label: {

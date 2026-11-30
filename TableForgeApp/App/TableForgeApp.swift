@@ -22,6 +22,38 @@ struct TableForgeApp: App {
                     appState.showConnectionOrganizerSheet = true
                 }
 
+                Button(appState.t("批量导入 / 导出连接...", "Import / Export Connections...")) {
+                    appState.showConnectionTransferSheet = true
+                }
+
+                Divider()
+
+                Button(appState.t("新建数据表...", "Create New Table...")) {
+                    appState.showCreateTableSheet = true
+                }
+                .disabled(appState.activeConnection == nil || appState.isReadOnlyEffective)
+
+                Button(appState.t("导入 CSV / JSON 数据...", "Import CSV / JSON Data...")) {
+                    appState.showDataImportSheet = true
+                }
+                .disabled(appState.activeConnection == nil || appState.isReadOnlyEffective)
+
+                Button(appState.t("库表结构对比 (Schema Diff)...", "Schema Diff...")) {
+                    appState.showSchemaDiffSheet = true
+                }
+                .disabled(appState.activeConnection == nil)
+
+                Button(appState.t("服务器监控与维护...", "Server Monitor & Maintenance...")) {
+                    appState.showServerMonitorSheet = true
+                }
+                .disabled(appState.activeConnection == nil)
+
+                Divider()
+
+                Button(appState.t("外观与排版设置...", "Appearance & Typography...")) {
+                    appState.showAppearanceSheet = true
+                }
+
                 Button(appState.t("新建 SQL 查询页", "New SQL Tab")) {
                     appState.openNewSQLConsole()
                 }
