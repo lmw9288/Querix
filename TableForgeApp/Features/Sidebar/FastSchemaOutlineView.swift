@@ -1,0 +1,675 @@
+import SwiftUI
+import AppKit
+import TableForgeCore
+
+enum SidebarObjectKindFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case table = "Tables"
+    case view = "Views"
+    case index = "Indexes"
+    var id: String { rawValue }
+}
+
+struct FastSchemaOutlineView: NSViewRepresentable {
+    let appState: AppState
+    let schemaRevision: Int
+    let activeDatabases: [String]
+    let searchText: String
+    let kindFilter: SidebarObjectKindFilter
+    let activeTabKey: String?
+    let expandToggleToken: Int
+    let shouldExpandAllOnToggle: Bool
+
+    let onOpenData: (_ database: String, _ tableName: String) -> Void
+    let onOpenStructure: (_ database: String, _ tableName: String) -> Void
+    let onOpenSelectQuery: (_ database: String, _ tableName: String) -> Void
+    let onOpenMetadataList: (_ database: String) -> Void
+    let onOpenERDiagram: (_ database: String) -> Void
+    let onOpenNewSQL: (_ database: String) -> Void
+    let onHideDatabase: (_ database: String) -> Void
+    let onCopyText: (_ text: String, _ statusMessage: String) -> Void
+    let onLoadColumns: (_ database: String, _ tableName: String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+
+        let outlineView = SchemaOutlineView()
+        outlineView.style = .sourceList
+        outlineView.floatsGroupRows = false
+        outlineView.headerView = nil
+        outlineView.rowHeight = 23
+        outlineView.intercellSpacing = NSSize(width: 4, height: 1)
+        outlineView.indentationPerLevel = 13
+        outlineView.autoresizesOutlineColumn = true
+        outlineView.usesAutomaticRowHeights = false
+        outlineView.focusRingType = .none
+        outlineView.allowsMultipleSelection = false
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("OutlineColumn"))
+        col.resizingMask = .autoresizingMask
+        outlineView.addTableColumn(col)
+        outlineView.outlineTableColumn = col
+
+        outlineView.dataSource = context.coordinator
+        outlineView.delegate = context.coordinator
+        outlineView.onPointerSelectRow = { [weak coordinator = context.coordinator] row in
+            coordinator?.handlePointerActivation(row: row)
+        }
+        outlineView.onReturnKey = { [weak coordinator = context.coordinator] openStructure in
+            coordinator?.handleReturnKey(openStructure: openStructure)
+        }
+
+        let menu = NSMenu()
+        menu.delegate = context.coordinator
+        outlineView.menu = menu
+
+        scrollView.documentView = outlineView
+        context.coordinator.outlineView = outlineView
+        context.coordinator.syncIfNeeded(with: self)
+        return scrollView
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        context.coordinator.syncIfNeeded(with: self)
+    }
+
+    // MARK: - Node Model
+
+    @MainActor
+    final class SidebarTreeNode: NSObject {
+        enum Kind {
+            case database(name: String, tableCount: Int)
+            case object(database: String, summary: DatabaseObjectSummary, rowEstimate: Int64?, matchedColHint: String?)
+            case column(database: String, table: String, meta: ColumnMetadata, isMatched: Bool)
+            case placeholder(text: String)
+        }
+
+        let nodeID: String
+        var kind: Kind
+        var children: [SidebarTreeNode] = []
+
+        init(nodeID: String, kind: Kind) {
+            self.nodeID = nodeID
+            self.kind = kind
+        }
+    }
+
+    // MARK: - Coordinator
+
+    @MainActor
+    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
+        var parent: FastSchemaOutlineView
+        weak var outlineView: SchemaOutlineView?
+
+        private var rootNodes: [SidebarTreeNode] = []
+        private var nodesByID: [String: SidebarTreeNode] = [:]
+        private var objectNodeByDBTable: [String: SidebarTreeNode] = [:]
+        private var autoExpandedDBs: Set<String> = []
+
+        private var lastSchemaRevision: Int = -1
+        private var lastDatabases: [String] = []
+        private var lastSearchText: String = "\u{0000}"
+        private var lastKindFilter: SidebarObjectKindFilter = .all
+        private var lastActiveTabKey: String?
+        private var lastExpandToggleToken: Int = 0
+        private var suppressSelectionSync = false
+
+        init(parent: FastSchemaOutlineView) {
+            self.parent = parent
+        }
+
+        func syncIfNeeded(with newParent: FastSchemaOutlineView) {
+            self.parent = newParent
+            guard let outlineView else { return }
+
+            let dataChanged = lastSchemaRevision != newParent.schemaRevision
+                || lastDatabases != newParent.activeDatabases
+                || lastSearchText != newParent.searchText
+                || lastKindFilter != newParent.kindFilter
+
+            if dataChanged {
+                let dbsBefore = Set(lastDatabases)
+                rebuildTree(with: newParent)
+                outlineView.reloadData()
+
+                // Auto-expand newly mounted databases (and expand filtered matches when searching).
+                let isSearching = !newParent.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                for node in rootNodes {
+                    if case .database(let dbName, _) = node.kind {
+                        if isSearching || !dbsBefore.contains(dbName) || !autoExpandedDBs.contains(dbName) {
+                            autoExpandedDBs.insert(dbName)
+                            outlineView.expandItem(node)
+                        }
+                    }
+                }
+
+                lastSchemaRevision = newParent.schemaRevision
+                lastDatabases = newParent.activeDatabases
+                lastSearchText = newParent.searchText
+                lastKindFilter = newParent.kindFilter
+            }
+
+            if lastExpandToggleToken != newParent.expandToggleToken {
+                lastExpandToggleToken = newParent.expandToggleToken
+                for node in rootNodes {
+                    if newParent.shouldExpandAllOnToggle {
+                        outlineView.expandItem(node)
+                    } else {
+                        outlineView.collapseItem(node)
+                    }
+                }
+            }
+
+            if lastActiveTabKey != newParent.activeTabKey || dataChanged {
+                lastActiveTabKey = newParent.activeTabKey
+                syncSelectionToActiveTab(newParent.activeTabKey, in: outlineView)
+            }
+        }
+
+        private func node(id: String, kind: SidebarTreeNode.Kind) -> SidebarTreeNode {
+            if let existing = nodesByID[id] {
+                existing.kind = kind
+                return existing
+            }
+            let created = SidebarTreeNode(nodeID: id, kind: kind)
+            nodesByID[id] = created
+            return created
+        }
+
+        private func rebuildTree(with p: FastSchemaOutlineView) {
+            let state = p.appState
+            let dbs: [String] = {
+                if !p.activeDatabases.isEmpty { return p.activeDatabases }
+                if state.activeProfile?.kind.isFileBased == true { return ["main"] }
+                return []
+            }()
+
+            let q = p.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var nextRoots: [SidebarTreeNode] = []
+            var seenIDs = Set<String>()
+            var nextObjectLookup: [String: SidebarTreeNode] = [:]
+
+            for db in dbs {
+                let rawObjects = state.objectsByDatabase[db] ?? (dbs.count <= 1 ? state.objects : [])
+                let metaList = state.tableMetadataByDatabase[db] ?? []
+                var rowEstimates: [String: Int64] = [:]
+                rowEstimates.reserveCapacity(metaList.count)
+                for m in metaList {
+                    if let r = m.rowCountEstimate {
+                        rowEstimates[m.name] = r
+                    }
+                }
+
+                var tableCount = 0
+                var childNodes: [SidebarTreeNode] = []
+
+                for obj in rawObjects {
+                    if obj.kind == .table { tableCount += 1 }
+                    switch p.kindFilter {
+                    case .all: break
+                    case .table: if obj.kind != .table { continue }
+                    case .view: if obj.kind != .view { continue }
+                    case .index: if obj.kind != .index { continue }
+                    }
+
+                    let cachedCols = state.cachedColumns(database: db, table: obj.name)
+                    var matchedColHint: String?
+                    if !q.isEmpty {
+                        let nameMatches = obj.name.lowercased().contains(q)
+                        if !nameMatches {
+                            if let cols = cachedCols {
+                                let matched = cols.filter { $0.name.lowercased().contains(q) }.map(\.name)
+                                guard !matched.isEmpty else { continue }
+                                matchedColHint = matched.prefix(2).joined(separator: ", ")
+                            } else {
+                                continue
+                            }
+                        }
+                    }
+
+                    let objID = "obj:\(db):\(obj.kind.rawValue):\(obj.name)"
+                    seenIDs.insert(objID)
+                    let objNode = node(
+                        id: objID,
+                        kind: .object(
+                            database: db,
+                            summary: obj,
+                            rowEstimate: obj.kind == .table ? rowEstimates[obj.name] : nil,
+                            matchedColHint: matchedColHint
+                        )
+                    )
+                    if obj.kind == .table || obj.kind == .view {
+                        nextObjectLookup["\(db):\(obj.name)"] = objNode
+                    }
+
+                    if obj.kind == .table || obj.kind == .view {
+                        if let cols = cachedCols {
+                            objNode.children = cols.map { col in
+                                let colID = "col:\(db):\(obj.name):\(col.name)"
+                                seenIDs.insert(colID)
+                                let isColMatch = !q.isEmpty && col.name.lowercased().contains(q)
+                                return node(
+                                    id: colID,
+                                    kind: .column(database: db, table: obj.name, meta: col, isMatched: isColMatch)
+                                )
+                            }
+                        } else {
+                            let placeholderID = "ph:\(db):\(obj.name)"
+                            seenIDs.insert(placeholderID)
+                            objNode.children = [node(id: placeholderID, kind: .placeholder(text: "Loading columns..."))]
+                        }
+                    } else {
+                        objNode.children = []
+                    }
+
+                    childNodes.append(objNode)
+                }
+
+                let dbID = "db:\(db)"
+                seenIDs.insert(dbID)
+                let dbNode = node(id: dbID, kind: .database(name: db, tableCount: tableCount))
+                dbNode.children = childNodes
+                nextRoots.append(dbNode)
+            }
+
+            // Prune stale node references when databases/tables are removed.
+            if nodesByID.count > seenIDs.count + 64 {
+                nodesByID = nodesByID.filter { seenIDs.contains($0.key) }
+            }
+            objectNodeByDBTable = nextObjectLookup
+            rootNodes = nextRoots
+        }
+
+        private func syncSelectionToActiveTab(_ activeTabKey: String?, in outlineView: NSOutlineView) {
+            guard let activeTabKey,
+                  let targetNode = objectNodeByDBTable[activeTabKey] ?? nodesByID[activeTabKey] else { return }
+            let row = outlineView.row(forItem: targetNode)
+            guard row >= 0, outlineView.selectedRow != row else { return }
+            suppressSelectionSync = true
+            outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            suppressSelectionSync = false
+        }
+
+        // MARK: - NSOutlineViewDataSource
+
+        func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+            guard let node = item as? SidebarTreeNode else {
+                return rootNodes.count
+            }
+            return node.children.count
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+            guard let node = item as? SidebarTreeNode else {
+                return rootNodes[index]
+            }
+            return node.children[index]
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+            guard let node = item as? SidebarTreeNode else { return false }
+            switch node.kind {
+            case .database:
+                return true
+            case .object(_, let summary, _, _):
+                return summary.kind == .table || summary.kind == .view
+            case .column, .placeholder:
+                return false
+            }
+        }
+
+        // MARK: - NSOutlineViewDelegate
+
+        func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+            guard let node = item as? SidebarTreeNode else { return nil }
+            let identifier = NSUserInterfaceItemIdentifier("SidebarCell")
+            let cell = (outlineView.makeView(withIdentifier: identifier, owner: self) as? SidebarCellView)
+                ?? SidebarCellView(identifier: identifier)
+
+            switch node.kind {
+            case .database(let name, let tableCount):
+                cell.configure(
+                    symbolName: "cylinder.fill",
+                    symbolTint: .controlAccentColor,
+                    title: name,
+                    titleFont: .systemFont(ofSize: 12.5, weight: .semibold),
+                    titleColor: .labelColor,
+                    trailingText: "\(tableCount)",
+                    trailingFont: .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+                )
+
+            case .object(_, let summary, let rowEstimate, let matchedColHint):
+                let iconName: String
+                let iconTint: NSColor
+                switch summary.kind {
+                case .table:
+                    iconName = "tablecells"
+                    iconTint = .secondaryLabelColor
+                case .view:
+                    iconName = "eye"
+                    iconTint = .systemOrange
+                case .index:
+                    iconName = "bolt.horizontal"
+                    iconTint = .systemPurple
+                }
+                let displayTitle = matchedColHint.map { "\(summary.name) (\($0))" } ?? summary.name
+                let trailing = rowEstimate.map(Self.compactCount)
+                cell.configure(
+                    symbolName: iconName,
+                    symbolTint: iconTint,
+                    title: displayTitle,
+                    titleFont: .systemFont(ofSize: 12.5, weight: .regular),
+                    titleColor: .labelColor,
+                    trailingText: trailing,
+                    trailingFont: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+                )
+
+            case .column(_, _, let meta, let isMatched):
+                cell.configure(
+                    symbolName: meta.isPrimaryKey ? "key.fill" : "smallcircle.filled.circle",
+                    symbolTint: meta.isPrimaryKey ? .systemOrange : .tertiaryLabelColor,
+                    title: meta.name,
+                    titleFont: .monospacedSystemFont(ofSize: 11.5, weight: isMatched ? .semibold : .regular),
+                    titleColor: isMatched ? .controlAccentColor : .secondaryLabelColor,
+                    trailingText: meta.declaredType.isEmpty ? "ANY" : meta.declaredType,
+                    trailingFont: .monospacedSystemFont(ofSize: 10, weight: .regular)
+                )
+
+            case .placeholder(let text):
+                cell.configure(
+                    symbolName: "hourglass",
+                    symbolTint: .tertiaryLabelColor,
+                    title: text,
+                    titleFont: .systemFont(ofSize: 11, weight: .regular),
+                    titleColor: .tertiaryLabelColor,
+                    trailingText: nil,
+                    trailingFont: .systemFont(ofSize: 10)
+                )
+            }
+
+            return cell
+        }
+
+        func outlineViewItemWillExpand(_ notification: Notification) {
+            guard let node = notification.userInfo?["NSObject"] as? SidebarTreeNode else { return }
+            if case .object(let db, let summary, _, _) = node.kind,
+               (summary.kind == .table || summary.kind == .view),
+               parent.appState.cachedColumns(database: db, table: summary.name) == nil {
+                parent.onLoadColumns(db, summary.name)
+            }
+        }
+
+        // MARK: - Pointer & Keyboard Activation
+
+        func handlePointerActivation(row: Int) {
+            guard !suppressSelectionSync,
+                  let outlineView,
+                  row >= 0,
+                  let node = outlineView.item(atRow: row) as? SidebarTreeNode else { return }
+
+            switch node.kind {
+            case .object(let db, let summary, _, _):
+                if summary.kind == .table || summary.kind == .view {
+                    parent.onOpenData(db, summary.name)
+                }
+            case .column(_, _, let meta, _):
+                parent.onCopyText(meta.name, "Copied column '\(meta.name)'")
+            case .database, .placeholder:
+                break
+            }
+        }
+
+        func handleReturnKey(openStructure: Bool) {
+            guard let outlineView else { return }
+            let row = outlineView.selectedRow
+            guard row >= 0, let node = outlineView.item(atRow: row) as? SidebarTreeNode else { return }
+
+            switch node.kind {
+            case .database:
+                if outlineView.isItemExpanded(node) {
+                    outlineView.collapseItem(node)
+                } else {
+                    outlineView.expandItem(node)
+                }
+            case .object(let db, let summary, _, _):
+                guard summary.kind == .table || summary.kind == .view else { return }
+                if openStructure {
+                    parent.onOpenStructure(db, summary.name)
+                } else {
+                    parent.onOpenData(db, summary.name)
+                }
+            case .column(_, _, let meta, _):
+                parent.onCopyText(meta.name, "Copied column '\(meta.name)'")
+            case .placeholder:
+                break
+            }
+        }
+
+        // MARK: - Context Menu
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let outlineView else { return }
+            let clickedRow = outlineView.clickedRow
+            guard clickedRow >= 0, let node = outlineView.item(atRow: clickedRow) as? SidebarTreeNode else {
+                return
+            }
+            outlineView.selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
+
+            switch node.kind {
+            case .database(let dbName, _):
+                addMenuItem(menu, title: "Table Metadata List", action: #selector(ctxMetadataList(_:)), object: dbName)
+                addMenuItem(menu, title: "New SQL Tab", action: #selector(ctxNewSQL(_:)), object: dbName)
+                addMenuItem(menu, title: "ER Diagram", action: #selector(ctxERDiagram(_:)), object: dbName)
+                if parent.appState.activeProfile?.kind.isFileBased == false && parent.activeDatabases.count > 1 {
+                    menu.addItem(.separator())
+                    addMenuItem(menu, title: "Hide '\(dbName)' from Sidebar", action: #selector(ctxHideDB(_:)), object: dbName)
+                }
+
+            case .object(let db, let summary, _, _):
+                if summary.kind == .table || summary.kind == .view {
+                    addMenuItem(menu, title: "Open Data", action: #selector(ctxOpenData(_:)), object: (db, summary.name))
+                    addMenuItem(menu, title: "View Structure & DDL", action: #selector(ctxOpenStructure(_:)), object: (db, summary.name))
+                    addMenuItem(menu, title: "New SELECT Query", action: #selector(ctxNewSelect(_:)), object: (db, summary.name))
+                    menu.addItem(.separator())
+                }
+                addMenuItem(menu, title: "Copy Name", action: #selector(ctxCopyName(_:)), object: summary.name)
+                let qualified = parent.appState.connection(for: db)?.dialect.qualifiedTableName(table: summary.name, schema: db) ?? "\(db).\(summary.name)"
+                addMenuItem(menu, title: "Copy Qualified Name", action: #selector(ctxCopyName(_:)), object: qualified)
+
+            case .column(let db, let table, let meta, _):
+                addMenuItem(menu, title: "Copy Column Name", action: #selector(ctxCopyName(_:)), object: meta.name)
+                addMenuItem(menu, title: "Query DISTINCT Values", action: #selector(ctxSelectDistinct(_:)), object: (db, table, meta.name))
+
+            case .placeholder:
+                break
+            }
+        }
+
+        private func addMenuItem(_ menu: NSMenu, title: String, action: Selector, object: Any) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = object
+            menu.addItem(item)
+        }
+
+        @objc private func ctxMetadataList(_ sender: NSMenuItem) {
+            if let db = sender.representedObject as? String { parent.onOpenMetadataList(db) }
+        }
+
+        @objc private func ctxNewSQL(_ sender: NSMenuItem) {
+            if let db = sender.representedObject as? String { parent.onOpenNewSQL(db) }
+        }
+
+        @objc private func ctxERDiagram(_ sender: NSMenuItem) {
+            if let db = sender.representedObject as? String { parent.onOpenERDiagram(db) }
+        }
+
+        @objc private func ctxHideDB(_ sender: NSMenuItem) {
+            if let db = sender.representedObject as? String { parent.onHideDatabase(db) }
+        }
+
+        @objc private func ctxOpenData(_ sender: NSMenuItem) {
+            if let info = sender.representedObject as? (String, String) { parent.onOpenData(info.0, info.1) }
+        }
+
+        @objc private func ctxOpenStructure(_ sender: NSMenuItem) {
+            if let info = sender.representedObject as? (String, String) { parent.onOpenStructure(info.0, info.1) }
+        }
+
+        @objc private func ctxNewSelect(_ sender: NSMenuItem) {
+            if let info = sender.representedObject as? (String, String) { parent.onOpenSelectQuery(info.0, info.1) }
+        }
+
+        @objc private func ctxCopyName(_ sender: NSMenuItem) {
+            if let text = sender.representedObject as? String {
+                parent.onCopyText(text, "Copied '\(text)'")
+            }
+        }
+
+        @objc private func ctxSelectDistinct(_ sender: NSMenuItem) {
+            guard let info = sender.representedObject as? (String, String, String) else { return }
+            let conn = parent.appState.connection(for: info.0)
+            let colQ = conn?.dialect.quoteIdentifier(info.2) ?? info.2
+            let tblQ: String = {
+                if let conn, parent.appState.activeProfile?.kind == .mysql {
+                    return conn.dialect.qualifiedTableName(table: info.1, schema: info.0)
+                }
+                return conn?.dialect.quoteIdentifier(info.1) ?? info.1
+            }()
+            let sql = "SELECT DISTINCT \(colQ)\nFROM \(tblQ)\nLIMIT 100;"
+            parent.appState.openNewSQLConsole(database: info.0, initialTitle: "DISTINCT \(info.2)", initialSQL: sql)
+        }
+
+        private static func compactCount(_ count: Int64) -> String {
+            if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000.0) }
+            if count >= 1_000 { return String(format: "%.1fK", Double(count) / 1_000.0) }
+            return "\(count)"
+        }
+    }
+}
+
+// MARK: - AppKit Subclasses
+
+final class SchemaOutlineView: NSOutlineView {
+    var onPointerSelectRow: ((_ row: Int) -> Void)?
+    var onReturnKey: ((_ openStructure: Bool) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let clicked = row(at: point)
+        let clickedDisclosure = clicked >= 0 && frameOfOutlineCell(atRow: clicked).contains(point)
+        super.mouseDown(with: event)
+        guard clicked >= 0, !clickedDisclosure else { return }
+        if event.clickCount == 1 {
+            onPointerSelectRow?(clicked)
+        } else if event.clickCount == 2 {
+            // Double-clicking a database header toggles expansion.
+            if let item = item(atRow: clicked), isExpandable(item) && level(forRow: clicked) == 0 {
+                if isItemExpanded(item) {
+                    collapseItem(item)
+                } else {
+                    expandItem(item)
+                }
+            }
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 36 || event.keyCode == 76 {
+            onReturnKey?(flags.contains(.option))
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+private final class SidebarCellView: NSTableCellView {
+    private let iconView = NSImageView()
+    private let titleField = NSTextField(labelWithString: "")
+    private let trailingField = NSTextField(labelWithString: "")
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 220, height: 23))
+        self.identifier = identifier
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleProportionallyDown
+
+        titleField.translatesAutoresizingMaskIntoConstraints = false
+        titleField.lineBreakMode = .byTruncatingTail
+        titleField.maximumNumberOfLines = 1
+        titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        trailingField.translatesAutoresizingMaskIntoConstraints = false
+        trailingField.alignment = .right
+        trailingField.textColor = .tertiaryLabelColor
+        trailingField.lineBreakMode = .byTruncatingMiddle
+        trailingField.maximumNumberOfLines = 1
+        trailingField.setContentHuggingPriority(.required, for: .horizontal)
+        trailingField.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        addSubview(iconView)
+        addSubview(titleField)
+        addSubview(trailingField)
+
+        self.imageView = iconView
+        self.textField = titleField
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 15),
+            iconView.heightAnchor.constraint(equalToConstant: 15),
+
+            titleField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
+            titleField.centerYAnchor.constraint(equalTo: centerYAnchor),
+            titleField.trailingAnchor.constraint(lessThanOrEqualTo: trailingField.leadingAnchor, constant: -6),
+
+            trailingField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            trailingField.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(
+        symbolName: String,
+        symbolTint: NSColor,
+        title: String,
+        titleFont: NSFont,
+        titleColor: NSColor,
+        trailingText: String?,
+        trailingFont: NSFont
+    ) {
+        let imgConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(imgConfig)
+        iconView.contentTintColor = symbolTint
+
+        titleField.stringValue = title
+        titleField.font = titleFont
+        titleField.textColor = titleColor
+
+        if let trailingText, !trailingText.isEmpty {
+            trailingField.stringValue = trailingText
+            trailingField.font = trailingFont
+            trailingField.isHidden = false
+        } else {
+            trailingField.stringValue = ""
+            trailingField.isHidden = true
+        }
+    }
+}

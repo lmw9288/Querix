@@ -106,6 +106,7 @@ final class AppState {
     var tableMetadataByDatabase: [String: [TableMetadataSummary]] = [:]
     var objects: [DatabaseObjectSummary] = []
     var cachedColumnsByTable: [String: [ColumnMetadata]] = [:]
+    var schemaRevision: Int = 0
     var history: [QueryHistoryItem] = []
 
     var tabs: [WorkspaceTabKind] = []
@@ -135,6 +136,7 @@ final class AppState {
     var agentLiveSteps: [AgentToolStep] = []
     var agentCurrentStepText: String?
     private var agentTask: Task<Void, Never>?
+    private var columnPreloadTask: Task<Void, Never>?
     private let agentRunner = AgentRunner()
 
     private let profileStore = ProfileStore()
@@ -413,8 +415,11 @@ final class AppState {
         sqlSessions = [:]
         tableDataStates = [:]
         pendingChangeCountsByTab = [:]
+        columnPreloadTask?.cancel()
+        columnPreloadTask = nil
         stopAgentRun()
         agentMessages = []
+        schemaRevision &+= 1
     }
 
     func toggleMountedDatabase(_ databaseName: String) async {
@@ -441,17 +446,20 @@ final class AppState {
 
     func refreshSchema() async {
         guard let primaryConn = activeConnection, let profile = activeProfile else { return }
+        columnPreloadTask?.cancel()
         isLoadingSchema = true
         defer { isLoadingSchema = false }
 
         do {
             if profile.kind.isFileBased {
                 let fetched = try await primaryConn.listObjects(database: nil)
+                let meta = (try? await primaryConn.listTableMetadata(database: "main")) ?? []
                 objectsByDatabase = ["main": fetched]
                 objects = fetched
-                let meta = (try? await primaryConn.listTableMetadata(database: "main")) ?? []
                 tableMetadataByDatabase = ["main": meta]
+                schemaRevision &+= 1
                 cachedColumnsByTable = (try? await primaryConn.listAllColumns(database: nil)) ?? [:]
+                schemaRevision &+= 1
                 return
             }
 
@@ -459,7 +467,6 @@ final class AppState {
             var mergedObjects: [DatabaseObjectSummary] = []
             var newByDB: [String: [DatabaseObjectSummary]] = [:]
             var newMetadataByDB: [String: [TableMetadataSummary]] = [:]
-            var newColumnCache: [String: [ColumnMetadata]] = [:]
             let password = try? secretStore.getSecret(forKey: profile.id.uuidString)
 
             var perDBConnections: [(db: String, conn: any DatabaseConnection)] = []
@@ -486,33 +493,27 @@ final class AppState {
 
             if profile.kind == .postgresql && perDBConnections.count > 1 {
                 let results = try await withThrowingTaskGroup(
-                    of: (String, [DatabaseObjectSummary], [TableMetadataSummary], [String: [ColumnMetadata]]).self
+                    of: (String, [DatabaseObjectSummary], [TableMetadataSummary]).self
                 ) { group in
                     for (db, dbConn) in perDBConnections {
                         group.addTask {
                             async let objsTask = dbConn.listObjects(database: db)
                             async let metaTask = try? dbConn.listTableMetadata(database: db)
-                            async let colsTask = try? dbConn.listAllColumns(database: db)
                             let objs = try await objsTask
                             let meta = await metaTask ?? []
-                            let cols = await colsTask ?? [:]
-                            return (db, objs, meta, cols)
+                            return (db, objs, meta)
                         }
                     }
-                    var collected: [(String, [DatabaseObjectSummary], [TableMetadataSummary], [String: [ColumnMetadata]])] = []
+                    var collected: [(String, [DatabaseObjectSummary], [TableMetadataSummary])] = []
                     for try await entry in group {
                         collected.append(entry)
                     }
                     return collected
                 }
-                for (db, dbObjects, meta, colsMap) in results {
+                for (db, dbObjects, meta) in results {
                     newByDB[db] = dbObjects
                     mergedObjects.append(contentsOf: dbObjects)
                     newMetadataByDB[db] = meta
-                    for (tbl, cols) in colsMap {
-                        newColumnCache[tbl] = cols
-                        newColumnCache["\(db).\(tbl)"] = cols
-                    }
                 }
             } else {
                 for (db, dbConn) in perDBConnections {
@@ -522,21 +523,34 @@ final class AppState {
                     if let meta = try? await dbConn.listTableMetadata(database: db) {
                         newMetadataByDB[db] = meta
                     }
-                    if let colsMap = try? await dbConn.listAllColumns(database: db) {
-                        for (tbl, cols) in colsMap {
-                            newColumnCache[tbl] = cols
-                            if targetDBs.count > 1 {
-                                newColumnCache["\(db).\(tbl)"] = cols
-                            }
-                        }
-                    }
                 }
             }
 
             objectsByDatabase = newByDB
             tableMetadataByDatabase = newMetadataByDB
             objects = mergedObjects
-            cachedColumnsByTable = newColumnCache
+            schemaRevision &+= 1
+
+            // Hydrate column autocomplete & sidebar column tree in background so UI never stalls.
+            let connectionsSnapshot = perDBConnections
+            let multiDB = targetDBs.count > 1
+            columnPreloadTask = Task { [weak self] in
+                var newColumnCache: [String: [ColumnMetadata]] = [:]
+                for (db, dbConn) in connectionsSnapshot {
+                    if Task.isCancelled { return }
+                    if let colsMap = try? await dbConn.listAllColumns(database: db) {
+                        for (tbl, cols) in colsMap {
+                            newColumnCache[tbl] = cols
+                            if multiDB {
+                                newColumnCache["\(db).\(tbl)"] = cols
+                            }
+                        }
+                    }
+                }
+                guard !Task.isCancelled, let self else { return }
+                self.cachedColumnsByTable = newColumnCache
+                self.schemaRevision &+= 1
+            }
         } catch {
             AppLogger.shared.error("AppState", "refreshSchema failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
@@ -567,6 +581,7 @@ final class AppState {
                 cachedColumnsByTable["\(database).\(table)"] = desc.columns
             }
             cachedColumnsByTable[table] = desc.columns
+            schemaRevision &+= 1
             return desc.columns
         }
         return []
