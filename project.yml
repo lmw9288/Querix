@@ -1,49 +1,49 @@
-name: TableForge
+name: Querix
 options:
-  bundleIdPrefix: com.tableforge
+  bundleIdPrefix: com.querix
   deploymentTarget:
     macOS: "14.0"
   xcodeVersion: "16.0"
 
 packages:
-  TableForgeKit:
-    path: Packages/TableForgeKit
+  QuerixKit:
+    path: Packages/QuerixKit
 
 targets:
-  TableForge:
+  Querix:
     type: application
     platform: macOS
     sources:
-      - path: TableForgeApp
+      - path: QuerixApp
     dependencies:
-      - package: TableForgeKit
-        product: TableForgeCore
-      - package: TableForgeKit
+      - package: QuerixKit
+        product: QuerixCore
+      - package: QuerixKit
         product: DriverSQLite
-      - package: TableForgeKit
+      - package: QuerixKit
         product: DriverPostgres
-      - package: TableForgeKit
+      - package: QuerixKit
         product: DriverMySQL
-      - package: TableForgeKit
+      - package: QuerixKit
         product: DriverRedis
-      - package: TableForgeKit
+      - package: QuerixKit
         product: DriverDuckDB
-      - package: TableForgeKit
+      - package: QuerixKit
         product: DriverClickHouse
-      - package: TableForgeKit
+      - package: QuerixKit
         product: DriverMongoDB
-      - package: TableForgeKit
+      - package: QuerixKit
         product: SecurityStore
-      - package: TableForgeKit
+      - package: QuerixKit
         product: AIAssistant
     settings:
       base:
         SWIFT_VERSION: "6.0"
-        PRODUCT_BUNDLE_IDENTIFIER: com.tableforge.app
-        PRODUCT_NAME: TableForge
+        PRODUCT_BUNDLE_IDENTIFIER: com.querix.app
+        PRODUCT_NAME: Querix
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_CFBundleDisplayName: TableForge
+        INFOPLIST_KEY_CFBundleDisplayName: Querix
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "1"

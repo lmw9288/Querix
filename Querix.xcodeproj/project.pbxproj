@@ -1,0 +1,726 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		000F1EC88A4F656F6630A0CA /* DriverSQLite in Frameworks */ = {isa = PBXBuildFile; productRef = 9D2634EB85DEBC80F81A606E /* DriverSQLite */; };
+		0A6E468EBCDFCEB09B6742AB /* CellTransformBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2FC455A7D9CAFDE37CFE618 /* CellTransformBar.swift */; };
+		0D1383B408765E99371B1368 /* ExplainPlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D9F0942BFEDE07DEE837503 /* ExplainPlanView.swift */; };
+		16C1633F60CC4B58E92D2B87 /* CreateTableSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77290CB1C01C577B77803A2B /* CreateTableSheet.swift */; };
+		27FDA85CAA7A21CEE5804A60 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4C8924782A46C23DD1EF176B /* Assets.xcassets */; };
+		2943C5DE1C12CE963B900E26 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 115F6848E430A02FBADA6B42 /* WorkspaceView.swift */; };
+		2E7715490B71961A2A9DE060 /* ERDiagramView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 696723D4DDB7CD12EEA7D139 /* ERDiagramView.swift */; };
+		2EAF49CCAF74BFDDA64573E1 /* QuickOpenPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A35046FC698E1B6263E77F0 /* QuickOpenPalette.swift */; };
+		3C3E9FFE8D8D3E442B29E7C0 /* DataDiffSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49C494805447694380F3EE19 /* DataDiffSheet.swift */; };
+		40132CB3AA8B2F6F24094B65 /* DatabaseDumpSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2139E7C39084FC54F1F4019D /* DatabaseDumpSheet.swift */; };
+		4A330F89EB1F0DADAC75CCC4 /* Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 873F15F30C2FEF6A3D5545F8 /* Localization.swift */; };
+		4FDDBD5030A57EA167109014 /* ResultDiffSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61E1D90D8DD39E5712111F22 /* ResultDiffSheet.swift */; };
+		55E0C75CB18692EE9B9E1384 /* MockDataGeneratorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA3B893C3AFE8FAA2AD4A8E1 /* MockDataGeneratorSheet.swift */; };
+		574D0A474F37CCA65330F3BA /* SQLConsoleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93FB145FF75DEFA1CF7343DF /* SQLConsoleView.swift */; };
+		58C0AF8EF0C3E219DB19A37C /* ParameterPromptSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DB02A350EEEEE48EF88139C /* ParameterPromptSheet.swift */; };
+		593FCBC5497F46F0B1DF682C /* DangerConfirmationSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 552DA86F2D144A7AA465A53C /* DangerConfirmationSheet.swift */; };
+		5CFCBCB96B03434A04676586 /* DriverRedis in Frameworks */ = {isa = PBXBuildFile; productRef = 0B09A4A49E5DE4CACE94C75B /* DriverRedis */; };
+		5D59B73A736D02823E1BED7C /* DriverClickHouse in Frameworks */ = {isa = PBXBuildFile; productRef = E3452F78AF36A2E551276214 /* DriverClickHouse */; };
+		5D9CC1CD55AC4BC33C7EFDE1 /* MCPServerRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CA9E0384E76D8B980558C86 /* MCPServerRunner.swift */; };
+		69FC6FF19DF635DF9AF529FB /* SchemaDiffSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20A3E18BE64A393B32945285 /* SchemaDiffSheet.swift */; };
+		73FB0406285C134D3D396DC3 /* ObjectDefinitionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80DC2C7AE2C0BB3C5E12CBF4 /* ObjectDefinitionSheet.swift */; };
+		74B4DCC39A03180F5A09FE4C /* ServerMonitorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE25034A379E8FC300D6267D /* ServerMonitorSheet.swift */; };
+		763DEB93C932D9D0504D6408 /* CellQuickLookSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 965E248E9A515DB5F3230962 /* CellQuickLookSheet.swift */; };
+		76A438BBE7D6158D9CB25B21 /* TableStructureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D44D6E0B6386C7AF2AB7861 /* TableStructureView.swift */; };
+		77382F26135C560FAE7A46B8 /* QuerixApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A56279CBDB127FAC3020408 /* QuerixApp.swift */; };
+		7ADD58C26E9A75BA888E5ABB /* DriverMongoDB in Frameworks */ = {isa = PBXBuildFile; productRef = D5371FB8A68E33A4AE3C1DD0 /* DriverMongoDB */; };
+		817447671031FA5D4E370DC5 /* TransposeGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0EF9606B6905482F213AA03 /* TransposeGridView.swift */; };
+		858F8E55AFB52F01F91BF165 /* AppearanceSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CC6D9F445B3C74CF82C1B34 /* AppearanceSettingsSheet.swift */; };
+		8B2C8D52C593E192F8EAD1CF /* SchemaSidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22263EC8BAFFCD5BD1A9A94 /* SchemaSidebarView.swift */; };
+		8D660BD5A687EF1DE3A4D5B9 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1E8063A713C713C608991FF /* AppState.swift */; };
+		904148A628294EF20894FCFC /* SemanticGlossarySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCF145985534647481A903A1 /* SemanticGlossarySheet.swift */; };
+		909A56F57DA238F3C142C9C9 /* ConnectionTransferSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 125BA44CAA14BBF0F15DA44E /* ConnectionTransferSheet.swift */; };
+		9A9867B6ACC4A8B48A2F8115 /* QuerixEntryPoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28CABE69C324E5040ACA8EA8 /* QuerixEntryPoint.swift */; };
+		9D0B0584CE2BDEE30C764A98 /* DataMaskingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A03CE835FAF34C4E7A75DDFE /* DataMaskingSheet.swift */; };
+		A14D69D3619F129B3B7C881B /* VisualQueryBuilderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62CD9CB23FC9A2AC06727ED8 /* VisualQueryBuilderSheet.swift */; };
+		A399B3EB19A6F02679865F97 /* RowUndoSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D536DA32EEFD65E7086354F9 /* RowUndoSheet.swift */; };
+		A3E0001FE4185BB3EEF3B37D /* FastDataGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C08F562FA0F115549DD9008A /* FastDataGridView.swift */; };
+		A95FFBCC9B4B00E5DFC51C3B /* SchemaLinterSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C018A40CFB011E6FF247742 /* SchemaLinterSheet.swift */; };
+		AAC0D0042F6D6F3B4667A981 /* SavedQueriesPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C79AD39AAD165F1F5DF563 /* SavedQueriesPopover.swift */; };
+		AB549D75BDBAA122727055C4 /* MCPSetupSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0C0BA5F759C33D486093F75 /* MCPSetupSheet.swift */; };
+		AED91C9E0213DAB9B02521DC /* ConnectionTagComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F9EE10F0904C54466F484B /* ConnectionTagComponents.swift */; };
+		B0FF31AD9B2175EFCC4548AD /* FastSchemaOutlineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 906AF07080CAFFDF398A499D /* FastSchemaOutlineView.swift */; };
+		B7235B53130DE58867DB7BA1 /* DriverPostgres in Frameworks */ = {isa = PBXBuildFile; productRef = 948AC07F4F2D84E24DF87E84 /* DriverPostgres */; };
+		BB436B262547E10F7ADE8A44 /* LogViewerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5FE364912A6888696D1313B /* LogViewerSheet.swift */; };
+		C10E5C7FD8DED347040E5097 /* AIAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA66066E4D93E68F215517E9 /* AIAssistantView.swift */; };
+		C3F52A5EA66087A113009200 /* TableMetadataListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F85B77FA5F72202F678449C9 /* TableMetadataListView.swift */; };
+		C5F2D60281D305DFC6939231 /* SQLNotebookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC59B3FE9E4F5B7238B8A6E4 /* SQLNotebookView.swift */; };
+		CA24744B62B57D995501FE85 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B58A456B4A7F06D826743133 /* DashboardView.swift */; };
+		CAE5D54332A38B4F86A1B32A /* ConnectionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D71BC696AF82456E2EAC1BE /* ConnectionSheet.swift */; };
+		CC6EAA6C5EB718C549206E15 /* DriverDuckDB in Frameworks */ = {isa = PBXBuildFile; productRef = D4A3C31592F246A8CD9F2B01 /* DriverDuckDB */; };
+		D03B6D676CDAA2225188C32D /* RedisBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9D920597DF47D5EA8B2EFE9 /* RedisBrowserView.swift */; };
+		D17687C5273A8295EF0FBCC4 /* DataImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDDD353AF5238EFC72496163 /* DataImportSheet.swift */; };
+		D297E9773CF5C348B3498BF8 /* AIAgentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBF7BBA1FEEDA22F23A64190 /* AIAgentView.swift */; };
+		DC3AAC358FE49E39E9E2DE64 /* ResultChartView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB79077C857233B8137D787E /* ResultChartView.swift */; };
+		EC287434B8F7D8FC4824BD99 /* RowInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F4901C73B4F743D1373201A /* RowInspectorView.swift */; };
+		ED039B0DCB26B80B75940DDE /* SQLEditorTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 597CC17FFEE2671DF661EFEA /* SQLEditorTextView.swift */; };
+		ED32C40E5E979B5BAB4A42FF /* TableDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7675B4F271E9D1DCC522B7E /* TableDataView.swift */; };
+		EE150AE20F9D6F4D36FA9535 /* DriverMySQL in Frameworks */ = {isa = PBXBuildFile; productRef = 385EE997BA895FE50114F3DA /* DriverMySQL */; };
+		F10E1EA57DD350C651DC5BFC /* SecurityStore in Frameworks */ = {isa = PBXBuildFile; productRef = FE318F62211F77CCC9A39000 /* SecurityStore */; };
+		F26B72086DD66E38093EBBB4 /* MongoDocumentTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93492D7888F386D6F1179729 /* MongoDocumentTreeView.swift */; };
+		F2EF2C10BD2366C6F06871B7 /* QuerixCore in Frameworks */ = {isa = PBXBuildFile; productRef = CD49CE0A267E9943A3B6437E /* QuerixCore */; };
+		F8B818CC4CC128C87758855B /* AIAssistant in Frameworks */ = {isa = PBXBuildFile; productRef = 63891A70D4C1F7CB42C754B9 /* AIAssistant */; };
+		FB39505B640D529951FACB63 /* ConnectionOrganizationSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47D1A66AA1021075EB4B39B8 /* ConnectionOrganizationSheet.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0CC6D9F445B3C74CF82C1B34 /* AppearanceSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSettingsSheet.swift; sourceTree = "<group>"; };
+		0D9F0942BFEDE07DEE837503 /* ExplainPlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExplainPlanView.swift; sourceTree = "<group>"; };
+		115F6848E430A02FBADA6B42 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceView.swift; sourceTree = "<group>"; };
+		125BA44CAA14BBF0F15DA44E /* ConnectionTransferSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionTransferSheet.swift; sourceTree = "<group>"; };
+		20A3E18BE64A393B32945285 /* SchemaDiffSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchemaDiffSheet.swift; sourceTree = "<group>"; };
+		2139E7C39084FC54F1F4019D /* DatabaseDumpSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseDumpSheet.swift; sourceTree = "<group>"; };
+		28CABE69C324E5040ACA8EA8 /* QuerixEntryPoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuerixEntryPoint.swift; sourceTree = "<group>"; };
+		2DB02A350EEEEE48EF88139C /* ParameterPromptSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParameterPromptSheet.swift; sourceTree = "<group>"; };
+		3D44D6E0B6386C7AF2AB7861 /* TableStructureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableStructureView.swift; sourceTree = "<group>"; };
+		47D1A66AA1021075EB4B39B8 /* ConnectionOrganizationSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionOrganizationSheet.swift; sourceTree = "<group>"; };
+		49C494805447694380F3EE19 /* DataDiffSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataDiffSheet.swift; sourceTree = "<group>"; };
+		4A35046FC698E1B6263E77F0 /* QuickOpenPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickOpenPalette.swift; sourceTree = "<group>"; };
+		4C8924782A46C23DD1EF176B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		4F01A134BC814076E99F8632 /* Querix.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Querix.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		552DA86F2D144A7AA465A53C /* DangerConfirmationSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DangerConfirmationSheet.swift; sourceTree = "<group>"; };
+		597CC17FFEE2671DF661EFEA /* SQLEditorTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLEditorTextView.swift; sourceTree = "<group>"; };
+		61E1D90D8DD39E5712111F22 /* ResultDiffSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResultDiffSheet.swift; sourceTree = "<group>"; };
+		62CD9CB23FC9A2AC06727ED8 /* VisualQueryBuilderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualQueryBuilderSheet.swift; sourceTree = "<group>"; };
+		696723D4DDB7CD12EEA7D139 /* ERDiagramView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ERDiagramView.swift; sourceTree = "<group>"; };
+		6A56279CBDB127FAC3020408 /* QuerixApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuerixApp.swift; sourceTree = "<group>"; };
+		6F4901C73B4F743D1373201A /* RowInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RowInspectorView.swift; sourceTree = "<group>"; };
+		77290CB1C01C577B77803A2B /* CreateTableSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreateTableSheet.swift; sourceTree = "<group>"; };
+		7D71BC696AF82456E2EAC1BE /* ConnectionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionSheet.swift; sourceTree = "<group>"; };
+		80DC2C7AE2C0BB3C5E12CBF4 /* ObjectDefinitionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObjectDefinitionSheet.swift; sourceTree = "<group>"; };
+		873F15F30C2FEF6A3D5545F8 /* Localization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Localization.swift; sourceTree = "<group>"; };
+		906AF07080CAFFDF398A499D /* FastSchemaOutlineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastSchemaOutlineView.swift; sourceTree = "<group>"; };
+		93492D7888F386D6F1179729 /* MongoDocumentTreeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MongoDocumentTreeView.swift; sourceTree = "<group>"; };
+		93FB145FF75DEFA1CF7343DF /* SQLConsoleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLConsoleView.swift; sourceTree = "<group>"; };
+		965E248E9A515DB5F3230962 /* CellQuickLookSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CellQuickLookSheet.swift; sourceTree = "<group>"; };
+		9C018A40CFB011E6FF247742 /* SchemaLinterSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchemaLinterSheet.swift; sourceTree = "<group>"; };
+		9CA9E0384E76D8B980558C86 /* MCPServerRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServerRunner.swift; sourceTree = "<group>"; };
+		A03CE835FAF34C4E7A75DDFE /* DataMaskingSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataMaskingSheet.swift; sourceTree = "<group>"; };
+		B0C0BA5F759C33D486093F75 /* MCPSetupSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPSetupSheet.swift; sourceTree = "<group>"; };
+		B0EF9606B6905482F213AA03 /* TransposeGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransposeGridView.swift; sourceTree = "<group>"; };
+		B58A456B4A7F06D826743133 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
+		BCF145985534647481A903A1 /* SemanticGlossarySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SemanticGlossarySheet.swift; sourceTree = "<group>"; };
+		C08F562FA0F115549DD9008A /* FastDataGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastDataGridView.swift; sourceTree = "<group>"; };
+		C0F9EE10F0904C54466F484B /* ConnectionTagComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionTagComponents.swift; sourceTree = "<group>"; };
+		C7675B4F271E9D1DCC522B7E /* TableDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableDataView.swift; sourceTree = "<group>"; };
+		C9D920597DF47D5EA8B2EFE9 /* RedisBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedisBrowserView.swift; sourceTree = "<group>"; };
+		CE25034A379E8FC300D6267D /* ServerMonitorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerMonitorSheet.swift; sourceTree = "<group>"; };
+		D536DA32EEFD65E7086354F9 /* RowUndoSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RowUndoSheet.swift; sourceTree = "<group>"; };
+		D5FE364912A6888696D1313B /* LogViewerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogViewerSheet.swift; sourceTree = "<group>"; };
+		DA3B893C3AFE8FAA2AD4A8E1 /* MockDataGeneratorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockDataGeneratorSheet.swift; sourceTree = "<group>"; };
+		DB79077C857233B8137D787E /* ResultChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResultChartView.swift; sourceTree = "<group>"; };
+		DBF7BBA1FEEDA22F23A64190 /* AIAgentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAgentView.swift; sourceTree = "<group>"; };
+		E1E8063A713C713C608991FF /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
+		E22263EC8BAFFCD5BD1A9A94 /* SchemaSidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchemaSidebarView.swift; sourceTree = "<group>"; };
+		E50DAD3334888BBFC1FBCA0B /* QuerixKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = QuerixKit; path = Packages/QuerixKit; sourceTree = SOURCE_ROOT; };
+		EC59B3FE9E4F5B7238B8A6E4 /* SQLNotebookView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLNotebookView.swift; sourceTree = "<group>"; };
+		EDDD353AF5238EFC72496163 /* DataImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataImportSheet.swift; sourceTree = "<group>"; };
+		F2FC455A7D9CAFDE37CFE618 /* CellTransformBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CellTransformBar.swift; sourceTree = "<group>"; };
+		F5C79AD39AAD165F1F5DF563 /* SavedQueriesPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedQueriesPopover.swift; sourceTree = "<group>"; };
+		F85B77FA5F72202F678449C9 /* TableMetadataListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableMetadataListView.swift; sourceTree = "<group>"; };
+		FA66066E4D93E68F215517E9 /* AIAssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAssistantView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A9D004B9969F7BDA35F8C8FB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2EF2C10BD2366C6F06871B7 /* QuerixCore in Frameworks */,
+				000F1EC88A4F656F6630A0CA /* DriverSQLite in Frameworks */,
+				B7235B53130DE58867DB7BA1 /* DriverPostgres in Frameworks */,
+				EE150AE20F9D6F4D36FA9535 /* DriverMySQL in Frameworks */,
+				5CFCBCB96B03434A04676586 /* DriverRedis in Frameworks */,
+				CC6EAA6C5EB718C549206E15 /* DriverDuckDB in Frameworks */,
+				5D59B73A736D02823E1BED7C /* DriverClickHouse in Frameworks */,
+				7ADD58C26E9A75BA888E5ABB /* DriverMongoDB in Frameworks */,
+				F10E1EA57DD350C651DC5BFC /* SecurityStore in Frameworks */,
+				F8B818CC4CC128C87758855B /* AIAssistant in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		03B81A76F03F5E286A3750A8 /* AI */ = {
+			isa = PBXGroup;
+			children = (
+				DBF7BBA1FEEDA22F23A64190 /* AIAgentView.swift */,
+				FA66066E4D93E68F215517E9 /* AIAssistantView.swift */,
+				B0C0BA5F759C33D486093F75 /* MCPSetupSheet.swift */,
+				BCF145985534647481A903A1 /* SemanticGlossarySheet.swift */,
+			);
+			path = AI;
+			sourceTree = "<group>";
+		};
+		14842D20AB9B7D00F7160CBA /* App */ = {
+			isa = PBXGroup;
+			children = (
+				9CA9E0384E76D8B980558C86 /* MCPServerRunner.swift */,
+				6A56279CBDB127FAC3020408 /* QuerixApp.swift */,
+				28CABE69C324E5040ACA8EA8 /* QuerixEntryPoint.swift */,
+				115F6848E430A02FBADA6B42 /* WorkspaceView.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		300A093FBB746396221BF856 /* SQLEditor */ = {
+			isa = PBXGroup;
+			children = (
+				0D9F0942BFEDE07DEE837503 /* ExplainPlanView.swift */,
+				2DB02A350EEEEE48EF88139C /* ParameterPromptSheet.swift */,
+				DB79077C857233B8137D787E /* ResultChartView.swift */,
+				61E1D90D8DD39E5712111F22 /* ResultDiffSheet.swift */,
+				F5C79AD39AAD165F1F5DF563 /* SavedQueriesPopover.swift */,
+				93FB145FF75DEFA1CF7343DF /* SQLConsoleView.swift */,
+				597CC17FFEE2671DF661EFEA /* SQLEditorTextView.swift */,
+				EC59B3FE9E4F5B7238B8A6E4 /* SQLNotebookView.swift */,
+				62CD9CB23FC9A2AC06727ED8 /* VisualQueryBuilderSheet.swift */,
+			);
+			path = SQLEditor;
+			sourceTree = "<group>";
+		};
+		37B8B97E42B8BF904ACA7526 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				4C8924782A46C23DD1EF176B /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		3F8A3D02E40886E6F486AAD9 /* Security */ = {
+			isa = PBXGroup;
+			children = (
+				A03CE835FAF34C4E7A75DDFE /* DataMaskingSheet.swift */,
+				D536DA32EEFD65E7086354F9 /* RowUndoSheet.swift */,
+			);
+			path = Security;
+			sourceTree = "<group>";
+		};
+		4A6F169868D5CF66C7B16238 /* QuerixApp */ = {
+			isa = PBXGroup;
+			children = (
+				14842D20AB9B7D00F7160CBA /* App */,
+				93ED5DC41E26B8823C47E03A /* Components */,
+				CA72ED574D936C0306E286DF /* Features */,
+				37B8B97E42B8BF904ACA7526 /* Resources */,
+				74F22867FC91E9208AB27323 /* State */,
+			);
+			path = QuerixApp;
+			sourceTree = "<group>";
+		};
+		57C03A6D2785999C55AC9DE2 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				E50DAD3334888BBFC1FBCA0B /* QuerixKit */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+		589B904224E719F2DD6B26EB /* Logs */ = {
+			isa = PBXGroup;
+			children = (
+				D5FE364912A6888696D1313B /* LogViewerSheet.swift */,
+			);
+			path = Logs;
+			sourceTree = "<group>";
+		};
+		7418EBE4163C681A55140405 = {
+			isa = PBXGroup;
+			children = (
+				57C03A6D2785999C55AC9DE2 /* Packages */,
+				4A6F169868D5CF66C7B16238 /* QuerixApp */,
+				8EE965A7219792D737A3FC3A /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		74F22867FC91E9208AB27323 /* State */ = {
+			isa = PBXGroup;
+			children = (
+				E1E8063A713C713C608991FF /* AppState.swift */,
+				873F15F30C2FEF6A3D5545F8 /* Localization.swift */,
+			);
+			path = State;
+			sourceTree = "<group>";
+		};
+		7E8C0F0130273D435F50ADD3 /* Connections */ = {
+			isa = PBXGroup;
+			children = (
+				47D1A66AA1021075EB4B39B8 /* ConnectionOrganizationSheet.swift */,
+				7D71BC696AF82456E2EAC1BE /* ConnectionSheet.swift */,
+				125BA44CAA14BBF0F15DA44E /* ConnectionTransferSheet.swift */,
+			);
+			path = Connections;
+			sourceTree = "<group>";
+		};
+		8EE965A7219792D737A3FC3A /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				4F01A134BC814076E99F8632 /* Querix.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		93ED5DC41E26B8823C47E03A /* Components */ = {
+			isa = PBXGroup;
+			children = (
+				0CC6D9F445B3C74CF82C1B34 /* AppearanceSettingsSheet.swift */,
+				C0F9EE10F0904C54466F484B /* ConnectionTagComponents.swift */,
+				552DA86F2D144A7AA465A53C /* DangerConfirmationSheet.swift */,
+				4A35046FC698E1B6263E77F0 /* QuickOpenPalette.swift */,
+			);
+			path = Components;
+			sourceTree = "<group>";
+		};
+		AC3BF8617062206ED94A20D1 /* Sidebar */ = {
+			isa = PBXGroup;
+			children = (
+				906AF07080CAFFDF398A499D /* FastSchemaOutlineView.swift */,
+				E22263EC8BAFFCD5BD1A9A94 /* SchemaSidebarView.swift */,
+			);
+			path = Sidebar;
+			sourceTree = "<group>";
+		};
+		B030D96F7686BF03E0634D9D /* DataGrid */ = {
+			isa = PBXGroup;
+			children = (
+				965E248E9A515DB5F3230962 /* CellQuickLookSheet.swift */,
+				F2FC455A7D9CAFDE37CFE618 /* CellTransformBar.swift */,
+				C08F562FA0F115549DD9008A /* FastDataGridView.swift */,
+				93492D7888F386D6F1179729 /* MongoDocumentTreeView.swift */,
+				C9D920597DF47D5EA8B2EFE9 /* RedisBrowserView.swift */,
+				6F4901C73B4F743D1373201A /* RowInspectorView.swift */,
+				C7675B4F271E9D1DCC522B7E /* TableDataView.swift */,
+				B0EF9606B6905482F213AA03 /* TransposeGridView.swift */,
+			);
+			path = DataGrid;
+			sourceTree = "<group>";
+		};
+		CA5781399A32E07A3353EB9C /* Structure */ = {
+			isa = PBXGroup;
+			children = (
+				77290CB1C01C577B77803A2B /* CreateTableSheet.swift */,
+				B58A456B4A7F06D826743133 /* DashboardView.swift */,
+				2139E7C39084FC54F1F4019D /* DatabaseDumpSheet.swift */,
+				49C494805447694380F3EE19 /* DataDiffSheet.swift */,
+				EDDD353AF5238EFC72496163 /* DataImportSheet.swift */,
+				696723D4DDB7CD12EEA7D139 /* ERDiagramView.swift */,
+				DA3B893C3AFE8FAA2AD4A8E1 /* MockDataGeneratorSheet.swift */,
+				80DC2C7AE2C0BB3C5E12CBF4 /* ObjectDefinitionSheet.swift */,
+				20A3E18BE64A393B32945285 /* SchemaDiffSheet.swift */,
+				9C018A40CFB011E6FF247742 /* SchemaLinterSheet.swift */,
+				CE25034A379E8FC300D6267D /* ServerMonitorSheet.swift */,
+				F85B77FA5F72202F678449C9 /* TableMetadataListView.swift */,
+				3D44D6E0B6386C7AF2AB7861 /* TableStructureView.swift */,
+			);
+			path = Structure;
+			sourceTree = "<group>";
+		};
+		CA72ED574D936C0306E286DF /* Features */ = {
+			isa = PBXGroup;
+			children = (
+				03B81A76F03F5E286A3750A8 /* AI */,
+				7E8C0F0130273D435F50ADD3 /* Connections */,
+				B030D96F7686BF03E0634D9D /* DataGrid */,
+				589B904224E719F2DD6B26EB /* Logs */,
+				3F8A3D02E40886E6F486AAD9 /* Security */,
+				AC3BF8617062206ED94A20D1 /* Sidebar */,
+				300A093FBB746396221BF856 /* SQLEditor */,
+				CA5781399A32E07A3353EB9C /* Structure */,
+			);
+			path = Features;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5B579F1F33F84F3CD2416865 /* Querix */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 649EDF46E2BA4524229AF3F7 /* Build configuration list for PBXNativeTarget "Querix" */;
+			buildPhases = (
+				615994BB009C58F0AFA6EB01 /* Sources */,
+				222F83BC583026604D166A65 /* Resources */,
+				A9D004B9969F7BDA35F8C8FB /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Querix;
+			packageProductDependencies = (
+				CD49CE0A267E9943A3B6437E /* QuerixCore */,
+				9D2634EB85DEBC80F81A606E /* DriverSQLite */,
+				948AC07F4F2D84E24DF87E84 /* DriverPostgres */,
+				385EE997BA895FE50114F3DA /* DriverMySQL */,
+				0B09A4A49E5DE4CACE94C75B /* DriverRedis */,
+				D4A3C31592F246A8CD9F2B01 /* DriverDuckDB */,
+				E3452F78AF36A2E551276214 /* DriverClickHouse */,
+				D5371FB8A68E33A4AE3C1DD0 /* DriverMongoDB */,
+				FE318F62211F77CCC9A39000 /* SecurityStore */,
+				63891A70D4C1F7CB42C754B9 /* AIAssistant */,
+			);
+			productName = Querix;
+			productReference = 4F01A134BC814076E99F8632 /* Querix.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F10F7107B7E3BD04FD79359F /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					5B579F1F33F84F3CD2416865 = {
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = 1E0D5D553C54CF0E208CF792 /* Build configuration list for PBXProject "Querix" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 7418EBE4163C681A55140405;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				81EB464242A92A838757D39A /* XCLocalSwiftPackageReference "Packages/QuerixKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 8EE965A7219792D737A3FC3A /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5B579F1F33F84F3CD2416865 /* Querix */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		222F83BC583026604D166A65 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				27FDA85CAA7A21CEE5804A60 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		615994BB009C58F0AFA6EB01 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D297E9773CF5C348B3498BF8 /* AIAgentView.swift in Sources */,
+				C10E5C7FD8DED347040E5097 /* AIAssistantView.swift in Sources */,
+				8D660BD5A687EF1DE3A4D5B9 /* AppState.swift in Sources */,
+				858F8E55AFB52F01F91BF165 /* AppearanceSettingsSheet.swift in Sources */,
+				763DEB93C932D9D0504D6408 /* CellQuickLookSheet.swift in Sources */,
+				0A6E468EBCDFCEB09B6742AB /* CellTransformBar.swift in Sources */,
+				FB39505B640D529951FACB63 /* ConnectionOrganizationSheet.swift in Sources */,
+				CAE5D54332A38B4F86A1B32A /* ConnectionSheet.swift in Sources */,
+				AED91C9E0213DAB9B02521DC /* ConnectionTagComponents.swift in Sources */,
+				909A56F57DA238F3C142C9C9 /* ConnectionTransferSheet.swift in Sources */,
+				16C1633F60CC4B58E92D2B87 /* CreateTableSheet.swift in Sources */,
+				593FCBC5497F46F0B1DF682C /* DangerConfirmationSheet.swift in Sources */,
+				CA24744B62B57D995501FE85 /* DashboardView.swift in Sources */,
+				3C3E9FFE8D8D3E442B29E7C0 /* DataDiffSheet.swift in Sources */,
+				D17687C5273A8295EF0FBCC4 /* DataImportSheet.swift in Sources */,
+				9D0B0584CE2BDEE30C764A98 /* DataMaskingSheet.swift in Sources */,
+				40132CB3AA8B2F6F24094B65 /* DatabaseDumpSheet.swift in Sources */,
+				2E7715490B71961A2A9DE060 /* ERDiagramView.swift in Sources */,
+				0D1383B408765E99371B1368 /* ExplainPlanView.swift in Sources */,
+				A3E0001FE4185BB3EEF3B37D /* FastDataGridView.swift in Sources */,
+				B0FF31AD9B2175EFCC4548AD /* FastSchemaOutlineView.swift in Sources */,
+				4A330F89EB1F0DADAC75CCC4 /* Localization.swift in Sources */,
+				BB436B262547E10F7ADE8A44 /* LogViewerSheet.swift in Sources */,
+				5D9CC1CD55AC4BC33C7EFDE1 /* MCPServerRunner.swift in Sources */,
+				AB549D75BDBAA122727055C4 /* MCPSetupSheet.swift in Sources */,
+				55E0C75CB18692EE9B9E1384 /* MockDataGeneratorSheet.swift in Sources */,
+				F26B72086DD66E38093EBBB4 /* MongoDocumentTreeView.swift in Sources */,
+				73FB0406285C134D3D396DC3 /* ObjectDefinitionSheet.swift in Sources */,
+				58C0AF8EF0C3E219DB19A37C /* ParameterPromptSheet.swift in Sources */,
+				77382F26135C560FAE7A46B8 /* QuerixApp.swift in Sources */,
+				9A9867B6ACC4A8B48A2F8115 /* QuerixEntryPoint.swift in Sources */,
+				2EAF49CCAF74BFDDA64573E1 /* QuickOpenPalette.swift in Sources */,
+				D03B6D676CDAA2225188C32D /* RedisBrowserView.swift in Sources */,
+				DC3AAC358FE49E39E9E2DE64 /* ResultChartView.swift in Sources */,
+				4FDDBD5030A57EA167109014 /* ResultDiffSheet.swift in Sources */,
+				EC287434B8F7D8FC4824BD99 /* RowInspectorView.swift in Sources */,
+				A399B3EB19A6F02679865F97 /* RowUndoSheet.swift in Sources */,
+				574D0A474F37CCA65330F3BA /* SQLConsoleView.swift in Sources */,
+				ED039B0DCB26B80B75940DDE /* SQLEditorTextView.swift in Sources */,
+				C5F2D60281D305DFC6939231 /* SQLNotebookView.swift in Sources */,
+				AAC0D0042F6D6F3B4667A981 /* SavedQueriesPopover.swift in Sources */,
+				69FC6FF19DF635DF9AF529FB /* SchemaDiffSheet.swift in Sources */,
+				A95FFBCC9B4B00E5DFC51C3B /* SchemaLinterSheet.swift in Sources */,
+				8B2C8D52C593E192F8EAD1CF /* SchemaSidebarView.swift in Sources */,
+				904148A628294EF20894FCFC /* SemanticGlossarySheet.swift in Sources */,
+				74B4DCC39A03180F5A09FE4C /* ServerMonitorSheet.swift in Sources */,
+				ED32C40E5E979B5BAB4A42FF /* TableDataView.swift in Sources */,
+				C3F52A5EA66087A113009200 /* TableMetadataListView.swift in Sources */,
+				76A438BBE7D6158D9CB25B21 /* TableStructureView.swift in Sources */,
+				817447671031FA5D4E370DC5 /* TransposeGridView.swift in Sources */,
+				A14D69D3619F129B3B7C881B /* VisualQueryBuilderSheet.swift in Sources */,
+				2943C5DE1C12CE963B900E26 /* WorkspaceView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		179928587B759F03D354A27C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		53C33DE5182E0A23C29F8ACE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Querix;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.querix.app;
+				PRODUCT_NAME = Querix;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		7F577074140EDB6F4A2C447F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Querix;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.querix.app;
+				PRODUCT_NAME = Querix;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		F7BFC641A8C64E793128E101 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1E0D5D553C54CF0E208CF792 /* Build configuration list for PBXProject "Querix" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				179928587B759F03D354A27C /* Debug */,
+				F7BFC641A8C64E793128E101 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		649EDF46E2BA4524229AF3F7 /* Build configuration list for PBXNativeTarget "Querix" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				53C33DE5182E0A23C29F8ACE /* Debug */,
+				7F577074140EDB6F4A2C447F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		81EB464242A92A838757D39A /* XCLocalSwiftPackageReference "Packages/QuerixKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/QuerixKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		0B09A4A49E5DE4CACE94C75B /* DriverRedis */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DriverRedis;
+		};
+		385EE997BA895FE50114F3DA /* DriverMySQL */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DriverMySQL;
+		};
+		63891A70D4C1F7CB42C754B9 /* AIAssistant */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AIAssistant;
+		};
+		948AC07F4F2D84E24DF87E84 /* DriverPostgres */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DriverPostgres;
+		};
+		9D2634EB85DEBC80F81A606E /* DriverSQLite */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DriverSQLite;
+		};
+		CD49CE0A267E9943A3B6437E /* QuerixCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = QuerixCore;
+		};
+		D4A3C31592F246A8CD9F2B01 /* DriverDuckDB */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DriverDuckDB;
+		};
+		D5371FB8A68E33A4AE3C1DD0 /* DriverMongoDB */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DriverMongoDB;
+		};
+		E3452F78AF36A2E551276214 /* DriverClickHouse */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DriverClickHouse;
+		};
+		FE318F62211F77CCC9A39000 /* SecurityStore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SecurityStore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = F10F7107B7E3BD04FD79359F /* Project object */;
+}
