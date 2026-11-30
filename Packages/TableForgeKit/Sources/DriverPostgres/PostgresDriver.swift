@@ -104,6 +104,7 @@ public actor PostgresDriverConnection: DatabaseConnection {
     private var tunnel: SSHTunnel?
     private let logger: Logger
     private var activeQueryTask: Task<QueryResult, Error>?
+    private var columnCache: [String: (columns: [ColumnMetadata], cachedAt: Date)] = [:]
 
     init(
         profile: ConnectionProfile,
@@ -246,7 +247,13 @@ public actor PostgresDriverConnection: DatabaseConnection {
         return map
     }
 
-    private func fetchColumnMetadata(schema: String, rawTable: String) async throws -> [ColumnMetadata] {
+    private func fetchColumnMetadata(schema: String, rawTable: String, forceRefresh: Bool = false) async throws -> [ColumnMetadata] {
+        let cacheKey = "\(schema).\(rawTable)"
+        if !forceRefresh,
+           let cached = columnCache[cacheKey],
+           Date().timeIntervalSince(cached.cachedAt) < 60 {
+            return cached.columns
+        }
         let schemaLiteral = dialect.formatLiteral(.text(schema))
         let tableLiteral = dialect.formatLiteral(.text(rawTable))
         let colSQL = """
@@ -272,7 +279,7 @@ public actor PostgresDriverConnection: DatabaseConnection {
         ORDER BY c.ordinal_position;
         """
         let colRes = try await executeInternal(sql: colSQL)
-        return colRes.rows.compactMap { row in
+        let cols: [ColumnMetadata] = colRes.rows.compactMap { row in
             guard row.count >= 5, case .text(let name) = row[0] else { return nil }
             let declaredType = row[1].isNull ? "" : row[1].displayText
             let isNullable = row[2].displayText.uppercased() == "YES"
@@ -289,13 +296,15 @@ public actor PostgresDriverConnection: DatabaseConnection {
                 defaultValue: defaultVal
             )
         }
+        columnCache[cacheKey] = (cols, Date())
+        return cols
     }
 
     public func describeTable(database: String?, table: String) async throws -> TableStructure {
         let (schema, rawTable) = splitSchemaAndTable(table)
         let schemaLiteral = dialect.formatLiteral(.text(schema))
         let tableLiteral = dialect.formatLiteral(.text(rawTable))
-        let columns = try await fetchColumnMetadata(schema: schema, rawTable: rawTable)
+        let columns = try await fetchColumnMetadata(schema: schema, rawTable: rawTable, forceRefresh: true)
 
         let idxSQL = """
         SELECT indexname, indexdef
@@ -367,14 +376,24 @@ public actor PostgresDriverConnection: DatabaseConnection {
         let columns = try await fetchColumnMetadata(schema: schema, rawTable: rawTable)
         let pkCols = columns.filter(\.isPrimaryKey).map(\.name)
 
-        let countSQL = dialect.buildCountQuery(table: rawTable, schema: schema, filter: filter)
-        let countRes = try await executeInternal(sql: countSQL)
-        let totalCount: Int64? = {
-            if let first = countRes.rows.first?.first, case .integer(let n) = first {
-                return n
-            }
-            return nil
-        }()
+        let totalCount: Int64?
+        if filter == nil {
+            // Use O(1) catalog row estimate for unfiltered browsing to avoid multi-second full scans.
+            let estSQL = """
+            SELECT COALESCE(st.n_live_tup, CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END)
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_stat_user_tables st ON st.relid = c.oid
+            WHERE n.nspname = \(dialect.formatLiteral(.text(schema)))
+              AND c.relname = \(dialect.formatLiteral(.text(rawTable)));
+            """
+            let estRes = try? await executeInternal(sql: estSQL)
+            totalCount = estRes?.rows.first?.first?.int64Value
+        } else {
+            let countSQL = dialect.buildCountQuery(table: rawTable, schema: schema, filter: filter)
+            let countRes = try await executeInternal(sql: countSQL)
+            totalCount = countRes.rows.first?.first?.int64Value
+        }
 
         let selectSQL = dialect.buildSelectQuery(
             table: rawTable,
@@ -396,7 +415,12 @@ public actor PostgresDriverConnection: DatabaseConnection {
         if profile.isReadOnly && SQLSafetyAnalyzer.analyze(sql).isMutating {
             throw DatabaseError.readOnlyConnection
         }
-        return try await executeInternal(sql: sql)
+        let res = try await executeInternal(sql: sql)
+        let upper = sql.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.hasPrefix("ALTER ") || upper.hasPrefix("CREATE ") || upper.hasPrefix("DROP ") {
+            columnCache.removeAll()
+        }
+        return res
     }
 
     public func executeBatch(statements: [String], inTransaction: Bool) async throws -> Int {
@@ -419,6 +443,7 @@ public actor PostgresDriverConnection: DatabaseConnection {
             if inTransaction {
                 _ = try await executeInternal(sql: "COMMIT;")
             }
+            columnCache.removeAll()
             return affected
         } catch {
             if inTransaction {

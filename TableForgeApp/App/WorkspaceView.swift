@@ -51,6 +51,8 @@ struct WorkspaceView: View {
                     tabBar
                     Divider()
                     activeTabContent
+                    Divider()
+                    workspaceStatusBar
                 }
             }
         }
@@ -114,6 +116,14 @@ struct WorkspaceView: View {
                     .keyboardShortcut("t", modifiers: .command)
 
                     Button {
+                        appState.editingProfile = profile
+                        appState.showConnectionSheet = true
+                    } label: {
+                        Label("Edit Connection", systemImage: "slider.horizontal.3")
+                    }
+                    .help("Edit Active Connection & Mounted Databases")
+
+                    Button {
                         Task { await appState.disconnect() }
                     } label: {
                         Label("Disconnect", systemImage: "eject")
@@ -156,13 +166,20 @@ struct WorkspaceView: View {
             HStack(spacing: 4) {
                 ForEach(appState.tabs) { tab in
                     let isSelected = appState.selectedTabID == tab.id
+                    let dirtyCount = appState.pendingChangeCountsByTab[tab.id] ?? 0
                     HStack(spacing: 6) {
                         Image(systemName: tab.iconName)
                             .font(.caption)
                             .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                         Text(tab.displayTitle(showDatabasePrefix: appState.activeDatabases.count > 1))
-                            .font(.callout)
+                            .font(.callout.weight(isSelected ? .medium : .regular))
                             .lineLimit(1)
+                        if dirtyCount > 0 {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 6, height: 6)
+                                .help("\(dirtyCount) pending change(s)")
+                        }
                         Button {
                             appState.closeTab(tab.id)
                         } label: {
@@ -174,17 +191,86 @@ struct WorkspaceView: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                    .background(isSelected ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor).opacity(0.45))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(isSelected ? Color.accentColor.opacity(0.35) : Color.secondary.opacity(0.12), lineWidth: 1)
+                    )
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle())
                     .onTapGesture {
                         appState.selectedTabID = tab.id
+                    }
+                    .contextMenu {
+                        if case .sqlConsole = tab {
+                            Button("Duplicate SQL Tab") {
+                                appState.duplicateSQLTab(tab.id)
+                            }
+                            Divider()
+                        }
+                        Button("Close Tab") {
+                            appState.closeTab(tab.id)
+                        }
+                        Button("Close Other Tabs") {
+                            appState.closeOtherTabs(keeping: tab.id)
+                        }
+                        .disabled(appState.tabs.count <= 1)
+                        Button("Close Tabs to the Right") {
+                            appState.closeTabsToRight(of: tab.id)
+                        }
+                        .disabled(appState.tabs.last?.id == tab.id)
+                        Divider()
+                        Button("Close All Tabs") {
+                            appState.closeAllTabs()
+                        }
                     }
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
         }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var workspaceStatusBar: some View {
+        let tableCount = appState.objects.filter { $0.kind == .table }.count
+        let viewCount = appState.objects.filter { $0.kind == .view }.count
+        return HStack(spacing: 12) {
+            if let profile = appState.activeProfile {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                    Text("\(profile.kind.displayName) · \(profile.name)")
+                        .font(.caption.weight(.medium))
+                }
+
+                if !appState.activeDatabases.isEmpty {
+                    Text("\(appState.activeDatabases.count) DB(s)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Text("\(tableCount) tables · \(viewCount) views")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if let status = appState.statusMessage, !status.isEmpty {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Text("⌘P Quick Open · ⌘T New SQL · ⌘S Commit")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -196,8 +282,9 @@ struct WorkspaceView: View {
             case .tableMetadata(_, let database):
                 TableMetadataListView(database: database)
                     .id(tab.id)
-            case .tableData(_, let database, let tableName):
+            case .tableData(let id, let database, let tableName):
                 TableDataView(
+                    tabID: id,
                     database: database,
                     tableName: tableName,
                     isMySQLMultiDB: appState.activeProfile?.kind == .mysql

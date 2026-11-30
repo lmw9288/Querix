@@ -10,6 +10,7 @@ struct TableMetadataListView: View {
     @State private var selectedDBFilter: String = "__all__"
     @State private var kindFilter: KindFilter = .all
     @State private var searchText: String = ""
+    @FocusState private var isSearchFocused: Bool
     @State private var isRefreshing: Bool = false
     @State private var selectedRowID: String?
     @State private var sortOrder: [KeyPathComparator<MetadataRow>] = [
@@ -165,6 +166,11 @@ struct TableMetadataListView: View {
                 refresh()
             }
         }
+        .background {
+            Button("") { isSearchFocused = true }
+                .keyboardShortcut("f", modifiers: .command)
+                .hidden()
+        }
     }
 
     private var headerBar: some View {
@@ -194,9 +200,10 @@ struct TableMetadataListView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("Search tables, engine, comment...", text: $searchText)
+                TextField("Search tables, engine, comment (⌘F)...", text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.callout)
+                    .focused($isSearchFocused)
                 if !searchText.isEmpty {
                     Button {
                         searchText = ""
@@ -234,6 +241,8 @@ struct TableMetadataListView: View {
                 }
             }
             .disabled(isRefreshing)
+            .keyboardShortcut("r", modifiers: .command)
+            .help("Refresh Table Metadata (⌘R)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

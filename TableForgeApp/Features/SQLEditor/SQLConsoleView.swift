@@ -8,11 +8,14 @@ struct SQLConsoleView: View {
     let database: String?
 
     @State private var sqlText: String = ""
+    @State private var selectedDatabase: String?
     @State private var hasInitializedStarterSQL: Bool = false
     @State private var selectedText: String = ""
     @State private var cursorOffset: Int = 0
     @State private var results: [QueryResult] = []
     @State private var selectedResultIndex: Int = 0
+    @State private var resultSearchText: String = ""
+    @State private var cachedFilteredResult: QueryResult?
     @State private var selectedCell: (row: Int, column: String)?
     @State private var showCellTransformBar: Bool = true
     @State private var isRunning: Bool = false
@@ -64,13 +67,29 @@ struct SQLConsoleView: View {
         .onAppear {
             if !hasInitializedStarterSQL {
                 hasInitializedStarterSQL = true
-                if let customSQL = appState.initialSQLByConsoleID.removeValue(forKey: consoleID) {
-                    sqlText = customSQL
+                if let saved = appState.sqlSessions[consoleID] {
+                    sqlText = saved.sqlText
+                    selectedDatabase = saved.database ?? database
+                    results = saved.results
+                    selectedResultIndex = saved.selectedResultIndex
+                    errorMessage = saved.errorMessage
+                    statusBanner = saved.statusBanner
+                    updateFilteredResultCache()
                 } else {
-                    sqlText = starterSQL(for: appState.activeProfile?.kind ?? .sqlite)
+                    selectedDatabase = database ?? appState.activeDatabases.first
+                    if let customSQL = appState.initialSQLByConsoleID.removeValue(forKey: consoleID) {
+                        sqlText = customSQL
+                    } else {
+                        sqlText = starterSQL(for: appState.activeProfile?.kind ?? .sqlite)
+                    }
+                    persistSession()
                 }
             }
         }
+        .onChange(of: sqlText) { _, _ in persistSession() }
+        .onChange(of: selectedDatabase) { _, _ in persistSession() }
+        .onChange(of: resultSearchText) { _, _ in updateFilteredResultCache() }
+        .onChange(of: selectedResultIndex) { _, _ in updateFilteredResultCache() }
     }
 
     private func starterSQL(for kind: DatabaseKind) -> String {
@@ -101,7 +120,7 @@ struct SQLConsoleView: View {
             if isRunning {
                 Button {
                     Task {
-                        await appState.activeConnection?.cancelCurrentQuery()
+                        await appState.connection(for: activeDatabase)?.cancelCurrentQuery()
                     }
                 } label: {
                     Label("Cancel", systemImage: "stop.fill")
@@ -153,10 +172,28 @@ struct SQLConsoleView: View {
             Button {
                 sqlText = ""
                 results = []
+                selectedCell = nil
+                resultSearchText = ""
                 errorMessage = nil
                 statusBanner = nil
+                persistSession()
             } label: {
                 Label("Clear", systemImage: "trash")
+            }
+
+            if appState.activeDatabases.count > 1 {
+                Divider().frame(height: 18)
+                Picker("DB", selection: Binding(
+                    get: { selectedDatabase ?? appState.activeDatabases.first ?? "" },
+                    set: { selectedDatabase = $0 }
+                )) {
+                    ForEach(appState.activeDatabases, id: \.self) { db in
+                        Text(db).tag(db)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 160)
+                .help("Target database for this SQL tab")
             }
 
             Spacer()
@@ -221,22 +258,50 @@ struct SQLConsoleView: View {
             }
 
             if results.indices.contains(selectedResultIndex) {
-                let activeResult = results[selectedResultIndex]
-                if activeResult.columns.isEmpty {
+                let rawResult = results[selectedResultIndex]
+                let activeResult = cachedFilteredResult ?? rawResult
+                if rawResult.columns.isEmpty {
                     VStack(spacing: 8) {
                         Spacer()
                         Image(systemName: "checkmark.circle.fill")
                             .font(.title2)
                             .foregroundStyle(.green)
-                        Text("Statement executed successfully. Affected rows: \(activeResult.affectedRows)")
+                        Text("Statement executed successfully. Affected rows: \(rawResult.affectedRows)")
                             .font(.callout)
-                        Text(String(format: "%.2f ms", activeResult.executionTimeMs))
+                        Text(String(format: "%.2f ms", rawResult.executionTimeMs))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                         Spacer()
                     }
                     .frame(maxWidth: .infinity)
                 } else {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("Filter query results...", text: $resultSearchText)
+                            .textFieldStyle(.plain)
+                            .font(.caption)
+                        if !resultSearchText.isEmpty {
+                            Text("\(activeResult.rows.count) / \(rawResult.rows.count)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Button {
+                                resultSearchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                    Divider()
+
                     FastDataGridView(
                         result: activeResult,
                         pendingChanges: nil,
@@ -248,7 +313,8 @@ struct SQLConsoleView: View {
                         onSelectCell: { rowIdx, columnName in
                             selectedCell = (rowIdx, columnName)
                             showCellTransformBar = true
-                        }
+                        },
+                        dialect: appState.connection(for: activeDatabase)?.dialect
                     )
 
                     if showCellTransformBar,
@@ -402,8 +468,51 @@ struct SQLConsoleView: View {
         }
     }
 
+    private var activeDatabase: String? {
+        selectedDatabase ?? database
+    }
+
+    private func persistSession() {
+        appState.sqlSessions[consoleID] = SQLConsoleSession(
+            sqlText: sqlText,
+            database: activeDatabase,
+            results: results,
+            selectedResultIndex: selectedResultIndex,
+            errorMessage: errorMessage,
+            statusBanner: statusBanner
+        )
+    }
+
+    private func updateFilteredResultCache() {
+        selectedCell = nil
+        guard results.indices.contains(selectedResultIndex) else {
+            cachedFilteredResult = nil
+            return
+        }
+        let source = results[selectedResultIndex]
+        cachedFilteredResult = filteredResult(source)
+    }
+
+    private func filteredResult(_ source: QueryResult) -> QueryResult {
+        let q = resultSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return source }
+        let matchedRows = source.rows.filter { row in
+            row.contains { $0.displayText.lowercased().contains(q) }
+        }
+        return QueryResult(
+            columns: source.columns,
+            rows: matchedRows,
+            totalRowCount: Int64(matchedRows.count),
+            affectedRows: source.affectedRows,
+            executionTimeMs: source.executionTimeMs,
+            executedSQL: source.executedSQL,
+            sourceTable: source.sourceTable,
+            primaryKeyColumns: source.primaryKeyColumns
+        )
+    }
+
     private func executeStatements(_ statements: [String]) async {
-        guard let conn = appState.connection(for: database) else {
+        guard let conn = appState.connection(for: activeDatabase) else {
             errorMessage = "No active database connection."
             return
         }
@@ -414,7 +523,7 @@ struct SQLConsoleView: View {
         statusBanner = "Executing \(statements.count) statement(s)..."
         defer { isRunning = false }
 
-        if appState.activeProfile?.kind == .mysql, let db = database, !db.isEmpty {
+        if appState.activeProfile?.kind == .mysql, let db = activeDatabase, !db.isEmpty {
             _ = try? await conn.execute(sql: "USE \(conn.dialect.quoteIdentifier(db));")
         }
 
@@ -454,9 +563,11 @@ struct SQLConsoleView: View {
 
         results = collected
         selectedResultIndex = max(0, collected.count - 1)
+        updateFilteredResultCache()
         if errorMessage == nil {
             statusBanner = String(format: "Executed %d statement(s) in %.1f ms", collected.count, totalMs)
         }
+        persistSession()
         if didMutateSchema {
             await appState.refreshSchema()
         }
@@ -464,7 +575,7 @@ struct SQLConsoleView: View {
 
     private func exportActiveResult(format: ExportFormat) {
         guard results.indices.contains(selectedResultIndex) else { return }
-        let res = results[selectedResultIndex]
+        let res = filteredResult(results[selectedResultIndex])
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "query_result.\(format.fileExtension)"
         if panel.runModal() == .OK, let url = panel.url {
@@ -472,7 +583,7 @@ struct SQLConsoleView: View {
                 result: res,
                 format: format,
                 tableName: "query_result",
-                dialect: appState.activeConnection?.dialect
+                dialect: appState.connection(for: activeDatabase)?.dialect
             )
             try? content.write(to: url, atomically: true, encoding: .utf8)
         }

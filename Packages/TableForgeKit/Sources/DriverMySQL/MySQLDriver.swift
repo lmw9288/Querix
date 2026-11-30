@@ -117,6 +117,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
     private var tunnel: SSHTunnel?
     private var isExplicitlyClosed = false
     private var activeQueryTask: Task<QueryResult, Error>?
+    private var columnCache: [String: (columns: [ColumnMetadata], cachedAt: Date)] = [:]
 
     init(
         profile: ConnectionProfile,
@@ -301,8 +302,14 @@ public actor MySQLDriverConnection: DatabaseConnection {
         return map
     }
 
-    private func fetchColumnMetadata(database: String?, table: String) async throws -> [ColumnMetadata] {
+    private func fetchColumnMetadata(database: String?, table: String, forceRefresh: Bool = false) async throws -> [ColumnMetadata] {
         let targetDB = database ?? profile.databaseName
+        let cacheKey = "\(targetDB ?? "").\(table)"
+        if !forceRefresh,
+           let cached = columnCache[cacheKey],
+           Date().timeIntervalSince(cached.cachedAt) < 60 {
+            return cached.columns
+        }
         let dbClause: String = {
             if let targetDB, !targetDB.isEmpty {
                 return "TABLE_SCHEMA = \(dialect.formatLiteral(.text(targetDB)))"
@@ -318,7 +325,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
         ORDER BY ORDINAL_POSITION;
         """
         let colRes = try await executeInternal(sql: colSQL)
-        return colRes.rows.compactMap { row in
+        let cols: [ColumnMetadata] = colRes.rows.compactMap { row in
             guard row.count >= 5 else { return nil }
             let name = row[0].displayText
             let declaredType = row[1].displayText
@@ -333,12 +340,14 @@ public actor MySQLDriverConnection: DatabaseConnection {
                 defaultValue: defaultVal
             )
         }
+        columnCache[cacheKey] = (cols, Date())
+        return cols
     }
 
     public func describeTable(database: String?, table: String) async throws -> TableStructure {
         let targetDB = database ?? profile.databaseName
         let tableLiteral = dialect.formatLiteral(.text(table))
-        let columns = try await fetchColumnMetadata(database: targetDB, table: table)
+        let columns = try await fetchColumnMetadata(database: targetDB, table: table, forceRefresh: true)
 
         let qualified = dialect.qualifiedTableName(table: table, schema: targetDB)
         let idxRes = (try? await executeInternal(sql: "SHOW INDEX FROM \(qualified);")) ?? QueryResult(columns: [], rows: [])
@@ -466,7 +475,12 @@ public actor MySQLDriverConnection: DatabaseConnection {
         if profile.isReadOnly && SQLSafetyAnalyzer.analyze(sql).isMutating {
             throw DatabaseError.readOnlyConnection
         }
-        return try await executeInternal(sql: sql)
+        let res = try await executeInternal(sql: sql)
+        let upper = sql.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.hasPrefix("ALTER ") || upper.hasPrefix("CREATE ") || upper.hasPrefix("DROP ") {
+            columnCache.removeAll()
+        }
+        return res
     }
 
     public func executeBatch(statements: [String], inTransaction: Bool) async throws -> Int {
@@ -489,6 +503,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
             if inTransaction {
                 _ = try await executeInternal(sql: "COMMIT;")
             }
+            columnCache.removeAll()
             return affected
         } catch {
             if inTransaction {

@@ -5,6 +5,7 @@ import TableForgeCore
 
 struct TableDataView: View {
     @Environment(AppState.self) private var appState
+    let tabID: UUID
     let database: String?
     let tableName: String
 
@@ -14,11 +15,15 @@ struct TableDataView: View {
     @State private var sortOrder: TableSortOrder?
     @State private var pageIndex: Int = 0
     @State private var pageSize: Int = 200
+    @State private var exactTotalCount: Int64?
+    @State private var isCountingExact: Bool = false
+    @State private var hasRestoredTabState: Bool = false
 
     @State private var filterColumn: String = ""
     @State private var filterOperator: FilterOperator = .contains
     @State private var filterValue: String = ""
     @State private var activeFilter: TableFilter?
+    @FocusState private var isFilterFocused: Bool
 
     @State private var isLoading: Bool = false
     @State private var localError: String?
@@ -30,7 +35,8 @@ struct TableDataView: View {
     @State private var showCellTransformBar: Bool = true
     @State private var showRowInspector: Bool = false
 
-    init(database: String?, tableName: String, isMySQLMultiDB: Bool = false) {
+    init(tabID: UUID = UUID(), database: String?, tableName: String, isMySQLMultiDB: Bool = false) {
+        self.tabID = tabID
         self.database = database
         self.tableName = tableName
         _pendingChanges = State(
@@ -84,7 +90,14 @@ struct TableDataView: View {
                             selectedRowIndex = rowIdx
                             selectedCellColumn = columnName
                             showCellTransformBar = true
-                        }
+                        },
+                        onDuplicateRow: { rowIdx in
+                            duplicateRow(rowIdx)
+                        },
+                        onFilterByValue: { columnName, value in
+                            filterByCellValue(column: columnName, value: value)
+                        },
+                        dialect: appState.connection(for: database)?.dialect
                     )
 
                     if showRowInspector, let selectedRowIndex {
@@ -151,8 +164,28 @@ struct TableDataView: View {
             Divider()
             paginationBar
         }
-        .task(id: tableName) {
+        .task(id: tabID) {
+            if !hasRestoredTabState {
+                hasRestoredTabState = true
+                if let saved = appState.tableDataStates[tabID] {
+                    pageIndex = saved.pageIndex
+                    pageSize = saved.pageSize
+                    sortOrder = saved.sortOrder
+                    filterColumn = saved.filterColumn
+                    filterOperator = saved.filterOperator
+                    filterValue = saved.filterValue
+                    activeFilter = saved.activeFilter
+                }
+            }
             await loadData()
+        }
+        .onChange(of: pendingChanges.totalChangeCount) { _, newCount in
+            appState.pendingChangeCountsByTab[tabID] = newCount
+        }
+        .background {
+            Button("") { isFilterFocused = true }
+                .keyboardShortcut("f", modifiers: .command)
+                .hidden()
         }
         .sheet(isPresented: $showSQLPreviewSheet) {
             SQLPreviewSheet(sql: previewSQLText) {
@@ -188,9 +221,10 @@ struct TableDataView: View {
                 .frame(width: 115)
 
                 if filterOperator.requiresValue {
-                    TextField("Filter value...", text: $filterValue)
+                    TextField("Filter value (⌘F)...", text: $filterValue)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 220)
+                        .focused($isFilterFocused)
                         .onSubmit {
                             applyFilter()
                         }
@@ -251,7 +285,8 @@ struct TableDataView: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
-            .help("Refresh Data")
+            .keyboardShortcut("r", modifiers: .command)
+            .help("Refresh Data (⌘R)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -290,14 +325,31 @@ struct TableDataView: View {
             if let result {
                 let start = pageIndex * pageSize + (result.rows.isEmpty ? 0 : 1)
                 let end = pageIndex * pageSize + result.rows.count
-                let isEstimated = (appState.activeProfile?.kind == .mysql && activeFilter == nil)
-                let totalText = result.totalRowCount.map { count -> String in
-                    let prefix = isEstimated ? "~" : ""
+                let usesEstimate = ((appState.activeProfile?.kind == .mysql || appState.activeProfile?.kind == .postgresql) && activeFilter == nil && exactTotalCount == nil)
+                let displayedTotal = exactTotalCount ?? result.totalRowCount
+                let totalText = displayedTotal.map { count -> String in
+                    let prefix = usesEstimate ? "~" : ""
                     return " of \(prefix)\(count.formatted())"
                 } ?? ""
-                Text("Rows \(start)–\(end)\(totalText)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text("Rows \(start)–\(end)\(totalText)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if usesEstimate {
+                        Button {
+                            Task { await fetchExactRowCount() }
+                        } label: {
+                            if isCountingExact {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Text("Exact")
+                                    .font(.caption2)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Run exact SELECT COUNT(*)")
+                    }
+                }
 
                 Text(String(format: "%.1f ms", result.executionTimeMs))
                     .font(.caption.monospacedDigit())
@@ -362,6 +414,7 @@ struct TableDataView: View {
 
     private func loadData() async {
         guard let conn = appState.connection(for: database) else { return }
+        persistTabState()
         isLoading = true
         localError = nil
         defer { isLoading = false }
@@ -401,8 +454,56 @@ struct TableDataView: View {
         Task { await loadData() }
     }
 
+    private func persistTabState() {
+        appState.tableDataStates[tabID] = TableDataViewState(
+            pageIndex: pageIndex,
+            pageSize: pageSize,
+            sortOrder: sortOrder,
+            filterColumn: filterColumn,
+            filterOperator: filterOperator,
+            filterValue: filterValue,
+            activeFilter: activeFilter
+        )
+    }
+
+    private func fetchExactRowCount() async {
+        guard let conn = appState.connection(for: database) else { return }
+        isCountingExact = true
+        defer { isCountingExact = false }
+        let targetSchema = appState.activeProfile?.kind == .mysql ? database : nil
+        let sql = conn.dialect.buildCountQuery(table: tableName, schema: targetSchema, filter: activeFilter)
+        if let res = try? await conn.execute(sql: sql),
+           let count = res.rows.first?.first?.int64Value {
+            exactTotalCount = count
+        }
+    }
+
+    private func filterByCellValue(column: String, value: CellValue) {
+        filterColumn = column
+        if value.isNull {
+            filterOperator = .isNull
+            filterValue = ""
+        } else {
+            filterOperator = .equals
+            filterValue = value.displayText
+        }
+        applyFilter()
+    }
+
+    private func duplicateRow(_ rowIndex: Int) {
+        guard let result, rowIndex >= 0, rowIndex < result.rows.count else { return }
+        var defaults: [String: CellValue] = [:]
+        for (idx, col) in result.columns.enumerated() where idx < result.rows[rowIndex].count {
+            if !col.isPrimaryKey {
+                defaults[col.name] = result.rows[rowIndex][idx]
+            }
+        }
+        _ = pendingChanges.addInsert(defaults: defaults)
+    }
+
     private func applyFilter() {
         guard !filterColumn.isEmpty else { return }
+        exactTotalCount = nil
         if filterOperator.requiresValue && filterValue.isEmpty {
             activeFilter = nil
         } else {
@@ -415,6 +516,7 @@ struct TableDataView: View {
     private func clearFilter() {
         filterValue = ""
         activeFilter = nil
+        exactTotalCount = nil
         pageIndex = 0
         Task { await loadData() }
     }

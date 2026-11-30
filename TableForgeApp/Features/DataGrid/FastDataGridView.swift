@@ -12,6 +12,9 @@ struct FastDataGridView: NSViewRepresentable {
     let onToggleDeleteRow: ((_ rowIndex: Int) -> Void)?
     var onSelectRow: ((Int?) -> Void)? = nil
     var onSelectCell: ((_ rowIndex: Int, _ columnName: String) -> Void)? = nil
+    var onDuplicateRow: ((_ rowIndex: Int) -> Void)? = nil
+    var onFilterByValue: ((_ columnName: String, _ value: CellValue) -> Void)? = nil
+    var dialect: (any SQLDialect)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -80,6 +83,7 @@ struct FastDataGridView: NSViewRepresentable {
         private var lastIsEditable: Bool?
         private var currentColumnSignature: [String] = []
         private var columnIndexByName: [String: Int] = [:]
+        private var highlightedCell: (row: Int, colID: String)?
 
         init(parent: FastDataGridView) {
             self.parent = parent
@@ -258,6 +262,17 @@ struct FastDataGridView: NSViewRepresentable {
                 } else {
                     tf.drawsBackground = false
                 }
+
+                let isHighlighted = highlightedCell?.row == row && highlightedCell?.colID == colIdentifier
+                tf.wantsLayer = true
+                if isHighlighted {
+                    tf.layer?.cornerRadius = 3
+                    tf.layer?.borderWidth = 1.5
+                    tf.layer?.borderColor = NSColor.controlAccentColor.cgColor
+                } else {
+                    tf.layer?.borderWidth = 0
+                    tf.layer?.borderColor = nil
+                }
             }
 
             return cell
@@ -289,7 +304,19 @@ struct FastDataGridView: NSViewRepresentable {
                   tableColumnIndex >= 0, tableColumnIndex < tableView.tableColumns.count else { return }
             let colID = tableView.tableColumns[tableColumnIndex].identifier.rawValue
             guard colID != "__row_num__", columnIndexByName[colID] != nil else { return }
+            updateHighlightedCell(row: row, colID: colID, in: tableView)
             parent.onSelectCell?(row, colID)
+        }
+
+        private func updateHighlightedCell(row: Int, colID: String, in tableView: NSTableView) {
+            let previous = highlightedCell
+            highlightedCell = (row, colID)
+            var rowsToReload = IndexSet([row])
+            if let prev = previous, prev.row >= 0, prev.row < tableView.numberOfRows {
+                rowsToReload.insert(prev.row)
+            }
+            let cols = IndexSet(integersIn: 0..<tableView.numberOfColumns)
+            tableView.reloadData(forRowIndexes: rowsToReload, columnIndexes: cols)
         }
 
         func controlTextDidBeginEditing(_ obj: Notification) {
@@ -300,6 +327,9 @@ struct FastDataGridView: NSViewRepresentable {
             guard row >= 0, row < parent.result.rows.count,
                   colIdx >= 0, colIdx < parent.result.columns.count else { return }
             let colName = parent.result.columns[colIdx].name
+            if let tableView {
+                updateHighlightedCell(row: row, colID: colName, in: tableView)
+            }
             parent.onSelectCell?(row, colName)
             let val = parent.pendingChanges?.effectiveValue(
                 rowIndex: row,
@@ -347,6 +377,17 @@ struct FastDataGridView: NSViewRepresentable {
                     copyCell.target = self
                     copyCell.representedObject = cellValue.displayText
                     menu.addItem(copyCell)
+
+                    if parent.onFilterByValue != nil {
+                        let filterItem = NSMenuItem(
+                            title: cellValue.isNull ? "Filter: \(colMeta.name) IS NULL" : "Filter by Value (= \(String(cellValue.displayText.prefix(24))))",
+                            action: #selector(filterByClickedValue(_:)),
+                            keyEquivalent: ""
+                        )
+                        filterItem.target = self
+                        filterItem.representedObject = (colMeta.name, cellValue)
+                        menu.addItem(filterItem)
+                    }
 
                     let analysis = CellDataTransformer.analyze(cellValue, columnHintType: colMeta.declaredType)
                     if !analysis.targets.isEmpty {
@@ -405,8 +446,23 @@ struct FastDataGridView: NSViewRepresentable {
             copyCSV.tag = clickedRow
             menu.addItem(copyCSV)
 
+            let copyInsert = NSMenuItem(title: "Copy Row as SQL INSERT", action: #selector(copyRowSQLInsert(_:)), keyEquivalent: "")
+            copyInsert.target = self
+            copyInsert.tag = clickedRow
+            menu.addItem(copyInsert)
+
             if parent.isEditable {
                 menu.addItem(.separator())
+                if parent.onDuplicateRow != nil {
+                    let dupItem = NSMenuItem(
+                        title: "Duplicate Row",
+                        action: #selector(duplicateRow(_:)),
+                        keyEquivalent: ""
+                    )
+                    dupItem.target = self
+                    dupItem.tag = clickedRow
+                    menu.addItem(dupItem)
+                }
                 let isMarked = parent.pendingChanges?.isRowMarkedForDelete(clickedRow) ?? false
                 let deleteItem = NSMenuItem(
                     title: isMarked ? "Unmark Row for Deletion" : "Mark Row for Deletion",
@@ -451,6 +507,32 @@ struct FastDataGridView: NSViewRepresentable {
             let csv = ResultExporter.exportCSV(result: single)
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(csv, forType: .string)
+        }
+
+        @objc private func copyRowSQLInsert(_ sender: NSMenuItem) {
+            let row = sender.tag
+            guard row >= 0, row < parent.result.rows.count else { return }
+            let single = QueryResult(
+                columns: parent.result.columns,
+                rows: [parent.result.rows[row]],
+                sourceTable: parent.result.sourceTable
+            )
+            let sql = ResultExporter.exportSQLInsert(
+                result: single,
+                tableName: parent.result.sourceTable ?? "table_name",
+                dialect: parent.dialect
+            )
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(sql, forType: .string)
+        }
+
+        @objc private func filterByClickedValue(_ sender: NSMenuItem) {
+            guard let info = sender.representedObject as? (String, CellValue) else { return }
+            parent.onFilterByValue?(info.0, info.1)
+        }
+
+        @objc private func duplicateRow(_ sender: NSMenuItem) {
+            parent.onDuplicateRow?(sender.tag)
         }
 
         @objc private func toggleDeleteRow(_ sender: NSMenuItem) {

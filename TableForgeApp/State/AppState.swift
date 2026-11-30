@@ -74,6 +74,25 @@ struct PendingDangerPrompt: Identifiable {
     let onConfirm: @MainActor () -> Void
 }
 
+struct SQLConsoleSession {
+    var sqlText: String
+    var database: String?
+    var results: [QueryResult] = []
+    var selectedResultIndex: Int = 0
+    var errorMessage: String?
+    var statusBanner: String?
+}
+
+struct TableDataViewState {
+    var pageIndex: Int = 0
+    var pageSize: Int = 200
+    var sortOrder: TableSortOrder?
+    var filterColumn: String = ""
+    var filterOperator: FilterOperator = .contains
+    var filterValue: String = ""
+    var activeFilter: TableFilter?
+}
+
 @MainActor
 @Observable
 final class AppState {
@@ -91,6 +110,9 @@ final class AppState {
 
     var tabs: [WorkspaceTabKind] = []
     var selectedTabID: UUID?
+    var sqlSessions: [UUID: SQLConsoleSession] = [:]
+    var tableDataStates: [UUID: TableDataViewState] = [:]
+    var pendingChangeCountsByTab: [UUID: Int] = [:]
 
     var sidebarSearchText: String = ""
     var isConnecting: Bool = false
@@ -353,6 +375,9 @@ final class AppState {
         cachedColumnsByTable = [:]
         tabs = []
         selectedTabID = nil
+        sqlSessions = [:]
+        tableDataStates = [:]
+        pendingChangeCountsByTab = [:]
     }
 
     func toggleMountedDatabase(_ databaseName: String) async {
@@ -561,6 +586,9 @@ final class AppState {
     func closeTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         tabs.remove(at: index)
+        sqlSessions.removeValue(forKey: id)
+        tableDataStates.removeValue(forKey: id)
+        pendingChangeCountsByTab.removeValue(forKey: id)
         if selectedTabID == id {
             if tabs.indices.contains(index) {
                 selectedTabID = tabs[index].id
@@ -568,6 +596,66 @@ final class AppState {
                 selectedTabID = tabs.last?.id
             }
         }
+    }
+
+    func closeOtherTabs(keeping id: UUID) {
+        let removedIDs = tabs.filter { $0.id != id }.map(\.id)
+        for rid in removedIDs {
+            sqlSessions.removeValue(forKey: rid)
+            tableDataStates.removeValue(forKey: rid)
+            pendingChangeCountsByTab.removeValue(forKey: rid)
+        }
+        tabs.removeAll { $0.id != id }
+        selectedTabID = tabs.first?.id
+    }
+
+    func closeTabsToRight(of id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let removedIDs = tabs.suffix(from: index + 1).map(\.id)
+        for rid in removedIDs {
+            sqlSessions.removeValue(forKey: rid)
+            tableDataStates.removeValue(forKey: rid)
+            pendingChangeCountsByTab.removeValue(forKey: rid)
+        }
+        tabs.removeSubrange((index + 1)...)
+        if let selectedTabID, !tabs.contains(where: { $0.id == selectedTabID }) {
+            self.selectedTabID = tabs.last?.id
+        }
+    }
+
+    func closeAllTabs() {
+        tabs.removeAll()
+        selectedTabID = nil
+        sqlSessions.removeAll()
+        tableDataStates.removeAll()
+        pendingChangeCountsByTab.removeAll()
+    }
+
+    func duplicateSQLTab(_ id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }),
+              case .sqlConsole(_, let db, let title) = tab else { return }
+        let existingSession = sqlSessions[id]
+        openNewSQLConsole(
+            database: existingSession?.database ?? db,
+            initialTitle: "\(title) Copy",
+            initialSQL: existingSession?.sqlText
+        )
+    }
+
+    func selectTab(at oneBasedIndex: Int) {
+        let idx = oneBasedIndex - 1
+        guard tabs.indices.contains(idx) else { return }
+        selectedTabID = tabs[idx].id
+    }
+
+    func selectAdjacentTab(offset: Int) {
+        guard !tabs.isEmpty else { return }
+        guard let selectedTabID, let idx = tabs.firstIndex(where: { $0.id == selectedTabID }) else {
+            self.selectedTabID = tabs.first?.id
+            return
+        }
+        let next = (idx + offset + tabs.count) % tabs.count
+        self.selectedTabID = tabs[next].id
     }
 
     func recordHistory(sql: String, durationMs: Double, succeeded: Bool, errorMessage: String?, rowCount: Int?) async {

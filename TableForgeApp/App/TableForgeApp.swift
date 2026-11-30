@@ -36,6 +36,24 @@ struct TableForgeApp: App {
                 .keyboardShortcut("w", modifiers: .command)
                 .disabled(appState.tabs.isEmpty)
 
+                Button("Previous Tab") {
+                    appState.selectAdjacentTab(offset: -1)
+                }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+                .disabled(appState.tabs.count < 2)
+
+                Button("Next Tab") {
+                    appState.selectAdjacentTab(offset: 1)
+                }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+                .disabled(appState.tabs.count < 2)
+
+                Button("Tables Metadata Overview") {
+                    appState.openTableMetadataList()
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(appState.activeConnection == nil)
+
                 Button("Refresh Schema") {
                     Task { await appState.refreshSchema() }
                 }
