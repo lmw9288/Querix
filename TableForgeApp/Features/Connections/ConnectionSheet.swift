@@ -19,6 +19,11 @@ struct ConnectionSheet: View {
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var useSSL: Bool = false
+    @State private var useSSHTunnel: Bool = false
+    @State private var sshHost: String = ""
+    @State private var sshPort: String = "22"
+    @State private var sshUsername: String = ""
+    @State private var sshKeyPath: String = ""
     @State private var groupName: String = ""
 
     @State private var testResultMessage: String?
@@ -38,6 +43,11 @@ struct ConnectionSheet: View {
             _databaseName = State(initialValue: p.databaseName ?? "")
             _username = State(initialValue: p.username ?? "")
             _useSSL = State(initialValue: p.useSSL)
+            _useSSHTunnel = State(initialValue: p.sshTunnel?.isEnabled ?? false)
+            _sshHost = State(initialValue: p.sshTunnel?.host ?? "")
+            _sshPort = State(initialValue: p.sshTunnel.map { String($0.port) } ?? "22")
+            _sshUsername = State(initialValue: p.sshTunnel?.username ?? "")
+            _sshKeyPath = State(initialValue: p.sshTunnel?.privateKeyPath ?? "")
             _groupName = State(initialValue: p.groupName ?? "")
         }
     }
@@ -60,8 +70,7 @@ struct ConnectionSheet: View {
                     TextField("Connection Name", text: $name, prompt: Text("Local SQLite"))
                     Picker("Database Type", selection: $kind) {
                         ForEach(DatabaseKind.allCases) { dbKind in
-                            Text(dbKind == .sqlite ? dbKind.displayName : "\(dbKind.displayName) (Milestone 3)")
-                                .tag(dbKind)
+                            Text(dbKind.displayName).tag(dbKind)
                         }
                     }
                     .onChange(of: kind) { _, newValue in
@@ -96,10 +105,20 @@ struct ConnectionSheet: View {
                         TextField("Database", text: $databaseName)
                         TextField("Username", text: $username)
                         SecureField("Password (Saved in Keychain)", text: $password)
-                        Toggle("Use SSL/TLS", isOn: $useSSL)
-                        Text("PostgreSQL and MySQL network drivers will be enabled in Milestone 3.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Toggle("Require SSL/TLS", isOn: $useSSL)
+                    }
+
+                    Section("SSH Tunnel") {
+                        Toggle("Connect via SSH Tunnel", isOn: $useSSHTunnel)
+                        if useSSHTunnel {
+                            TextField("SSH Host", text: $sshHost, prompt: Text("bastion.example.com"))
+                            TextField("SSH Port", text: $sshPort)
+                            TextField("SSH Username", text: $sshUsername, prompt: Text("ubuntu"))
+                            HStack {
+                                TextField("Private Key (Optional)", text: $sshKeyPath, prompt: Text("~/.ssh/id_ed25519"))
+                                Button("Browse...") { pickSSHKeyFile() }
+                            }
+                        }
                     }
                 }
 
@@ -149,25 +168,42 @@ struct ConnectionSheet: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!canSubmit || !kind.isFileBased)
+                .disabled(!canSubmit)
                 .keyboardShortcut(.defaultAction)
             }
             .padding()
         }
-        .frame(width: 540, height: 540)
+        .frame(width: 560, height: 620)
     }
 
     private var canSubmit: Bool {
         if kind.isFileBased {
             return !filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        return !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasHost = !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasUser = !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if useSSHTunnel {
+            return hasHost && hasUser
+                && !sshHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !sshUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return hasHost && hasUser
     }
 
     private func buildProfile() -> ConnectionProfile {
         let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (kind.isFileBased ? URL(fileURLWithPath: filePath).lastPathComponent : host)
             : name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let tunnelConfig: SSHTunnelConfig? = (!kind.isFileBased && useSSHTunnel)
+            ? SSHTunnelConfig(
+                isEnabled: true,
+                host: sshHost.trimmingCharacters(in: .whitespacesAndNewlines),
+                port: Int(sshPort) ?? 22,
+                username: sshUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+                privateKeyPath: sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            : nil
 
         return ConnectionProfile(
             id: existingProfile?.id ?? UUID(),
@@ -176,11 +212,12 @@ struct ConnectionSheet: View {
             environment: environment,
             isReadOnly: isReadOnly,
             filePath: kind.isFileBased ? filePath.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-            host: kind.isFileBased ? nil : host,
+            host: kind.isFileBased ? nil : host.trimmingCharacters(in: .whitespacesAndNewlines),
             port: Int(port),
-            databaseName: databaseName.isEmpty ? nil : databaseName,
-            username: username.isEmpty ? nil : username,
+            databaseName: databaseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : databaseName.trimmingCharacters(in: .whitespacesAndNewlines),
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : username.trimmingCharacters(in: .whitespacesAndNewlines),
             useSSL: useSSL,
+            sshTunnel: tunnelConfig,
             groupName: groupName.isEmpty ? nil : groupName,
             createdAt: existingProfile?.createdAt ?? Date(),
             updatedAt: Date()
@@ -225,6 +262,19 @@ struct ConnectionSheet: View {
             if name.isEmpty {
                 name = url.deletingPathExtension().lastPathComponent
             }
+        }
+    }
+
+    private func pickSSHKeyFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
+        panel.message = "Select an SSH private key file"
+        if panel.runModal() == .OK, let url = panel.url {
+            sshKeyPath = url.path
         }
     }
 }

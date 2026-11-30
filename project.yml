@@ -21,6 +21,10 @@ targets:
       - package: TableForgeKit
         product: DriverSQLite
       - package: TableForgeKit
+        product: DriverPostgres
+      - package: TableForgeKit
+        product: DriverMySQL
+      - package: TableForgeKit
         product: SecurityStore
     settings:
       base:

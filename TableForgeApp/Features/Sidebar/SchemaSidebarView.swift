@@ -35,6 +35,38 @@ struct SchemaSidebarView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+
+                    if appState.availableDatabases.count > 1 {
+                        Menu {
+                            ForEach(appState.availableDatabases, id: \.self) { dbName in
+                                Button {
+                                    Task { await appState.switchDatabase(to: dbName) }
+                                } label: {
+                                    HStack {
+                                        Text(dbName)
+                                        if dbName == profile.databaseName {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "cylinder")
+                                    .font(.caption2)
+                                Text(profile.databaseName ?? "Select Database")
+                                    .font(.caption)
+                                Spacer()
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color(nsColor: .controlBackgroundColor))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                        }
+                        .menuStyle(.borderlessButton)
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)

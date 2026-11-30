@@ -3,6 +3,8 @@ import Observation
 import AppKit
 import TableForgeCore
 import DriverSQLite
+import DriverPostgres
+import DriverMySQL
 import SecurityStore
 
 enum WorkspaceTabKind: Hashable, Identifiable {
@@ -49,6 +51,7 @@ final class AppState {
     var profiles: [ConnectionProfile] = []
     var activeProfile: ConnectionProfile?
     var activeConnection: (any DatabaseConnection)?
+    var availableDatabases: [String] = []
     var objects: [DatabaseObjectSummary] = []
     var cachedColumnsByTable: [String: [ColumnMetadata]] = [:]
     var history: [QueryHistoryItem] = []
@@ -69,6 +72,8 @@ final class AppState {
     private let profileStore = ProfileStore()
     private let secretStore: any SecretStore = KeychainSecretStore()
     private let sqliteDriver = SQLiteDriver()
+    private let postgresDriver = PostgresDriver()
+    private let mysqlDriver = MySQLDriver()
     private var consoleCounter = 1
 
     init() {
@@ -178,6 +183,7 @@ final class AppState {
 
             activeProfile = profile
             activeConnection = conn
+            availableDatabases = (try? await conn.listDatabases()) ?? []
             statusMessage = "Connected to \(profile.name)"
             await refreshSchema()
 
@@ -203,10 +209,18 @@ final class AppState {
         }
         activeConnection = nil
         activeProfile = nil
+        availableDatabases = []
         objects = []
         cachedColumnsByTable = [:]
         tabs = []
         selectedTabID = nil
+    }
+
+    func switchDatabase(to databaseName: String) async {
+        guard var profile = activeProfile else { return }
+        guard profile.databaseName != databaseName else { return }
+        profile.databaseName = databaseName
+        await connect(to: profile)
     }
 
     func refreshSchema() async {
@@ -382,8 +396,10 @@ final class AppState {
         switch kind {
         case .sqlite:
             return sqliteDriver
-        case .postgresql, .mysql:
-            throw DatabaseError.unsupportedFeature("\(kind.displayName) driver is scheduled for Milestone 3.")
+        case .postgresql:
+            return postgresDriver
+        case .mysql:
+            return mysqlDriver
         }
     }
 }

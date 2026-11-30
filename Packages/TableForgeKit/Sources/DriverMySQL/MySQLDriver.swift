@@ -1,0 +1,434 @@
+import Foundation
+import Logging
+import MySQLNIO
+import NIOCore
+import NIOPosix
+import NIOSSL
+import TableForgeCore
+
+public struct MySQLDriver: DatabaseDriver, Sendable {
+    public let kind: DatabaseKind = .mysql
+    public let capabilities = DriverCapabilities(
+        supportsMultipleDatabases: true,
+        supportsSchemas: false,
+        supportsTransactions: true,
+        supportsQueryCancellation: true
+    )
+    public let dialect: any SQLDialect = MySQLDialect()
+
+    public init() {}
+
+    public func connect(profile: ConnectionProfile, password: String?) async throws -> any DatabaseConnection {
+        guard profile.kind == .mysql else {
+            throw DatabaseError.invalidConfiguration("Expected MySQL profile.")
+        }
+        let host = (profile.host ?? "localhost").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else {
+            throw DatabaseError.invalidConfiguration("MySQL host cannot be empty.")
+        }
+        let port = profile.port ?? DatabaseKind.mysql.defaultPort ?? 3306
+        let username = (profile.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !username.isEmpty else {
+            throw DatabaseError.invalidConfiguration("MySQL username cannot be empty.")
+        }
+
+        var tunnel: SSHTunnel?
+        let connectHost: String
+        let connectPort: Int
+
+        if let sshConfig = profile.sshTunnel, sshConfig.isEnabled {
+            let openedTunnel = try await SSHTunnel.open(
+                config: sshConfig,
+                remoteHost: host,
+                remotePort: port
+            )
+            tunnel = openedTunnel
+            connectHost = "127.0.0.1"
+            connectPort = openedTunnel.localPort
+        } else {
+            connectHost = host
+            connectPort = port
+        }
+
+        do {
+            let address = try SocketAddress.makeAddressResolvingHost(connectHost, port: connectPort)
+            let tlsConfig: TLSConfiguration? = profile.useSSL ? .makeClientConfiguration() : nil
+            let logger = Logger(label: "com.tableforge.mysql")
+            let eventLoop = MultiThreadedEventLoopGroup.singleton.any()
+
+            let conn = try await MySQLConnection.connect(
+                to: address,
+                username: username,
+                database: profile.databaseName ?? "",
+                password: password,
+                tlsConfiguration: tlsConfig,
+                serverHostname: profile.useSSL ? host : nil,
+                logger: logger,
+                on: eventLoop
+            ).get()
+
+            return MySQLDriverConnection(
+                profile: profile,
+                connection: conn,
+                tunnel: tunnel
+            )
+        } catch {
+            if let tunnel {
+                await tunnel.close()
+            }
+            throw DatabaseError.connectionFailed(error.localizedDescription)
+        }
+    }
+}
+
+public actor MySQLDriverConnection: DatabaseConnection {
+    public let profile: ConnectionProfile
+    public let dialect: any SQLDialect = MySQLDialect()
+
+    private var connection: MySQLConnection?
+    private var tunnel: SSHTunnel?
+    private var activeQueryTask: Task<QueryResult, Error>?
+
+    init(
+        profile: ConnectionProfile,
+        connection: MySQLConnection,
+        tunnel: SSHTunnel?
+    ) {
+        self.profile = profile
+        self.connection = connection
+        self.tunnel = tunnel
+    }
+
+    public func testConnection() async throws {
+        _ = try await executeInternal(sql: "SELECT 1;")
+    }
+
+    public func listDatabases() async throws -> [String] {
+        let res = try await executeInternal(sql: "SHOW DATABASES;")
+        return res.rows.compactMap { row in
+            guard let first = row.first, case .text(let name) = first else { return nil }
+            return name
+        }
+    }
+
+    public func listObjects(database: String?) async throws -> [DatabaseObjectSummary] {
+        let schemaFilter: String
+        if let db = database ?? profile.databaseName, !db.isEmpty {
+            schemaFilter = "TABLE_SCHEMA = \(dialect.formatLiteral(.text(db)))"
+        } else {
+            schemaFilter = "TABLE_SCHEMA = DATABASE()"
+        }
+
+        let sql = """
+        SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
+        FROM information_schema.TABLES
+        WHERE \(schemaFilter)
+        ORDER BY TABLE_TYPE, TABLE_NAME;
+        """
+        let tableRes = try await executeInternal(sql: sql)
+        var objects: [DatabaseObjectSummary] = tableRes.rows.compactMap { row in
+            guard row.count >= 3 else { return nil }
+            let schema = row[0].displayText
+            let name = row[1].displayText
+            let kind: TableObjectKind = row[2].displayText.uppercased().contains("VIEW") ? .view : .table
+            return DatabaseObjectSummary(schema: schema, name: name, kind: kind)
+        }
+
+        let idxSQL = """
+        SELECT DISTINCT INDEX_NAME, TABLE_NAME
+        FROM information_schema.STATISTICS
+        WHERE \(schemaFilter)
+          AND INDEX_NAME != 'PRIMARY'
+        ORDER BY TABLE_NAME, INDEX_NAME;
+        """
+        if let idxRes = try? await executeInternal(sql: idxSQL) {
+            for row in idxRes.rows {
+                guard row.count >= 2 else { continue }
+                objects.append(
+                    DatabaseObjectSummary(
+                        schema: database ?? profile.databaseName,
+                        name: "\(row[1].displayText).\(row[0].displayText)",
+                        kind: .index
+                    )
+                )
+            }
+        }
+        return objects
+    }
+
+    public func describeTable(database: String?, table: String) async throws -> TableStructure {
+        let targetDB = database ?? profile.databaseName
+        let dbClause: String = {
+            if let targetDB, !targetDB.isEmpty {
+                return "TABLE_SCHEMA = \(dialect.formatLiteral(.text(targetDB)))"
+            }
+            return "TABLE_SCHEMA = DATABASE()"
+        }()
+        let tableLiteral = dialect.formatLiteral(.text(table))
+
+        let colSQL = """
+        SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT
+        FROM information_schema.COLUMNS
+        WHERE \(dbClause)
+          AND TABLE_NAME = \(tableLiteral)
+        ORDER BY ORDINAL_POSITION;
+        """
+        let colRes = try await executeInternal(sql: colSQL)
+        let columns: [ColumnMetadata] = colRes.rows.compactMap { row in
+            guard row.count >= 5 else { return nil }
+            let name = row[0].displayText
+            let declaredType = row[1].displayText
+            let isNullable = row[2].displayText.uppercased() == "YES"
+            let isPK = row[3].displayText.uppercased() == "PRI"
+            let defaultVal = row[4].isNull ? nil : row[4].displayText
+            return ColumnMetadata(
+                name: name,
+                declaredType: declaredType,
+                isNullable: isNullable && !isPK,
+                isPrimaryKey: isPK,
+                defaultValue: defaultVal
+            )
+        }
+
+        let qualified = dialect.qualifiedTableName(table: table, schema: targetDB)
+        let idxRes = (try? await executeInternal(sql: "SHOW INDEX FROM \(qualified);")) ?? QueryResult(columns: [], rows: [])
+        var groupedIndexes: [String: (unique: Bool, cols: [String])] = [:]
+        for row in idxRes.rows {
+            // SHOW INDEX columns: Table(0), Non_unique(1), Key_name(2), Seq_in_index(3), Column_name(4)
+            guard row.count >= 5 else { continue }
+            let keyName = row[2].displayText
+            let nonUnique = row[1].displayText == "1"
+            let colName = row[4].displayText
+            var entry = groupedIndexes[keyName] ?? (unique: !nonUnique, cols: [])
+            entry.cols.append(colName)
+            groupedIndexes[keyName] = entry
+        }
+        let indexes = groupedIndexes.keys.sorted().map { name in
+            let entry = groupedIndexes[name]!
+            return IndexMetadata(name: name, isUnique: entry.unique, columns: entry.cols)
+        }
+
+        let fkSQL = """
+        SELECT
+            kcu.COLUMN_NAME,
+            kcu.REFERENCED_TABLE_NAME,
+            kcu.REFERENCED_COLUMN_NAME,
+            rc.UPDATE_RULE,
+            rc.DELETE_RULE
+        FROM information_schema.KEY_COLUMN_USAGE kcu
+        JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+          ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
+         AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
+        WHERE kcu.TABLE_SCHEMA = \(targetDB.map { dialect.formatLiteral(.text($0)) } ?? "DATABASE()")
+          AND kcu.TABLE_NAME = \(tableLiteral)
+          AND kcu.REFERENCED_TABLE_NAME IS NOT NULL;
+        """
+        let fkRes = (try? await executeInternal(sql: fkSQL)) ?? QueryResult(columns: [], rows: [])
+        let foreignKeys: [ForeignKeyMetadata] = fkRes.rows.compactMap { row in
+            guard row.count >= 5 else { return nil }
+            return ForeignKeyMetadata(
+                fromColumn: row[0].displayText,
+                toTable: row[1].displayText,
+                toColumn: row[2].displayText,
+                onUpdate: row[3].displayText,
+                onDelete: row[4].displayText
+            )
+        }
+
+        let ddlRes = try? await executeInternal(sql: "SHOW CREATE TABLE \(qualified);")
+        let ddl: String? = {
+            guard let firstRow = ddlRes?.rows.first, firstRow.count >= 2 else { return nil }
+            return firstRow[1].displayText
+        }()
+
+        return TableStructure(
+            schema: targetDB,
+            name: table,
+            columns: columns,
+            indexes: indexes,
+            foreignKeys: foreignKeys,
+            ddl: ddl
+        )
+    }
+
+    public func fetchTableData(
+        database: String?,
+        table: String,
+        page: PageRequest,
+        sort: TableSortOrder?,
+        filter: TableFilter?
+    ) async throws -> QueryResult {
+        let targetDB = database ?? profile.databaseName
+        let structure = try await describeTable(database: targetDB, table: table)
+        let pkCols = structure.columns.filter(\.isPrimaryKey).map(\.name)
+
+        let countSQL = dialect.buildCountQuery(table: table, schema: targetDB, filter: filter)
+        let countRes = try await executeInternal(sql: countSQL)
+        let totalCount: Int64? = {
+            if let first = countRes.rows.first?.first {
+                switch first {
+                case .integer(let n): return n
+                case .text(let s): return Int64(s)
+                default: return nil
+                }
+            }
+            return nil
+        }()
+
+        let selectSQL = dialect.buildSelectQuery(
+            table: table,
+            schema: targetDB,
+            filter: filter,
+            sort: sort,
+            page: page
+        )
+        var result = try await executeInternal(sql: selectSQL)
+        let schemaByName = Dictionary(uniqueKeysWithValues: structure.columns.map { ($0.name, $0) })
+        result.columns = result.columns.map { schemaByName[$0.name] ?? $0 }
+        result.totalRowCount = totalCount
+        result.sourceTable = table
+        result.primaryKeyColumns = pkCols
+        return result
+    }
+
+    public func execute(sql: String) async throws -> QueryResult {
+        if profile.isReadOnly && SQLSafetyAnalyzer.analyze(sql).isMutating {
+            throw DatabaseError.readOnlyConnection
+        }
+        return try await executeInternal(sql: sql)
+    }
+
+    public func executeBatch(statements: [String], inTransaction: Bool) async throws -> Int {
+        guard !statements.isEmpty else { return 0 }
+        if profile.isReadOnly {
+            for stmt in statements where SQLSafetyAnalyzer.analyze(stmt).isMutating {
+                throw DatabaseError.readOnlyConnection
+            }
+        }
+
+        if inTransaction {
+            _ = try await executeInternal(sql: "START TRANSACTION;")
+        }
+        do {
+            for stmt in statements {
+                _ = try await executeInternal(sql: stmt)
+            }
+            if inTransaction {
+                _ = try await executeInternal(sql: "COMMIT;")
+            }
+            return statements.count
+        } catch {
+            if inTransaction {
+                _ = try? await executeInternal(sql: "ROLLBACK;")
+            }
+            throw error
+        }
+    }
+
+    public func cancelCurrentQuery() async {
+        activeQueryTask?.cancel()
+    }
+
+    public func close() async {
+        activeQueryTask?.cancel()
+        activeQueryTask = nil
+        if let connection {
+            try? await connection.close().get()
+            self.connection = nil
+        }
+        if let tunnel {
+            await tunnel.close()
+            self.tunnel = nil
+        }
+    }
+
+    private func executeInternal(sql: String) async throws -> QueryResult {
+        guard let connection else {
+            throw DatabaseError.closed
+        }
+
+        let task = Task<QueryResult, Error> {
+            let start = CFAbsoluteTimeGetCurrent()
+            let mysqlRows = try await connection.simpleQuery(sql).get()
+            try Task.checkCancellation()
+
+            var columns: [ColumnMetadata] = []
+            if let first = mysqlRows.first {
+                columns = first.columnDefinitions.map { colDef in
+                    ColumnMetadata(name: colDef.name, declaredType: String(describing: colDef.columnType))
+                }
+            }
+
+            let rows: [[CellValue]] = mysqlRows.map { row in
+                zip(row.columnDefinitions, row.values).map { colDef, buffer in
+                    decodeCell(column: colDef, buffer: buffer, format: row.format)
+                }
+            }
+
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+            return QueryResult(
+                columns: columns,
+                rows: rows,
+                affectedRows: 0,
+                executionTimeMs: elapsedMs,
+                executedSQL: sql
+            )
+        }
+
+        activeQueryTask = task
+        defer { activeQueryTask = nil }
+
+        do {
+            return try await task.value
+        } catch is CancellationError {
+            throw DatabaseError.cancelled
+        } catch {
+            throw DatabaseError.queryFailed(error.localizedDescription)
+        }
+    }
+
+    private func decodeCell(
+        column: MySQLProtocol.ColumnDefinition41,
+        buffer: ByteBuffer?,
+        format: MySQLData.Format
+    ) -> CellValue {
+        guard let buffer else { return .null }
+
+        let data = MySQLData(
+            type: column.columnType,
+            format: format,
+            buffer: buffer,
+            isUnsigned: column.flags.contains(.COLUMN_UNSIGNED)
+        )
+
+        switch column.columnType {
+        case .tiny, .short, .long, .int24, .longlong:
+            if column.columnType == .tiny && column.columnLength == 1, let b = data.bool {
+                return .boolean(b)
+            }
+            if let i = data.int64 {
+                return .integer(i)
+            }
+        case .float, .double:
+            if let d = data.double {
+                return .real(d)
+            }
+        case .blob, .tinyBlob, .mediumBlob, .longBlob:
+            // MySQL uses BLOB types for TEXT/LONGTEXT as well; inspect binary flag / charset.
+            if column.characterSet == .binary,
+               let bytes = buffer.getBytes(at: buffer.readerIndex, length: buffer.readableBytes) {
+                return .blob(Data(bytes))
+            }
+        default:
+            break
+        }
+
+        if let str = data.string {
+            return .text(str)
+        }
+        if let bytes = buffer.getBytes(at: buffer.readerIndex, length: buffer.readableBytes) {
+            return .blob(Data(bytes))
+        }
+        return .null
+    }
+}

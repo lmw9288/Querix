@@ -8,12 +8,14 @@
 
 /* Begin PBXBuildFile section */
 		04B5B30DC948F72B3D045277 /* TableForgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F9441E2AA7C325FE771033C /* TableForgeApp.swift */; };
-		0C3E64A116DD60C277E8F5DC /* SecurityStore in Frameworks */ = {isa = PBXBuildFile; productRef = 4179D34556539225E3116868 /* SecurityStore */; };
+		0C3E64A116DD60C277E8F5DC /* DriverPostgres in Frameworks */ = {isa = PBXBuildFile; productRef = E55F653D5CEFA1333A65CF1C /* DriverPostgres */; };
+		259E856EC5D8799582999211 /* DriverMySQL in Frameworks */ = {isa = PBXBuildFile; productRef = 41FC53D94FC6A0ED1B6820D0 /* DriverMySQL */; };
 		3CBE36572EEBEA15F3A07C96 /* FastDataGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF1077CA90CE589F710C9336 /* FastDataGridView.swift */; };
 		489E4DB3DA6C4524C320B493 /* SQLConsoleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 362DAFAAD5CA12243AA7ACF3 /* SQLConsoleView.swift */; };
 		4CE8C7B9D48B3E77C4D072BF /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9BC97328BAF6C80A76977A4 /* WorkspaceView.swift */; };
 		6E1A7CD5DF8C681FAF3B3F2F /* DriverSQLite in Frameworks */ = {isa = PBXBuildFile; productRef = ACBF22324A2B9D92259BAD0E /* DriverSQLite */; };
 		9688340DCE0CFD8DA2CA483D /* SchemaSidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F4FD741D9DF8E7F33E57205 /* SchemaSidebarView.swift */; };
+		97716BAC873FEEC7CB2259C7 /* SecurityStore in Frameworks */ = {isa = PBXBuildFile; productRef = 4179D34556539225E3116868 /* SecurityStore */; };
 		B728F55D642DDA5902110CCE /* TableDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4145A83B9FC1E0C8515182F /* TableDataView.swift */; };
 		CAD25A9DE002C98DCA232307 /* SQLEditorTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D299756FB9583222C9A73A5 /* SQLEditorTextView.swift */; };
 		DE2DBDBCD6A410DC21B21EC3 /* TableForgeCore in Frameworks */ = {isa = PBXBuildFile; productRef = FF2B6C4697C0FF65F41EB31A /* TableForgeCore */; };
@@ -44,7 +46,9 @@
 			files = (
 				DE2DBDBCD6A410DC21B21EC3 /* TableForgeCore in Frameworks */,
 				6E1A7CD5DF8C681FAF3B3F2F /* DriverSQLite in Frameworks */,
-				0C3E64A116DD60C277E8F5DC /* SecurityStore in Frameworks */,
+				0C3E64A116DD60C277E8F5DC /* DriverPostgres in Frameworks */,
+				259E856EC5D8799582999211 /* DriverMySQL in Frameworks */,
+				97716BAC873FEEC7CB2259C7 /* SecurityStore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -175,6 +179,8 @@
 			packageProductDependencies = (
 				FF2B6C4697C0FF65F41EB31A /* TableForgeCore */,
 				ACBF22324A2B9D92259BAD0E /* DriverSQLite */,
+				E55F653D5CEFA1333A65CF1C /* DriverPostgres */,
+				41FC53D94FC6A0ED1B6820D0 /* DriverMySQL */,
 				4179D34556539225E3116868 /* SecurityStore */,
 			);
 			productName = TableForge;
@@ -440,9 +446,17 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = SecurityStore;
 		};
+		41FC53D94FC6A0ED1B6820D0 /* DriverMySQL */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DriverMySQL;
+		};
 		ACBF22324A2B9D92259BAD0E /* DriverSQLite */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = DriverSQLite;
+		};
+		E55F653D5CEFA1333A65CF1C /* DriverPostgres */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DriverPostgres;
 		};
 		FF2B6C4697C0FF65F41EB31A /* TableForgeCore */ = {
 			isa = XCSwiftPackageProductDependency;

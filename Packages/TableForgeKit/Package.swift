@@ -9,7 +9,16 @@ let package = Package(
     products: [
         .library(name: "TableForgeCore", targets: ["TableForgeCore"]),
         .library(name: "DriverSQLite", targets: ["DriverSQLite"]),
+        .library(name: "DriverPostgres", targets: ["DriverPostgres"]),
+        .library(name: "DriverMySQL", targets: ["DriverMySQL"]),
         .library(name: "SecurityStore", targets: ["SecurityStore"])
+    ],
+    dependencies: [
+        .package(url: "https://github.com/vapor/postgres-nio.git", from: "1.30.0"),
+        .package(url: "https://github.com/vapor/mysql-nio.git", from: "1.9.0"),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.65.0"),
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.26.0"),
+        .package(url: "https://github.com/apple/swift-log.git", from: "1.5.0")
     ],
     targets: [
         .target(
@@ -19,6 +28,26 @@ let package = Package(
         .target(
             name: "DriverSQLite",
             dependencies: ["TableForgeCore"]
+        ),
+        .target(
+            name: "DriverPostgres",
+            dependencies: [
+                "TableForgeCore",
+                .product(name: "PostgresNIO", package: "postgres-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "Logging", package: "swift-log")
+            ]
+        ),
+        .target(
+            name: "DriverMySQL",
+            dependencies: [
+                "TableForgeCore",
+                .product(name: "MySQLNIO", package: "mysql-nio"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "Logging", package: "swift-log")
+            ]
         ),
         .target(
             name: "SecurityStore",
@@ -31,6 +60,14 @@ let package = Package(
         .testTarget(
             name: "DriverSQLiteTests",
             dependencies: ["DriverSQLite", "TableForgeCore"]
+        ),
+        .testTarget(
+            name: "DriverPostgresTests",
+            dependencies: ["DriverPostgres", "TableForgeCore"]
+        ),
+        .testTarget(
+            name: "DriverMySQLTests",
+            dependencies: ["DriverMySQL", "TableForgeCore"]
         ),
         .testTarget(
             name: "SecurityStoreTests",

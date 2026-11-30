@@ -50,6 +50,28 @@ public enum ConnectionEnvironment: String, Codable, CaseIterable, Sendable, Hash
     }
 }
 
+public struct SSHTunnelConfig: Codable, Sendable, Hashable {
+    public var isEnabled: Bool
+    public var host: String
+    public var port: Int
+    public var username: String
+    public var privateKeyPath: String?
+
+    public init(
+        isEnabled: Bool = false,
+        host: String = "",
+        port: Int = 22,
+        username: String = "",
+        privateKeyPath: String? = nil
+    ) {
+        self.isEnabled = isEnabled
+        self.host = host
+        self.port = port
+        self.username = username
+        self.privateKeyPath = privateKeyPath
+    }
+}
+
 public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
     public var id: UUID
     public var name: String
@@ -62,6 +84,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
     public var databaseName: String?
     public var username: String?
     public var useSSL: Bool
+    public var sshTunnel: SSHTunnelConfig?
     public var groupName: String?
     public var createdAt: Date
     public var updatedAt: Date
@@ -78,6 +101,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         databaseName: String? = nil,
         username: String? = nil,
         useSSL: Bool = false,
+        sshTunnel: SSHTunnelConfig? = nil,
         groupName: String? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
@@ -93,6 +117,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         self.databaseName = databaseName
         self.username = username
         self.useSSL = useSSL
+        self.sshTunnel = sshTunnel
         self.groupName = groupName
         self.createdAt = createdAt
         self.updatedAt = updatedAt
