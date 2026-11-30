@@ -563,8 +563,7 @@ public actor AIService {
                 AgentWireMessage(role: "system", content: systemPrompt),
                 AgentWireMessage(role: "user", content: userPrompt)
             ],
-            tools: nil,
-            temperature: profile.temperature
+            tools: nil
         )
         let choice: AgentChatChoice
         if let onDelta {

@@ -4,23 +4,12 @@ import QuerixCore
 public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
     public init() {}
 
-    static func shouldOmitTemperatureProactively(model: String) -> Bool {
-        let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let bare = lower.split(separator: "/").last.map(String.init) ?? lower
-        return lower == "copilot/auto"
-            || bare == "auto"
-            || bare.hasPrefix("o1")
-            || bare.hasPrefix("o3")
-            || bare.hasPrefix("o4")
-            || bare.hasPrefix("gpt-5")
-    }
-
     public func complete(
         request: AgentChatRequest,
         profile: AIModelProfile,
         apiKey: String?
     ) async throws -> AgentChatChoice {
-        try await completeWithTemperatureFallback(request: request, profile: profile, apiKey: apiKey, streaming: false, onTextDelta: nil)
+        try await performComplete(request: request, profile: profile, apiKey: apiKey, streaming: false, onTextDelta: nil)
     }
 
     public func completeStreaming(
@@ -33,53 +22,15 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
             model: request.model,
             messages: request.messages,
             tools: request.tools,
-            temperature: request.temperature,
             stream: true
         )
-        return try await completeWithTemperatureFallback(
+        return try await performComplete(
             request: streamRequest,
             profile: profile,
             apiKey: apiKey,
             streaming: true,
             onTextDelta: onTextDelta
         )
-    }
-
-    private func completeWithTemperatureFallback(
-        request: AgentChatRequest,
-        profile: AIModelProfile,
-        apiKey: String?,
-        streaming: Bool,
-        onTextDelta: (@Sendable (String) async -> Void)?
-    ) async throws -> AgentChatChoice {
-        let initialRequest: AgentChatRequest
-        if request.temperature != nil && Self.shouldOmitTemperatureProactively(model: request.model) {
-            initialRequest = AgentChatRequest(
-                model: request.model,
-                messages: request.messages,
-                tools: request.tools,
-                temperature: nil,
-                stream: request.stream
-            )
-        } else {
-            initialRequest = request
-        }
-
-        do {
-            return try await performComplete(request: initialRequest, profile: profile, apiKey: apiKey, streaming: streaming, onTextDelta: onTextDelta)
-        } catch AIServiceError.httpError(let statusCode, let body)
-            where initialRequest.temperature != nil
-                && (statusCode == 400 || statusCode == 422)
-                && body.lowercased().contains("temperature") {
-            let fallbackRequest = AgentChatRequest(
-                model: initialRequest.model,
-                messages: initialRequest.messages,
-                tools: initialRequest.tools,
-                temperature: nil,
-                stream: initialRequest.stream
-            )
-            return try await performComplete(request: fallbackRequest, profile: profile, apiKey: apiKey, streaming: streaming, onTextDelta: onTextDelta)
-        }
     }
 
     private func performComplete(
@@ -402,9 +353,6 @@ public struct URLSessionAgentTransport: AgentChatTransport, Sendable {
             "max_tokens": 4096,
             "messages": anthropicMessages
         ]
-        if let temp = request.temperature {
-            payload["temperature"] = temp
-        }
         if let stream = request.stream {
             payload["stream"] = stream
         }
@@ -506,7 +454,7 @@ public actor AgentRunner {
         }
 
         let effectiveSteps = max(1, min(maxSteps ?? profile.maxSteps, 20))
-        var useNativeTools = profile.supportsNativeTools
+        let useNativeTools = profile.supportsNativeTools
         var messages: [AgentWireMessage] = [
             AgentWireMessage(role: "system", content: buildSystemPrompt(context: context, jsonFallback: !useNativeTools))
         ]
@@ -523,41 +471,19 @@ public actor AgentRunner {
         for stepIdx in 0..<effectiveSteps {
             try Task.checkCancellation()
 
-            let choice: AgentChatChoice
-            do {
-                let req = AgentChatRequest(
-                    model: profile.model,
-                    messages: messages,
-                    tools: useNativeTools ? DatabaseAgentToolbox.toolDefinitions : nil,
-                    temperature: profile.temperature
-                )
-                choice = try await transport.completeStreaming(
-                    request: req,
-                    profile: profile,
-                    apiKey: apiKey,
-                    onTextDelta: { delta in
-                        await onProgress?(.tokenDelta(delta))
-                    }
-                )
-            } catch AIServiceError.httpError(let code, let body) where useNativeTools && (code == 400 || code == 422) && body.lowercased().contains("tool") {
-                // Model or endpoint does not support native `tools`; transparently retry in JSON-action mode.
-                useNativeTools = false
-                messages[0] = AgentWireMessage(role: "system", content: buildSystemPrompt(context: context, jsonFallback: true))
-                let fallbackReq = AgentChatRequest(
-                    model: profile.model,
-                    messages: messages,
-                    tools: nil,
-                    temperature: profile.temperature
-                )
-                choice = try await transport.completeStreaming(
-                    request: fallbackReq,
-                    profile: profile,
-                    apiKey: apiKey,
-                    onTextDelta: { delta in
-                        await onProgress?(.tokenDelta(delta))
-                    }
-                )
-            }
+            let req = AgentChatRequest(
+                model: profile.model,
+                messages: messages,
+                tools: useNativeTools ? DatabaseAgentToolbox.toolDefinitions : nil
+            )
+            let choice = try await transport.completeStreaming(
+                request: req,
+                profile: profile,
+                apiKey: apiKey,
+                onTextDelta: { delta in
+                    await onProgress?(.tokenDelta(delta))
+                }
+            )
 
             try Task.checkCancellation()
 
@@ -626,8 +552,7 @@ public actor AgentRunner {
                 let synthReq = AgentChatRequest(
                     model: profile.model,
                     messages: messages,
-                    tools: nil,
-                    temperature: profile.temperature
+                    tools: nil
                 )
                 if let synth = try? await transport.complete(request: synthReq, profile: profile, apiKey: apiKey),
                    let answer = synth.content?.trimmingCharacters(in: .whitespacesAndNewlines),

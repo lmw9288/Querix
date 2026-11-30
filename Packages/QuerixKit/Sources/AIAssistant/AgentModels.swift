@@ -319,20 +319,17 @@ public struct AgentChatRequest: Encodable, Sendable {
     public let model: String
     public let messages: [AgentWireMessage]
     public let tools: [AgentToolDefinitionPayload]?
-    public let temperature: Double?
     public let stream: Bool?
 
     public init(
         model: String,
         messages: [AgentWireMessage],
-        tools: [AgentToolDefinitionPayload]?,
-        temperature: Double? = 0.1,
+        tools: [AgentToolDefinitionPayload]? = nil,
         stream: Bool? = nil
     ) {
         self.model = model
         self.messages = messages
         self.tools = tools
-        self.temperature = temperature
         self.stream = stream
     }
 }

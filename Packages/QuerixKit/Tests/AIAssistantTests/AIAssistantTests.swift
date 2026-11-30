@@ -127,8 +127,8 @@ struct AIAssistantTests {
         #expect(allowedDescribe.step.rawOutput.contains("total_cents"))
     }
 
-    @Test("AgentRunner falls back to JSON action mode on HTTP 400 tool error")
-    func agentRunnerJSONFallback() async throws {
+    @Test("AgentRunner propagates HTTP errors directly without retrying")
+    func agentRunnerDoesNotRetryOnHTTPError() async throws {
         let conn = MockAgentDatabaseConnection()
         let ctx = AgentRuntimeContext(
             dialectKind: .sqlite,
@@ -137,19 +137,24 @@ struct AIAssistantTests {
             mode: .readOnlyExplore
         )
         let toolbox = DatabaseAgentToolbox(context: ctx) { _ in conn }
-        let transport = FallbackMockTransport()
+        let transport = FailingMockTransport()
         let runner = AgentRunner(transport: transport)
 
-        let res = try await runner.run(
-            prompt: "List all tables",
-            context: ctx,
-            toolbox: toolbox,
-            config: AIConfiguration(),
-            apiKey: nil
-        )
-        #expect(res.toolSteps.count == 1)
-        #expect(res.toolSteps[0].toolName == "list_tables")
-        #expect(res.answer.contains("orders"))
+        var caughtError: Error?
+        do {
+            _ = try await runner.run(
+                prompt: "List all tables",
+                context: ctx,
+                toolbox: toolbox,
+                config: AIConfiguration(),
+                apiKey: nil
+            )
+        } catch {
+            caughtError = error
+        }
+        #expect(caughtError != nil)
+        let attempts = await transport.attemptCount
+        #expect(attempts == 1)
     }
 
     @Test("Supports multiple custom model profiles, legacy migration, and URL normalization")
@@ -210,8 +215,7 @@ struct AIAssistantTests {
                 ]),
                 AgentWireMessage(role: "tool", content: "main.orders", toolCallId: "tu_1")
             ],
-            tools: DatabaseAgentToolbox.toolDefinitions,
-            temperature: 0.1
+            tools: DatabaseAgentToolbox.toolDefinitions
         )
         let encoded = try URLSessionAgentTransport.encodeAnthropicRequest(from: req)
         let payload = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
@@ -235,26 +239,19 @@ struct AIAssistantTests {
         #expect(choice.toolCalls[0].function.arguments.contains("orders"))
     }
 
-    @Test("Omits unsupported temperature for copilot/auto and reasoning models")
-    func omitsTemperatureWhenNilOrAutoModel() throws {
-        #expect(URLSessionAgentTransport.shouldOmitTemperatureProactively(model: "copilot/auto"))
-        #expect(URLSessionAgentTransport.shouldOmitTemperatureProactively(model: "o3-mini"))
-        #expect(URLSessionAgentTransport.shouldOmitTemperatureProactively(model: "gpt-5"))
-        #expect(!URLSessionAgentTransport.shouldOmitTemperatureProactively(model: "gpt-4o"))
-
+    @Test("Encodes only required fields without temperature or unused optionals")
+    func encodesOnlyRequiredRequestFields() throws {
         let req = AgentChatRequest(
             model: "copilot/auto",
-            messages: [AgentWireMessage(role: "user", content: "SELECT 1")],
-            tools: nil,
-            temperature: nil
+            messages: [AgentWireMessage(role: "user", content: "SELECT 1")]
         )
         let encoded = try JSONEncoder().encode(req)
         let json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        #expect(json["temperature"] == nil)
+        #expect(Set(json.keys) == ["model", "messages"])
 
         let anthEncoded = try URLSessionAgentTransport.encodeAnthropicRequest(from: req)
         let anthJson = try #require(try JSONSerialization.jsonObject(with: anthEncoded) as? [String: Any])
-        #expect(anthJson["temperature"] == nil)
+        #expect(Set(anthJson.keys) == ["model", "max_tokens", "messages"])
     }
 
     @Test("SemanticRecallEngine injects relevant business terms and saved SQL examples")
@@ -292,18 +289,12 @@ private actor ScriptedAgentTransport: AgentChatTransport {
     }
 }
 
-private actor FallbackMockTransport: AgentChatTransport {
-    private var step = 0
+private actor FailingMockTransport: AgentChatTransport {
+    private(set) var attemptCount = 0
 
     func complete(request: AgentChatRequest, profile: AIModelProfile, apiKey: String?) async throws -> AgentChatChoice {
-        if request.tools != nil {
-            throw AIServiceError.httpError(statusCode: 400, body: "This model does not support tools")
-        }
-        step += 1
-        if step == 1 {
-            return AgentChatChoice(content: #"{"tool": "list_tables", "arguments": {}}"#)
-        }
-        return AgentChatChoice(content: "Available table: orders")
+        attemptCount += 1
+        throw AIServiceError.httpError(statusCode: 400, body: "This model does not support tools")
     }
 }
 
