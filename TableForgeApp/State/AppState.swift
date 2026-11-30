@@ -123,12 +123,17 @@ final class AppState {
     var errorMessage: String?
 
     var showConnectionSheet: Bool = false
+    var showConnectionOrganizerSheet: Bool = false
     var showLogViewerSheet: Bool = false
     var showQuickOpenPalette: Bool = false
     var showAIAgentPanel: Bool = false
     var editingProfile: ConnectionProfile?
+    var draftConnectionGroupName: String?
     var dangerPrompt: PendingDangerPrompt?
     var initialSQLByConsoleID: [UUID: String] = [:]
+
+    var customConnectionGroups: [String] = UserDefaults.standard.stringArray(forKey: "tableforge.custom_connection_groups") ?? []
+    var customConnectionTags: [String] = UserDefaults.standard.stringArray(forKey: "tableforge.custom_connection_tags") ?? []
 
     // AI Agent state
     var agentMode: AgentExecutionMode = .readOnlyExplore
@@ -309,22 +314,31 @@ final class AppState {
     }
 
     func saveProfile(_ profile: ConnectionProfile, password: String?) async {
-        if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
-            profiles[idx] = profile
+        var normalized = profile
+        normalized.groupName = ConnectionProfile.normalizeGroupName(profile.groupName)
+        normalized.tags = ConnectionProfile.normalizeTags(profile.tags)
+        normalized.updatedAt = Date()
+
+        if let idx = profiles.firstIndex(where: { $0.id == normalized.id }) {
+            profiles[idx] = normalized
         } else {
-            profiles.append(profile)
+            profiles.append(normalized)
+        }
+        if activeProfile?.id == normalized.id {
+            activeProfile = normalized
+        }
+        if let g = normalized.groupName {
+            registerCustomGroupIfNeeded(g)
+        }
+        for tag in normalized.tags {
+            registerCustomTagIfNeeded(tag)
         }
 
         if let password, !password.isEmpty {
-            try? secretStore.setSecret(password, forKey: profile.id.uuidString)
+            try? secretStore.setSecret(password, forKey: normalized.id.uuidString)
         }
 
-        do {
-            try await profileStore.saveProfiles(profiles)
-        } catch {
-            AppLogger.shared.error("AppState", "saveProfile failed: \(error.localizedDescription)")
-            errorMessage = error.localizedDescription
-        }
+        await persistProfiles()
     }
 
     func deleteProfile(_ profile: ConnectionProfile) async {
@@ -333,12 +347,7 @@ final class AppState {
         }
         profiles.removeAll { $0.id == profile.id }
         try? secretStore.deleteSecret(forKey: profile.id.uuidString)
-        do {
-            try await profileStore.saveProfiles(profiles)
-        } catch {
-            AppLogger.shared.error("AppState", "deleteProfile failed: \(error.localizedDescription)")
-            errorMessage = error.localizedDescription
-        }
+        await persistProfiles()
     }
 
     func duplicateProfile(_ profile: ConnectionProfile) async {
@@ -358,12 +367,198 @@ final class AppState {
             useSSL: profile.useSSL,
             sshTunnel: profile.sshTunnel,
             groupName: profile.groupName,
+            tags: profile.tags,
             createdAt: now,
             updatedAt: now
         )
         let password = savedPassword(for: profile)
         await saveProfile(copy, password: password)
-        statusMessage = "Duplicated connection '\(profile.name)'"
+        statusMessage = t("已复制连接 '\(profile.name)'", "Duplicated connection '\(profile.name)'")
+    }
+
+    // MARK: - Connection Groups & Tags
+
+    var allConnectionGroups: [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        let candidates = customConnectionGroups + profiles.compactMap(\.groupName)
+        for raw in candidates {
+            guard let normalized = ConnectionProfile.normalizeGroupName(raw) else { continue }
+            if seen.insert(normalized.lowercased()).inserted {
+                result.append(normalized)
+            }
+        }
+        return result.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    var allConnectionTags: [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        let candidates = customConnectionTags + profiles.flatMap(\.tags)
+        for tag in ConnectionProfile.normalizeTags(candidates) {
+            if seen.insert(tag.lowercased()).inserted {
+                result.append(tag)
+            }
+        }
+        return result.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    func openNewConnection(inGroup groupName: String? = nil) {
+        editingProfile = nil
+        draftConnectionGroupName = ConnectionProfile.normalizeGroupName(groupName)
+        showConnectionSheet = true
+    }
+
+    func createGroup(_ name: String) {
+        guard let normalized = ConnectionProfile.normalizeGroupName(name) else { return }
+        registerCustomGroupIfNeeded(normalized)
+        statusMessage = t("已创建分组 '\(normalized)'", "Created group '\(normalized)'")
+    }
+
+    func renameGroup(from oldName: String, to newName: String) async {
+        guard let target = ConnectionProfile.normalizeGroupName(newName) else { return }
+        var changed = false
+        for i in profiles.indices {
+            if profiles[i].groupName?.caseInsensitiveCompare(oldName) == .orderedSame {
+                profiles[i].groupName = target
+                profiles[i].updatedAt = Date()
+                if activeProfile?.id == profiles[i].id {
+                    activeProfile = profiles[i]
+                }
+                changed = true
+            }
+        }
+        customConnectionGroups.removeAll { $0.caseInsensitiveCompare(oldName) == .orderedSame }
+        registerCustomGroupIfNeeded(target)
+        if changed {
+            await persistProfiles()
+        }
+        statusMessage = t("已将分组重命名为 '\(target)'", "Renamed group to '\(target)'")
+    }
+
+    func deleteGroup(_ groupName: String) async {
+        var changed = false
+        for i in profiles.indices {
+            if profiles[i].groupName?.caseInsensitiveCompare(groupName) == .orderedSame {
+                profiles[i].groupName = nil
+                profiles[i].updatedAt = Date()
+                if activeProfile?.id == profiles[i].id {
+                    activeProfile = profiles[i]
+                }
+                changed = true
+            }
+        }
+        customConnectionGroups.removeAll { $0.caseInsensitiveCompare(groupName) == .orderedSame }
+        UserDefaults.standard.set(customConnectionGroups, forKey: "tableforge.custom_connection_groups")
+        if changed {
+            await persistProfiles()
+        }
+        statusMessage = t("已解散分组 '\(groupName)'（连接已保留）", "Ungrouped '\(groupName)' (connections kept)")
+    }
+
+    func assignGroup(_ groupName: String?, to profileID: UUID) async {
+        guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { return }
+        let normalized = ConnectionProfile.normalizeGroupName(groupName)
+        profiles[idx].groupName = normalized
+        profiles[idx].updatedAt = Date()
+        if activeProfile?.id == profiles[idx].id {
+            activeProfile = profiles[idx]
+        }
+        if let normalized {
+            registerCustomGroupIfNeeded(normalized)
+        }
+        await persistProfiles()
+    }
+
+    func createTag(_ tag: String) {
+        guard let normalized = ConnectionProfile.normalizeTags([tag]).first else { return }
+        registerCustomTagIfNeeded(normalized)
+        statusMessage = t("已创建标签 #\(normalized)", "Created tag #\(normalized)")
+    }
+
+    func toggleTag(_ tag: String, on profileID: UUID) async {
+        guard let idx = profiles.firstIndex(where: { $0.id == profileID }),
+              let normalized = ConnectionProfile.normalizeTags([tag]).first else { return }
+        var tags = profiles[idx].tags
+        if let existing = tags.firstIndex(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+            tags.remove(at: existing)
+        } else {
+            tags.append(normalized)
+            registerCustomTagIfNeeded(normalized)
+        }
+        profiles[idx].tags = ConnectionProfile.normalizeTags(tags)
+        profiles[idx].updatedAt = Date()
+        if activeProfile?.id == profiles[idx].id {
+            activeProfile = profiles[idx]
+        }
+        await persistProfiles()
+    }
+
+    func renameTag(from oldTag: String, to newTag: String) async {
+        guard let target = ConnectionProfile.normalizeTags([newTag]).first else { return }
+        var changed = false
+        for i in profiles.indices {
+            if profiles[i].tags.contains(where: { $0.caseInsensitiveCompare(oldTag) == .orderedSame }) {
+                profiles[i].tags = ConnectionProfile.normalizeTags(
+                    profiles[i].tags.map { $0.caseInsensitiveCompare(oldTag) == .orderedSame ? target : $0 }
+                )
+                profiles[i].updatedAt = Date()
+                if activeProfile?.id == profiles[i].id {
+                    activeProfile = profiles[i]
+                }
+                changed = true
+            }
+        }
+        customConnectionTags.removeAll { $0.caseInsensitiveCompare(oldTag) == .orderedSame }
+        registerCustomTagIfNeeded(target)
+        if changed {
+            await persistProfiles()
+        }
+        statusMessage = t("已将标签重命名为 #\(target)", "Renamed tag to #\(target)")
+    }
+
+    func deleteTagEverywhere(_ tag: String) async {
+        var changed = false
+        for i in profiles.indices {
+            let before = profiles[i].tags.count
+            profiles[i].tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame }
+            if profiles[i].tags.count != before {
+                profiles[i].updatedAt = Date()
+                if activeProfile?.id == profiles[i].id {
+                    activeProfile = profiles[i]
+                }
+                changed = true
+            }
+        }
+        customConnectionTags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame }
+        UserDefaults.standard.set(customConnectionTags, forKey: "tableforge.custom_connection_tags")
+        if changed {
+            await persistProfiles()
+        }
+        statusMessage = t("已移除标签 #\(tag)", "Removed tag #\(tag)")
+    }
+
+    private func registerCustomGroupIfNeeded(_ groupName: String) {
+        if !customConnectionGroups.contains(where: { $0.caseInsensitiveCompare(groupName) == .orderedSame }) {
+            customConnectionGroups.append(groupName)
+            UserDefaults.standard.set(customConnectionGroups, forKey: "tableforge.custom_connection_groups")
+        }
+    }
+
+    private func registerCustomTagIfNeeded(_ tag: String) {
+        if !customConnectionTags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+            customConnectionTags.append(tag)
+            UserDefaults.standard.set(customConnectionTags, forKey: "tableforge.custom_connection_tags")
+        }
+    }
+
+    private func persistProfiles() async {
+        do {
+            try await profileStore.saveProfiles(profiles)
+        } catch {
+            AppLogger.shared.error("AppState", "saveProfiles failed: \(error.localizedDescription)")
+            errorMessage = error.localizedDescription
+        }
     }
 
     func testConnection(profile: ConnectionProfile, password: String?) async -> Result<Void, Error> {

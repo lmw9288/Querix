@@ -12,6 +12,16 @@ struct SchemaSidebarView: View {
     @State private var showManageDBsPopover: Bool = false
     @State private var dbPopoverSearch: String = ""
     @State private var connectionSearchText: String = ""
+    @State private var selectedTagFilter: String? = nil
+    @State private var collapsedGroupKeys: Set<String> = Set(
+        UserDefaults.standard.stringArray(forKey: "tableforge.collapsed_connection_groups") ?? []
+    )
+    @State private var newGroupTargetProfileID: UUID? = nil
+    @State private var newGroupInput: String = ""
+    @State private var newTagTargetProfileID: UUID? = nil
+    @State private var newTagInput: String = ""
+    @State private var renamingGroupOldName: String? = nil
+    @State private var renamingGroupInput: String = ""
     @State private var expandToggleToken: Int = 0
     @State private var shouldExpandAll: Bool = true
 
@@ -92,16 +102,21 @@ struct SchemaSidebarView: View {
     private func connectedHeader(profile: ConnectionProfile) -> some View {
         HStack(spacing: 6) {
             Menu {
-                Section(appState.t("切换连接", "Switch Connection")) {
-                    ForEach(appState.profiles) { saved in
-                        Button {
-                            guard saved.id != profile.id else { return }
-                            Task { await appState.connect(to: saved) }
-                        } label: {
-                            HStack {
-                                Text(saved.name)
-                                if saved.id == profile.id {
-                                    Image(systemName: "checkmark")
+                ForEach(groupedProfilesForSwitcher(appState.profiles), id: \.key) { bucket in
+                    Section(bucket.title) {
+                        ForEach(bucket.items) { saved in
+                            Button {
+                                guard saved.id != profile.id else { return }
+                                Task { await appState.connect(to: saved) }
+                            } label: {
+                                HStack {
+                                    Text(saved.name)
+                                    if !saved.tags.isEmpty {
+                                        Text("(\(saved.tags.prefix(2).joined(separator: ", ")))")
+                                    }
+                                    if saved.id == profile.id {
+                                        Image(systemName: "checkmark")
+                                    }
                                 }
                             }
                         }
@@ -113,8 +128,10 @@ struct SchemaSidebarView: View {
                     appState.showConnectionSheet = true
                 }
                 Button(appState.t("新建连接...", "New Connection...")) {
-                    appState.editingProfile = nil
-                    appState.showConnectionSheet = true
+                    appState.openNewConnection()
+                }
+                Button(appState.t("管理分组与标签...", "Manage Groups & Tags...")) {
+                    appState.showConnectionOrganizerSheet = true
                 }
                 Divider()
                 Button(appState.t("断开连接", "Disconnect"), role: .destructive) {
@@ -312,22 +329,115 @@ struct SchemaSidebarView: View {
 
     // MARK: - Saved Connections Sidebar
 
-    private var savedConnectionsSidebar: some View {
-        let q = connectionSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filteredProfiles = q.isEmpty ? appState.profiles : appState.profiles.filter {
-            $0.name.lowercased().contains(q)
-                || $0.subtitle.lowercased().contains(q)
-                || $0.kind.displayName.lowercased().contains(q)
+    private struct ConnectionGroupBucket {
+        let key: String
+        let title: String
+        let groupName: String?
+        let items: [ConnectionProfile]
+    }
+
+    private func groupedProfilesForSwitcher(_ profiles: [ConnectionProfile]) -> [ConnectionGroupBucket] {
+        buildGroupBuckets(from: profiles, includeEmptyRegisteredGroups: false)
+    }
+
+    private func buildGroupBuckets(from profiles: [ConnectionProfile], includeEmptyRegisteredGroups: Bool) -> [ConnectionGroupBucket] {
+        var byGroupKey: [String: (title: String, items: [ConnectionProfile])] = [:]
+        var ungrouped: [ConnectionProfile] = []
+
+        if includeEmptyRegisteredGroups {
+            for group in appState.allConnectionGroups {
+                byGroupKey[group.lowercased()] = (group, [])
+            }
         }
 
+        for profile in profiles {
+            if let grp = ConnectionProfile.normalizeGroupName(profile.groupName) {
+                let key = grp.lowercased()
+                var entry = byGroupKey[key] ?? (grp, [])
+                entry.items.append(profile)
+                byGroupKey[key] = entry
+            } else {
+                ungrouped.append(profile)
+            }
+        }
+
+        var buckets: [ConnectionGroupBucket] = byGroupKey.values
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            .map { entry in
+                ConnectionGroupBucket(
+                    key: "group:\(entry.title.lowercased())",
+                    title: entry.title,
+                    groupName: entry.title,
+                    items: entry.items
+                )
+            }
+
+        if !ungrouped.isEmpty || buckets.isEmpty {
+            let ungroupedTitle = buckets.isEmpty
+                ? appState.t("全部连接", "All Connections")
+                : appState.t("未分组", "Ungrouped")
+            buckets.append(
+                ConnectionGroupBucket(
+                    key: "__ungrouped__",
+                    title: ungroupedTitle,
+                    groupName: nil,
+                    items: ungrouped
+                )
+            )
+        }
+        return buckets
+    }
+
+    private func isGroupCollapsed(_ key: String) -> Bool {
+        collapsedGroupKeys.contains(key)
+    }
+
+    private func toggleGroupCollapsed(_ key: String) {
+        if collapsedGroupKeys.contains(key) {
+            collapsedGroupKeys.remove(key)
+        } else {
+            collapsedGroupKeys.insert(key)
+        }
+        UserDefaults.standard.set(Array(collapsedGroupKeys), forKey: "tableforge.collapsed_connection_groups")
+    }
+
+    private var savedConnectionsSidebar: some View {
+        let q = connectionSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filteredProfiles = appState.profiles.filter { profile in
+            if let selectedTag = selectedTagFilter,
+               !profile.tags.contains(where: { $0.caseInsensitiveCompare(selectedTag) == .orderedSame }) {
+                return false
+            }
+            if q.isEmpty { return true }
+            return profile.name.lowercased().contains(q)
+                || profile.subtitle.lowercased().contains(q)
+                || profile.kind.displayName.lowercased().contains(q)
+                || (profile.groupName?.lowercased().contains(q) ?? false)
+                || profile.tags.contains(where: { $0.lowercased().contains(q) })
+        }
+
+        let isFiltering = !q.isEmpty || selectedTagFilter != nil
+        let buckets = buildGroupBuckets(
+            from: filteredProfiles,
+            includeEmptyRegisteredGroups: !isFiltering && !appState.allConnectionGroups.isEmpty
+        )
+        let shouldShowGroupHeaders = buckets.count > 1 || buckets.contains(where: { $0.groupName != nil })
+
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 6) {
                 Text(appState.t("连接列表", "Connections"))
                     .font(.headline)
                 Spacer()
                 Button {
-                    appState.editingProfile = nil
-                    appState.showConnectionSheet = true
+                    appState.showConnectionOrganizerSheet = true
+                } label: {
+                    Image(systemName: "folder.badge.gearshape")
+                }
+                .buttonStyle(.borderless)
+                .help(appState.t("管理分组与标签", "Manage Groups & Tags"))
+
+                Button {
+                    appState.openNewConnection()
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -337,14 +447,24 @@ struct SchemaSidebarView: View {
             .padding(.horizontal, 12)
             .padding(.top, 10)
 
-            if appState.profiles.count > 2 {
+            if appState.profiles.count > 2 || !connectionSearchText.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    TextField(appState.t("筛选连接...", "Filter connections..."), text: $connectionSearchText)
+                    TextField(appState.t("搜索连接、分组或 #标签...", "Search name, group, or #tag..."), text: $connectionSearchText)
                         .textFieldStyle(.plain)
                         .font(.callout)
+                    if !connectionSearchText.isEmpty {
+                        Button {
+                            connectionSearchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
@@ -353,42 +473,151 @@ struct SchemaSidebarView: View {
                 .padding(.horizontal, 10)
             }
 
-            if filteredProfiles.isEmpty {
+            if !appState.allConnectionTags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        Button {
+                            selectedTagFilter = nil
+                        } label: {
+                            Text(appState.t("全部", "All"))
+                                .font(.system(size: 10, weight: .medium))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(selectedTagFilter == nil ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.1))
+                                .foregroundStyle(selectedTagFilter == nil ? Color.accentColor : .secondary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        ForEach(appState.allConnectionTags, id: \.self) { tag in
+                            let isSelected = selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame
+                            let tint = ConnectionTagBadge.color(for: tag)
+                            Button {
+                                selectedTagFilter = isSelected ? nil : tag
+                            } label: {
+                                Text("#\(tag)")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(isSelected ? tint.opacity(0.24) : Color.secondary.opacity(0.1))
+                                    .foregroundStyle(isSelected ? tint : .secondary)
+                                    .clipShape(Capsule())
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(isSelected ? tint.opacity(0.45) : Color.clear, lineWidth: 0.8)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                }
+            }
+
+            if filteredProfiles.isEmpty && (buckets.isEmpty || isFiltering || appState.profiles.isEmpty) {
                 VStack(spacing: 10) {
                     Spacer()
-                    Text(appState.profiles.isEmpty ? appState.t("暂无保存的连接", "No saved connections yet.") : appState.t("无匹配的连接", "No matching connections."))
+                    Text(appState.profiles.isEmpty
+                         ? appState.t("暂无保存的连接", "No saved connections yet.")
+                         : appState.t("无匹配的连接", "No matching connections."))
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Button(appState.t("新建连接...", "New Connection...")) {
-                        appState.editingProfile = nil
-                        appState.showConnectionSheet = true
+                    if isFiltering {
+                        Button(appState.t("清除筛选", "Clear Filters")) {
+                            connectionSearchText = ""
+                            selectedTagFilter = nil
+                        }
+                        .controlSize(.small)
+                    } else {
+                        Button(appState.t("新建连接...", "New Connection...")) {
+                            appState.openNewConnection()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
                     Spacer()
                 }
                 .frame(maxWidth: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(filteredProfiles) { profile in
-                            ConnectionProfileSidebarRow(
-                                profile: profile,
-                                language: appState.language,
-                                onConnect: {
-                                    Task { await appState.connect(to: profile) }
-                                },
-                                onEdit: {
-                                    appState.editingProfile = profile
-                                    appState.showConnectionSheet = true
-                                },
-                                onDuplicate: {
-                                    Task { await appState.duplicateProfile(profile) }
-                                },
-                                onDelete: {
-                                    Task { await appState.deleteProfile(profile) }
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(buckets, id: \.key) { bucket in
+                            if shouldShowGroupHeaders {
+                                let collapsed = isGroupCollapsed(bucket.key)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 10)
+                                        Image(systemName: bucket.groupName == nil ? "tray" : "folder.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(bucket.groupName == nil ? Color.secondary : Color.accentColor)
+                                        Text(bucket.title)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        Text("\(bucket.items.count)")
+                                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                            .foregroundStyle(.tertiary)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 2)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        withAnimation(.easeInOut(duration: 0.14)) {
+                                            toggleGroupCollapsed(bucket.key)
+                                        }
+                                    }
+                                    .contextMenu {
+                                        Button(appState.t("在该分组新建连接...", "New Connection in Group...")) {
+                                            appState.openNewConnection(inGroup: bucket.groupName)
+                                        }
+                                        if let groupName = bucket.groupName {
+                                            Button(appState.t("重命名分组...", "Rename Group...")) {
+                                                renamingGroupInput = groupName
+                                                renamingGroupOldName = groupName
+                                            }
+                                            Button(appState.t("解散分组（保留连接）", "Ungroup (Keep Connections)"), role: .destructive) {
+                                                Task { await appState.deleteGroup(groupName) }
+                                            }
+                                        }
+                                        Divider()
+                                        Button(appState.t("管理分组与标签...", "Manage Groups & Tags...")) {
+                                            appState.showConnectionOrganizerSheet = true
+                                        }
+                                    }
+
+                                    if !collapsed {
+                                        if bucket.items.isEmpty {
+                                            HStack {
+                                                Text(appState.t("空分组", "Empty group"))
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.tertiary)
+                                                Spacer()
+                                                Button(appState.t("新建", "Add")) {
+                                                    appState.openNewConnection(inGroup: bucket.groupName)
+                                                }
+                                                .buttonStyle(.borderless)
+                                                .font(.caption2)
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                        } else {
+                                            ForEach(bucket.items) { profile in
+                                                connectionSidebarRow(profile)
+                                            }
+                                        }
+                                    }
                                 }
-                            )
+                            } else {
+                                ForEach(bucket.items) { profile in
+                                    connectionSidebarRow(profile)
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 10)
@@ -396,6 +625,97 @@ struct SchemaSidebarView: View {
                 }
             }
         }
+        .alert(
+            appState.t("新建分组并移动连接", "New Group & Move Connection"),
+            isPresented: Binding(
+                get: { newGroupTargetProfileID != nil },
+                set: { if !$0 { newGroupTargetProfileID = nil } }
+            )
+        ) {
+            TextField(appState.t("分组名称", "Group name"), text: $newGroupInput)
+            Button(appState.t("取消", "Cancel"), role: .cancel) { newGroupTargetProfileID = nil }
+            Button(appState.t("确定", "Move")) {
+                if let pid = newGroupTargetProfileID {
+                    let groupName = newGroupInput
+                    newGroupTargetProfileID = nil
+                    Task { await appState.assignGroup(groupName, to: pid) }
+                }
+            }
+        }
+        .alert(
+            appState.t("添加新标签", "Add New Tag"),
+            isPresented: Binding(
+                get: { newTagTargetProfileID != nil },
+                set: { if !$0 { newTagTargetProfileID = nil } }
+            )
+        ) {
+            TextField(appState.t("标签名", "Tag name"), text: $newTagInput)
+            Button(appState.t("取消", "Cancel"), role: .cancel) { newTagTargetProfileID = nil }
+            Button(appState.t("添加", "Add")) {
+                if let pid = newTagTargetProfileID {
+                    let tagName = newTagInput
+                    newTagTargetProfileID = nil
+                    Task { await appState.toggleTag(tagName, on: pid) }
+                }
+            }
+        }
+        .alert(
+            appState.t("重命名分组", "Rename Group"),
+            isPresented: Binding(
+                get: { renamingGroupOldName != nil },
+                set: { if !$0 { renamingGroupOldName = nil } }
+            )
+        ) {
+            TextField(appState.t("新分组名称", "New group name"), text: $renamingGroupInput)
+            Button(appState.t("取消", "Cancel"), role: .cancel) { renamingGroupOldName = nil }
+            Button(appState.t("保存", "Save")) {
+                if let old = renamingGroupOldName {
+                    let next = renamingGroupInput
+                    renamingGroupOldName = nil
+                    Task { await appState.renameGroup(from: old, to: next) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func connectionSidebarRow(_ profile: ConnectionProfile) -> some View {
+        ConnectionProfileSidebarRow(
+            profile: profile,
+            language: appState.language,
+            allGroups: appState.allConnectionGroups,
+            allTags: appState.allConnectionTags,
+            onConnect: {
+                Task { await appState.connect(to: profile) }
+            },
+            onEdit: {
+                appState.editingProfile = profile
+                appState.showConnectionSheet = true
+            },
+            onDuplicate: {
+                Task { await appState.duplicateProfile(profile) }
+            },
+            onDelete: {
+                Task { await appState.deleteProfile(profile) }
+            },
+            onAssignGroup: { targetGroup in
+                Task { await appState.assignGroup(targetGroup, to: profile.id) }
+            },
+            onNewGroupForProfile: {
+                newGroupInput = ""
+                newGroupTargetProfileID = profile.id
+            },
+            onToggleTag: { tag in
+                Task { await appState.toggleTag(tag, on: profile.id) }
+            },
+            onNewTagForProfile: {
+                newTagInput = ""
+                newTagTargetProfileID = profile.id
+            },
+            onTapTag: { tag in
+                selectedTagFilter = (selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame) ? nil : tag
+            }
+        )
     }
 
     // MARK: - Helpers
@@ -432,33 +752,55 @@ struct SchemaSidebarView: View {
 private struct ConnectionProfileSidebarRow: View {
     let profile: ConnectionProfile
     let language: AppLanguage
+    let allGroups: [String]
+    let allTags: [String]
     let onConnect: () -> Void
     let onEdit: () -> Void
     let onDuplicate: () -> Void
     let onDelete: () -> Void
+    let onAssignGroup: (String?) -> Void
+    let onNewGroupForProfile: () -> Void
+    let onToggleTag: (String) -> Void
+    let onNewTagForProfile: () -> Void
+    let onTapTag: (String) -> Void
 
     @State private var isHovered: Bool = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            EnvironmentBadge(environment: profile.environment)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(profile.name)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(1)
-                Text(profile.subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                EnvironmentBadge(environment: profile.environment)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(profile.name)
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                    Text(profile.subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+                Button(language.t("连接", "Connect")) {
+                    onConnect()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .opacity(isHovered ? 1.0 : 0.72)
             }
-            Spacer()
-            Button(language.t("连接", "Connect")) {
-                onConnect()
+
+            if !profile.tags.isEmpty {
+                TagFlowLayout(spacing: 4) {
+                    ForEach(profile.tags, id: \.self) { tag in
+                        Button {
+                            onTapTag(tag)
+                        } label: {
+                            ConnectionTagBadge(tag: tag)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .opacity(isHovered ? 1.0 : 0.72)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -477,6 +819,51 @@ private struct ConnectionProfileSidebarRow: View {
         }
         .contextMenu {
             Button(language.t("连接", "Connect"), action: onConnect)
+            Divider()
+            Menu(language.t("移动到分组", "Move to Group")) {
+                ForEach(allGroups, id: \.self) { grp in
+                    let isCurrent = profile.groupName?.caseInsensitiveCompare(grp) == .orderedSame
+                    Button {
+                        onAssignGroup(grp)
+                    } label: {
+                        HStack {
+                            Text(grp)
+                            if isCurrent {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+                if profile.groupName != nil {
+                    Divider()
+                    Button(language.t("移出分组（未分组）", "Remove from Group")) {
+                        onAssignGroup(nil)
+                    }
+                }
+                Divider()
+                Button(language.t("新建分组...", "New Group..."), action: onNewGroupForProfile)
+            }
+
+            Menu(language.t("标签", "Tags")) {
+                ForEach(allTags, id: \.self) { tag in
+                    let hasTag = profile.tags.contains { $0.caseInsensitiveCompare(tag) == .orderedSame }
+                    Button {
+                        onToggleTag(tag)
+                    } label: {
+                        HStack {
+                            Text("#\(tag)")
+                            if hasTag {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+                if !allTags.isEmpty {
+                    Divider()
+                }
+                Button(language.t("添加新标签...", "Add New Tag..."), action: onNewTagForProfile)
+            }
+            Divider()
             Button(language.t("编辑...", "Edit..."), action: onEdit)
             Button(language.t("复制连接", "Duplicate"), action: onDuplicate)
             Divider()

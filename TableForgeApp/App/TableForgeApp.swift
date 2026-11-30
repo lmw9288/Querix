@@ -14,10 +14,13 @@ struct TableForgeApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button(appState.t("新建连接...", "New Connection...")) {
-                    appState.editingProfile = nil
-                    appState.showConnectionSheet = true
+                    appState.openNewConnection()
                 }
                 .keyboardShortcut("n", modifiers: .command)
+
+                Button(appState.t("管理连接分组与标签...", "Manage Connection Groups & Tags...")) {
+                    appState.showConnectionOrganizerSheet = true
+                }
 
                 Button(appState.t("新建 SQL 查询页", "New SQL Tab")) {
                     appState.openNewSQLConsole()

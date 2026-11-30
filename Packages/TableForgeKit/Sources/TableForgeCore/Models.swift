@@ -87,6 +87,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
     public var useSSL: Bool
     public var sshTunnel: SSHTunnelConfig?
     public var groupName: String?
+    public var tags: [String]
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -105,6 +106,7 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         useSSL: Bool = false,
         sshTunnel: SSHTunnelConfig? = nil,
         groupName: String? = nil,
+        tags: [String] = [],
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -122,14 +124,15 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         self.username = username
         self.useSSL = useSSL
         self.sshTunnel = sshTunnel
-        self.groupName = groupName
+        self.groupName = Self.normalizeGroupName(groupName)
+        self.tags = Self.normalizeTags(tags)
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, kind, environment, isReadOnly, filePath, host, port
-        case databaseName, selectedDatabases, username, useSSL, sshTunnel, groupName, createdAt, updatedAt
+        case databaseName, selectedDatabases, username, useSSL, sshTunnel, groupName, tags, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -152,9 +155,31 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         username = try c.decodeIfPresent(String.self, forKey: .username)
         useSSL = try c.decodeIfPresent(Bool.self, forKey: .useSSL) ?? false
         sshTunnel = try c.decodeIfPresent(SSHTunnelConfig.self, forKey: .sshTunnel)
-        groupName = try c.decodeIfPresent(String.self, forKey: .groupName)
+        groupName = Self.normalizeGroupName(try c.decodeIfPresent(String.self, forKey: .groupName))
+        tags = Self.normalizeTags(try c.decodeIfPresent([String].self, forKey: .tags) ?? [])
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    public static func normalizeGroupName(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    public static func normalizeTags(_ rawTags: [String]) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for raw in rawTags {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result
     }
 
     public var effectiveDatabases: [String] {

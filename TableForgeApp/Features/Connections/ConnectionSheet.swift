@@ -7,6 +7,7 @@ struct ConnectionSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let existingProfile: ConnectionProfile?
+    let initialGroupName: String?
 
     @State private var name: String = ""
     @State private var kind: DatabaseKind = .sqlite
@@ -26,6 +27,8 @@ struct ConnectionSheet: View {
     @State private var sshUsername: String = ""
     @State private var sshKeyPath: String = ""
     @State private var groupName: String = ""
+    @State private var tags: [String] = []
+    @State private var tagInput: String = ""
     @State private var connectionURIInput: String = ""
 
     @State private var testResultMessage: String?
@@ -34,8 +37,9 @@ struct ConnectionSheet: View {
     @State private var availableDatabases: [String] = []
     @State private var isFetchingDatabases: Bool = false
 
-    init(existingProfile: ConnectionProfile? = nil) {
+    init(existingProfile: ConnectionProfile? = nil, initialGroupName: String? = nil) {
         self.existingProfile = existingProfile
+        self.initialGroupName = initialGroupName
         if let p = existingProfile {
             _name = State(initialValue: p.name)
             _kind = State(initialValue: p.kind)
@@ -53,6 +57,9 @@ struct ConnectionSheet: View {
             _sshUsername = State(initialValue: p.sshTunnel?.username ?? "")
             _sshKeyPath = State(initialValue: p.sshTunnel?.privateKeyPath ?? "")
             _groupName = State(initialValue: p.groupName ?? "")
+            _tags = State(initialValue: p.tags)
+        } else {
+            _groupName = State(initialValue: initialGroupName ?? "")
         }
     }
 
@@ -107,7 +114,78 @@ struct ConnectionSheet: View {
                     }
 
                     Toggle(appState.t("只读模式（拦截 INSERT / UPDATE / DELETE / DDL）", "Read-Only Mode (Blocks INSERT/UPDATE/DELETE/DDL)"), isOn: $isReadOnly)
-                    TextField(appState.t("分组（可选）", "Group (Optional)"), text: $groupName, prompt: Text(appState.t("工作 / 本地", "Work / Local")))
+
+                    HStack(spacing: 8) {
+                        TextField(appState.t("所属分组（可选）", "Group (Optional)"), text: $groupName, prompt: Text(appState.t("例如：工作 / 生产 / 本地", "Work / Production / Local")))
+                        if !appState.allConnectionGroups.isEmpty {
+                            Menu {
+                                ForEach(appState.allConnectionGroups, id: \.self) { grp in
+                                    Button(grp) { groupName = grp }
+                                }
+                                if !groupName.isEmpty {
+                                    Divider()
+                                    Button(appState.t("设为未分组", "Clear Group"), role: .destructive) {
+                                        groupName = ""
+                                    }
+                                }
+                            } label: {
+                                Label(appState.t("选择分组", "Pick"), systemImage: "folder")
+                            }
+                            .fixedSize()
+                        }
+                    }
+                }
+
+                Section(appState.t("标签（可选）", "Tags (Optional)")) {
+                    if !tags.isEmpty {
+                        TagFlowLayout(spacing: 6) {
+                            ForEach(tags, id: \.self) { tag in
+                                ConnectionTagBadge(tag: tag) {
+                                    tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField(appState.t("输入标签（回车或逗号添加）...", "Add tag (press Enter or comma)..."), text: $tagInput)
+                            .onSubmit { addTagsFromInput() }
+                        Button(appState.t("添加", "Add")) {
+                            addTagsFromInput()
+                        }
+                        .disabled(tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    let suggestions = suggestedTags
+                    if !suggestions.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(appState.t("快速标签：", "Quick Tags:"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            TagFlowLayout(spacing: 5) {
+                                ForEach(suggestions, id: \.self) { sug in
+                                    let selected = tags.contains { $0.caseInsensitiveCompare(sug) == .orderedSame }
+                                    Button {
+                                        toggleTag(sug)
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: selected ? "checkmark" : "plus")
+                                                .font(.system(size: 8, weight: .bold))
+                                            Text(sug)
+                                                .font(.caption2)
+                                        }
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.1))
+                                        .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if kind.isFileBased {
@@ -343,10 +421,33 @@ struct ConnectionSheet: View {
             username: username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : username.trimmingCharacters(in: .whitespacesAndNewlines),
             useSSL: useSSL,
             sshTunnel: tunnelConfig,
-            groupName: groupName.isEmpty ? nil : groupName,
+            groupName: groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : groupName,
+            tags: tags,
             createdAt: existingProfile?.createdAt ?? Date(),
             updatedAt: Date()
         )
+    }
+
+    private var suggestedTags: [String] {
+        let defaults = appState.language == .zhHans
+            ? ["核心业务", "只读", "数据分析", "备份", "本地"]
+            : ["Core", "Read-Only", "Analytics", "Backup", "Local"]
+        return ConnectionProfile.normalizeTags(appState.allConnectionTags + defaults)
+    }
+
+    private func addTagsFromInput() {
+        let normalizedSeparators = tagInput.replacingOccurrences(of: "，", with: ",")
+        let parts = normalizedSeparators.split(separator: ",").map(String.init)
+        tags = ConnectionProfile.normalizeTags(tags + parts)
+        tagInput = ""
+    }
+
+    private func toggleTag(_ tag: String) {
+        if let idx = tags.firstIndex(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+            tags.remove(at: idx)
+        } else {
+            tags = ConnectionProfile.normalizeTags(tags + [tag])
+        }
     }
 
     private var selectableDatabases: [String] {

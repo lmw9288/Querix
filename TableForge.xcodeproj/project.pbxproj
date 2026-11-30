@@ -16,6 +16,7 @@
 		456CD3BB4CED6ECB0BD565F6 /* Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9AC608AB03041F2580866D1 /* Localization.swift */; };
 		489E4DB3DA6C4524C320B493 /* SQLConsoleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 362DAFAAD5CA12243AA7ACF3 /* SQLConsoleView.swift */; };
 		4CE8C7B9D48B3E77C4D072BF /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9BC97328BAF6C80A76977A4 /* WorkspaceView.swift */; };
+		4D6B81F950DB7C34FE24CAEB /* ConnectionTagComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76B2998D033684D2AD6C7A18 /* ConnectionTagComponents.swift */; };
 		68D0950829318224C099D583 /* QuickOpenPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80774B89CCCEA3A2356BCA37 /* QuickOpenPalette.swift */; };
 		6954691CFA29A0E148798499 /* AIAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5878B855DF460B1993A6F951 /* AIAssistantView.swift */; };
 		6E1A7CD5DF8C681FAF3B3F2F /* DriverSQLite in Frameworks */ = {isa = PBXBuildFile; productRef = ACBF22324A2B9D92259BAD0E /* DriverSQLite */; };
@@ -26,6 +27,7 @@
 		8F2631324A2CDA910D542F3C /* TableMetadataListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B1CC5C94C5DAA72558D375 /* TableMetadataListView.swift */; };
 		9688340DCE0CFD8DA2CA483D /* SchemaSidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F4FD741D9DF8E7F33E57205 /* SchemaSidebarView.swift */; };
 		97716BAC873FEEC7CB2259C7 /* SecurityStore in Frameworks */ = {isa = PBXBuildFile; productRef = 4179D34556539225E3116868 /* SecurityStore */; };
+		AE50C749F371CDFAF319E37D /* ConnectionOrganizationSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBAEDF51473FA0BDFD51F6AA /* ConnectionOrganizationSheet.swift */; };
 		B728F55D642DDA5902110CCE /* TableDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4145A83B9FC1E0C8515182F /* TableDataView.swift */; };
 		CAD25A9DE002C98DCA232307 /* SQLEditorTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D299756FB9583222C9A73A5 /* SQLEditorTextView.swift */; };
 		D567CDCBF43972567595D303 /* RowInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5202AE48C17B8BABED4087B2 /* RowInspectorView.swift */; };
@@ -46,6 +48,7 @@
 		5202AE48C17B8BABED4087B2 /* RowInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RowInspectorView.swift; sourceTree = "<group>"; };
 		5878B855DF460B1993A6F951 /* AIAssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAssistantView.swift; sourceTree = "<group>"; };
 		5F9441E2AA7C325FE771033C /* TableForgeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableForgeApp.swift; sourceTree = "<group>"; };
+		76B2998D033684D2AD6C7A18 /* ConnectionTagComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionTagComponents.swift; sourceTree = "<group>"; };
 		80774B89CCCEA3A2356BCA37 /* QuickOpenPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickOpenPalette.swift; sourceTree = "<group>"; };
 		80EE740B3C347251CE2680B2 /* AIAgentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAgentView.swift; sourceTree = "<group>"; };
 		96B1CC5C94C5DAA72558D375 /* TableMetadataListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableMetadataListView.swift; sourceTree = "<group>"; };
@@ -58,6 +61,7 @@
 		DCBFC94D520FD1A12C1F73DC /* LogViewerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogViewerSheet.swift; sourceTree = "<group>"; };
 		F3F63FCBDD9FA23B22D64131 /* ConnectionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionSheet.swift; sourceTree = "<group>"; };
 		F9BC97328BAF6C80A76977A4 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceView.swift; sourceTree = "<group>"; };
+		FBAEDF51473FA0BDFD51F6AA /* ConnectionOrganizationSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionOrganizationSheet.swift; sourceTree = "<group>"; };
 		FF0B5B2659F12895E586B72E /* TableForge.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TableForge.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FF1077CA90CE589F710C9336 /* FastDataGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastDataGridView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -99,6 +103,7 @@
 		34B45820C1787AFB7D0A91B9 /* Components */ = {
 			isa = PBXGroup;
 			children = (
+				76B2998D033684D2AD6C7A18 /* ConnectionTagComponents.swift */,
 				80774B89CCCEA3A2356BCA37 /* QuickOpenPalette.swift */,
 			);
 			path = Components;
@@ -205,6 +210,7 @@
 		DF1EF408A50A73B7888A893F /* Connections */ = {
 			isa = PBXGroup;
 			children = (
+				FBAEDF51473FA0BDFD51F6AA /* ConnectionOrganizationSheet.swift */,
 				F3F63FCBDD9FA23B22D64131 /* ConnectionSheet.swift */,
 			);
 			path = Connections;
@@ -312,7 +318,9 @@
 				6954691CFA29A0E148798499 /* AIAssistantView.swift in Sources */,
 				E2A31BB0B8AA1FCBB309960E /* AppState.swift in Sources */,
 				7D1FC756BD1520112D3B3B19 /* CellTransformBar.swift in Sources */,
+				AE50C749F371CDFAF319E37D /* ConnectionOrganizationSheet.swift in Sources */,
 				E0C7418A962D420AC19171BA /* ConnectionSheet.swift in Sources */,
+				4D6B81F950DB7C34FE24CAEB /* ConnectionTagComponents.swift in Sources */,
 				812536EF5D6DE14482802B46 /* ERDiagramView.swift in Sources */,
 				3CBE36572EEBEA15F3A07C96 /* FastDataGridView.swift in Sources */,
 				8A676A95717E3375C5278754 /* FastSchemaOutlineView.swift in Sources */,

@@ -166,8 +166,16 @@ struct WorkspaceView: View {
                 }
             }
         }
-        .sheet(isPresented: $state.showConnectionSheet) {
-            ConnectionSheet(existingProfile: appState.editingProfile)
+        .sheet(isPresented: $state.showConnectionSheet, onDismiss: {
+            appState.draftConnectionGroupName = nil
+        }) {
+            ConnectionSheet(
+                existingProfile: appState.editingProfile,
+                initialGroupName: appState.draftConnectionGroupName
+            )
+        }
+        .sheet(isPresented: $state.showConnectionOrganizerSheet) {
+            ConnectionOrganizationSheet()
         }
         .sheet(isPresented: $state.showLogViewerSheet) {
             LogViewerSheet()
@@ -384,15 +392,26 @@ struct WorkspaceView: View {
 
             if !appState.profiles.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(appState.t("已保存的连接", "Saved Connections"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text(appState.t("已保存的连接", "Saved Connections"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            appState.showConnectionOrganizerSheet = true
+                        } label: {
+                            Label(appState.t("管理分组与标签", "Manage Groups & Tags"), systemImage: "folder.badge.gearshape")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+
                     ForEach(appState.profiles) { profile in
                         HStack(spacing: 8) {
                             Button {
                                 Task { await appState.connect(to: profile) }
                             } label: {
-                                HStack {
+                                HStack(spacing: 8) {
                                     EnvironmentBadge(environment: profile.environment)
                                     Text(profile.kind.displayName)
                                         .font(.caption2.weight(.semibold))
@@ -401,6 +420,14 @@ struct WorkspaceView: View {
                                         .background(Color.secondary.opacity(0.14))
                                         .clipShape(RoundedRectangle(cornerRadius: 4))
                                     Text(profile.name).fontWeight(.medium)
+                                    if let grp = profile.groupName {
+                                        Label(grp, systemImage: "folder")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    ForEach(profile.tags.prefix(3), id: \.self) { tag in
+                                        ConnectionTagBadge(tag: tag)
+                                    }
                                     Spacer()
                                     Text(profile.subtitle)
                                         .font(.caption)

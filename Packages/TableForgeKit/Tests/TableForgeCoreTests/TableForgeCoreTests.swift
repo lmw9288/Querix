@@ -215,15 +215,26 @@ struct TableForgeCoreTests {
         """
         let decoded = try JSONDecoder().decode(ConnectionProfile.self, from: Data(legacyJSON.utf8))
         #expect(decoded.effectiveDatabases == ["app_db"])
+        #expect(decoded.tags.isEmpty)
+        #expect(decoded.groupName == nil)
 
         let multi = ConnectionProfile(
             name: "Multi MySQL",
             kind: .mysql,
-            selectedDatabases: ["db1", "db2", "db1"]
+            selectedDatabases: ["db1", "db2", "db1"],
+            groupName: "  Core Work  ",
+            tags: [" analytics ", "ReadOnly", "ANALYTICS", ""]
         )
         #expect(multi.effectiveDatabases == ["db1", "db2"])
         #expect(multi.databaseName == "db1")
         #expect(multi.subtitle.contains("(2 DBs)"))
+        #expect(multi.groupName == "Core Work")
+        #expect(multi.tags == ["analytics", "ReadOnly"])
+
+        let encoded = try JSONEncoder().encode(multi)
+        let roundTrip = try JSONDecoder().decode(ConnectionProfile.self, from: encoded)
+        #expect(roundTrip.groupName == "Core Work")
+        #expect(roundTrip.tags == ["analytics", "ReadOnly"])
     }
 
     @Test("CellDataTransformer auto-detects source formats and generates target conversions")
