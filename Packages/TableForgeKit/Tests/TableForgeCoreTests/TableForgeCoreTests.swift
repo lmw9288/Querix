@@ -452,6 +452,18 @@ struct TableForgeCoreTests {
         )
         #expect(suggestions == ["email", "id"])
 
+        let tableRanked = SQLContextAnalyzer.rankedCandidates(
+            sql: "SELECT * FROM o",
+            utf16CursorOffset: 15,
+            partialWord: "o",
+            columnsByTable: ["orders": [ColumnMetadata(name: "order_no", declaredType: "TEXT")]],
+            tableNames: ["orders", "users"],
+            fallbackIdentifiers: ["orders", "users", "order_no"],
+            keywords: ["SELECT", "FROM", "OR", "ON"]
+        )
+        #expect(tableRanked.first?.label == "orders")
+        #expect(tableRanked.first?.kind == .table)
+
         let sshCfg = """
         Host prod-bastion
             HostName 10.0.1.5

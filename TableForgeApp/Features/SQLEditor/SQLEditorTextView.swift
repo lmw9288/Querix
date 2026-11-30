@@ -8,6 +8,7 @@ struct SQLEditorTextView: NSViewRepresentable {
     @Binding var cursorOffset: Int
     let autocompleteIdentifiers: [String]
     var columnsByTable: [String: [ColumnMetadata]] = [:]
+    var tableNames: [String] = []
     var fontSize: CGFloat = 13
     var findTriggerToken: Int = 0
     let onRunCurrent: () -> Void
@@ -47,6 +48,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         textView.backgroundColor = .textBackgroundColor
 
         textView.delegate = context.coordinator
+        textView.coordinator = context.coordinator
         textView.onRunCurrentShortcut = {
             context.coordinator.parent.onRunCurrent()
         }
@@ -90,6 +92,7 @@ struct SQLEditorTextView: NSViewRepresentable {
                 textView.setSelectedRange(previousSelection)
             }
             context.coordinator.updateActiveStatementHighlight()
+            context.coordinator.dismissCompletionPopup()
         }
     }
 
@@ -100,10 +103,13 @@ struct SQLEditorTextView: NSViewRepresentable {
         var isUpdatingFromDelegate = false
         var lastFontSize: CGFloat = 13
         var lastFindTriggerToken: Int = 0
+        var suppressNextAutoCompletion = false
         private var highlightTask: Task<Void, Never>?
         private var lastHighlightedStatementRange: NSRange?
+        let completionController = SQLCompletionPopupController()
+        private var currentCompletionRange: NSRange = NSRange(location: NSNotFound, length: 0)
 
-        private static let sqlKeywords: [String] = [
+        static let sqlKeywords: [String] = [
             "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET",
             "DELETE", "CREATE", "TABLE", "INDEX", "VIEW", "TRIGGER", "FUNCTION", "PROCEDURE",
             "DROP", "ALTER", "ADD", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "ON",
@@ -126,6 +132,17 @@ struct SQLEditorTextView: NSViewRepresentable {
 
         init(parent: SQLEditorTextView) {
             self.parent = parent
+            super.init()
+            completionController.onAcceptCandidate = { [weak self] candidate in
+                self?.acceptCompletionCandidate(candidate)
+            }
+        }
+
+        deinit {
+            let ctrl = completionController
+            MainActor.assumeIsolated {
+                ctrl.hide()
+            }
         }
 
         func textDidChange(_ notification: Notification) {
@@ -135,6 +152,17 @@ struct SQLEditorTextView: NSViewRepresentable {
             isUpdatingFromDelegate = false
             scheduleSyntaxHighlighting()
             updateActiveStatementHighlight()
+
+            if suppressNextAutoCompletion {
+                suppressNextAutoCompletion = false
+                dismissCompletionPopup()
+                return
+            }
+            refreshAutocompletePopup(manual: false)
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            dismissCompletionPopup()
         }
 
         private func scheduleSyntaxHighlighting() {
@@ -156,7 +184,9 @@ struct SQLEditorTextView: NSViewRepresentable {
             let range = textView.selectedRange()
             parent.cursorOffset = range.location
             updateActiveStatementHighlight()
+
             if range.length > 0 {
+                dismissCompletionPopup()
                 let nsText = textView.string as NSString
                 if range.location + range.length <= nsText.length {
                     parent.selectedText = nsText.substring(with: range)
@@ -164,6 +194,126 @@ struct SQLEditorTextView: NSViewRepresentable {
                 }
             }
             parent.selectedText = ""
+
+            if completionController.isVisible {
+                if currentCompletionRange.location == NSNotFound ||
+                    range.location < currentCompletionRange.location ||
+                    range.location > currentCompletionRange.location + currentCompletionRange.length {
+                    dismissCompletionPopup()
+                }
+            }
+        }
+
+        func dismissCompletionPopup() {
+            currentCompletionRange = NSRange(location: NSNotFound, length: 0)
+            completionController.hide()
+        }
+
+        func refreshAutocompletePopup(manual: Bool) {
+            guard let textView else { return }
+            let sel = textView.selectedRange()
+            guard sel.length == 0 else {
+                dismissCompletionPopup()
+                return
+            }
+
+            let sql = textView.string
+            if SQLContextAnalyzer.isInsideCommentOrString(sql: sql, utf16CursorOffset: sel.location) {
+                dismissCompletionPopup()
+                return
+            }
+
+            let nsText = sql as NSString
+            guard sel.location <= nsText.length else {
+                dismissCompletionPopup()
+                return
+            }
+
+            var start = sel.location
+            while start > 0 {
+                let ch = nsText.character(at: start - 1)
+                guard let scalar = UnicodeScalar(ch),
+                      CharacterSet.alphanumerics.contains(scalar) || scalar == "_" else { break }
+                start -= 1
+            }
+
+            let tokenRange = NSRange(location: start, length: sel.location - start)
+            let partial = nsText.substring(with: tokenRange)
+            let charBeforeToken: unichar = (start > 0) ? nsText.character(at: start - 1) : 0
+            let isAfterDot = (charBeforeToken == 46) // '.'
+
+            if !manual && partial.isEmpty && !isAfterDot {
+                // Auto-trigger on space right after FROM / JOIN / UPDATE / INTO
+                let clause = SQLContextAnalyzer.detectClauseExpectation(
+                    sql: sql,
+                    utf16CursorOffset: sel.location,
+                    partialWord: ""
+                )
+                guard clause == .table && sel.location > 0 && nsText.character(at: sel.location - 1) == 32 else {
+                    dismissCompletionPopup()
+                    return
+                }
+            }
+
+            let candidates = SQLContextAnalyzer.rankedCandidates(
+                sql: sql,
+                utf16CursorOffset: sel.location,
+                partialWord: partial,
+                columnsByTable: parent.columnsByTable,
+                tableNames: parent.tableNames,
+                fallbackIdentifiers: parent.autocompleteIdentifiers,
+                keywords: Self.sqlKeywords,
+                includeTemplates: !isAfterDot
+            )
+
+            // Hide if the only completion exactly equals what was already fully typed.
+            if !manual, candidates.count == 1, candidates[0].label.caseInsensitiveCompare(partial) == .orderedSame, candidates[0].kind != .template {
+                dismissCompletionPopup()
+                return
+            }
+
+            guard !candidates.isEmpty else {
+                dismissCompletionPopup()
+                return
+            }
+
+            currentCompletionRange = tokenRange
+            completionController.show(
+                candidates: candidates,
+                atCharacterRange: tokenRange,
+                in: textView
+            )
+        }
+
+        func acceptSelectedCompletionIfVisible() -> Bool {
+            guard completionController.isVisible,
+                  let candidate = completionController.selectedCandidate else {
+                return false
+            }
+            acceptCompletionCandidate(candidate)
+            return true
+        }
+
+        private func acceptCompletionCandidate(_ candidate: SQLCompletionCandidate) {
+            guard let textView else { return }
+            let nsLen = (textView.string as NSString).length
+            let replaceRange: NSRange
+            if currentCompletionRange.location != NSNotFound &&
+                currentCompletionRange.location + currentCompletionRange.length <= nsLen {
+                replaceRange = currentCompletionRange
+            } else {
+                replaceRange = textView.selectedRange()
+            }
+
+            let insertStr = candidate.insertText
+            suppressNextAutoCompletion = true
+            if textView.shouldChangeText(in: replaceRange, replacementString: insertStr) {
+                textView.textStorage?.replaceCharacters(in: replaceRange, with: insertStr)
+                textView.didChangeText()
+                let newCursor = replaceRange.location + (insertStr as NSString).length
+                textView.setSelectedRange(NSRange(location: newCursor, length: 0))
+            }
+            dismissCompletionPopup()
         }
 
         func updateActiveStatementHighlight() {
@@ -255,14 +405,269 @@ struct SQLEditorTextView: NSViewRepresentable {
     }
 }
 
+// MARK: - Native Floating SQL Completion Panel
+
+@MainActor
+final class SQLCompletionPopupController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    var onAcceptCandidate: ((SQLCompletionCandidate) -> Void)?
+
+    private var panel: NSPanel?
+    private let scrollView = NSScrollView()
+    private let tableView = NSTableView()
+    private var candidates: [SQLCompletionCandidate] = []
+    private var clickMonitor: Any?
+
+    var isVisible: Bool {
+        panel?.isVisible ?? false
+    }
+
+    var selectedCandidate: SQLCompletionCandidate? {
+        let row = tableView.selectedRow
+        guard candidates.indices.contains(row) else { return candidates.first }
+        return candidates[row]
+    }
+
+    override init() {
+        super.init()
+        setupPanel()
+    }
+
+    private func setupPanel() {
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("completion"))
+        column.width = 336
+        tableView.addTableColumn(column)
+        tableView.headerView = nil
+        tableView.rowHeight = 24
+        tableView.intercellSpacing = NSSize(width: 0, height: 1)
+        tableView.backgroundColor = .clear
+        tableView.selectionHighlightStyle = .regular
+        tableView.style = .plain
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.target = self
+        tableView.action = #selector(handleRowClick)
+        tableView.doubleAction = #selector(handleRowClick)
+
+        scrollView.documentView = tableView
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+
+        let effectView = NSVisualEffectView()
+        effectView.material = .popover
+        effectView.state = .active
+        effectView.blendingMode = .behindWindow
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = 8
+        effectView.layer?.masksToBounds = true
+        effectView.layer?.borderWidth = 1
+        effectView.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.55).cgColor
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        effectView.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor, constant: 4),
+            scrollView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor, constant: -4),
+            scrollView.topAnchor.constraint(equalTo: effectView.topAnchor, constant: 4),
+            scrollView.bottomAnchor.constraint(equalTo: effectView.bottomAnchor, constant: -4)
+        ])
+
+        let p = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 350, height: 180),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.isFloatingPanel = true
+        p.becomesKeyOnlyIfNeeded = true
+        p.hasShadow = true
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.level = .popUpMenu
+        p.contentView = effectView
+        self.panel = p
+    }
+
+    func show(candidates: [SQLCompletionCandidate], atCharacterRange range: NSRange, in textView: NSTextView) {
+        guard let parentWindow = textView.window, let panel else { return }
+        self.candidates = candidates
+        tableView.reloadData()
+        if !candidates.isEmpty {
+            tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            tableView.scrollRowToVisible(0)
+        }
+
+        let visibleRows = min(candidates.count, 8)
+        let panelHeight = CGFloat(visibleRows) * 25 + 10
+        let panelWidth: CGFloat = 352
+
+        var actualRange = NSRange(location: range.location, length: 0)
+        let screenCaretRect = textView.firstRect(forCharacterRange: NSRange(location: range.location + range.length, length: 0), actualRange: &actualRange)
+
+        var originX = screenCaretRect.origin.x
+        var originY = screenCaretRect.origin.y - panelHeight - 4
+
+        if let screen = parentWindow.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            if originY < visible.minY {
+                originY = screenCaretRect.maxY + 4
+            }
+            if originX + panelWidth > visible.maxX {
+                originX = max(visible.minX, visible.maxX - panelWidth - 8)
+            }
+        }
+
+        panel.setFrame(NSRect(x: originX, y: originY, width: panelWidth, height: panelHeight), display: true)
+        if panel.parent !== parentWindow {
+            parentWindow.addChildWindow(panel, ordered: .above)
+        }
+        panel.orderFront(nil)
+        installClickMonitorIfNeeded(parentWindow: parentWindow)
+    }
+
+    func hide() {
+        removeClickMonitor()
+        guard let panel else { return }
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+        candidates = []
+    }
+
+    func moveSelection(delta: Int) {
+        guard !candidates.isEmpty else { return }
+        let current = tableView.selectedRow
+        let count = candidates.count
+        let next = current < 0 ? 0 : ((current + delta) % count + count) % count
+        tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
+        tableView.scrollRowToVisible(next)
+    }
+
+    @objc private func handleRowClick() {
+        let row = tableView.clickedRow >= 0 ? tableView.clickedRow : tableView.selectedRow
+        guard candidates.indices.contains(row) else { return }
+        onAcceptCandidate?(candidates[row])
+    }
+
+    private func installClickMonitorIfNeeded(parentWindow: NSWindow) {
+        guard clickMonitor == nil else { return }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, let panel = self.panel, panel.isVisible else { return event }
+            if event.window !== panel {
+                self.hide()
+            }
+            return event
+        }
+    }
+
+    private func removeClickMonitor() {
+        if let clickMonitor {
+            NSEvent.removeMonitor(clickMonitor)
+            self.clickMonitor = nil
+        }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        candidates.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard candidates.indices.contains(row) else { return nil }
+        let item = candidates[row]
+
+        let cellID = NSUserInterfaceItemIdentifier("SQLCompletionCell")
+        let container: NSTableCellView
+        if let reused = tableView.makeView(withIdentifier: cellID, owner: self) as? NSTableCellView {
+            container = reused
+        } else {
+            container = NSTableCellView()
+            container.identifier = cellID
+
+            let badge = NSTextField(labelWithString: "")
+            badge.tag = 1
+            badge.alignment = .center
+            badge.font = .monospacedSystemFont(ofSize: 10, weight: .bold)
+            badge.wantsLayer = true
+            badge.layer?.cornerRadius = 4
+            badge.layer?.masksToBounds = true
+            badge.translatesAutoresizingMaskIntoConstraints = false
+
+            let title = NSTextField(labelWithString: "")
+            title.tag = 2
+            title.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
+            title.lineBreakMode = .byTruncatingTail
+            title.translatesAutoresizingMaskIntoConstraints = false
+
+            let detail = NSTextField(labelWithString: "")
+            detail.tag = 3
+            detail.font = .systemFont(ofSize: 11)
+            detail.textColor = .secondaryLabelColor
+            detail.alignment = .right
+            detail.lineBreakMode = .byTruncatingTail
+            detail.translatesAutoresizingMaskIntoConstraints = false
+
+            container.addSubview(badge)
+            container.addSubview(title)
+            container.addSubview(detail)
+
+            NSLayoutConstraint.activate([
+                badge.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
+                badge.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                badge.widthAnchor.constraint(equalToConstant: 18),
+                badge.heightAnchor.constraint(equalToConstant: 16),
+
+                title.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 8),
+                title.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                title.trailingAnchor.constraint(lessThanOrEqualTo: detail.leadingAnchor, constant: -8),
+
+                detail.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+                detail.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                detail.widthAnchor.constraint(lessThanOrEqualToConstant: 140)
+            ])
+        }
+
+        if let badge = container.viewWithTag(1) as? NSTextField {
+            badge.stringValue = item.kind.badgeLetter
+            let color: NSColor
+            switch item.kind {
+            case .column: color = .systemBlue
+            case .table: color = .systemPurple
+            case .keyword: color = .systemOrange
+            case .function: color = .systemGreen
+            case .template: color = .systemTeal
+            }
+            badge.textColor = color
+            badge.layer?.backgroundColor = color.withAlphaComponent(0.16).cgColor
+        }
+        if let title = container.viewWithTag(2) as? NSTextField {
+            title.stringValue = item.label
+        }
+        if let detail = container.viewWithTag(3) as? NSTextField {
+            detail.stringValue = item.detail
+        }
+
+        return container
+    }
+}
+
 final class ShortcutAwareSQLTextView: NSTextView {
+    weak var coordinator: SQLEditorTextView.Coordinator?
     var onRunCurrentShortcut: (() -> Void)?
     var onRunAllShortcut: (() -> Void)?
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            coordinator?.dismissCompletionPopup()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let isEnter = (event.keyCode == 36 || event.keyCode == 76)
+
         if isEnter && flags.contains(.command) {
+            coordinator?.dismissCompletionPopup()
             if flags.contains(.shift) {
                 onRunAllShortcut?()
             } else {
@@ -271,8 +676,36 @@ final class ShortcutAwareSQLTextView: NSTextView {
             return
         }
 
+        // Ctrl+Space or Option+Esc manually triggers autocomplete popup
+        if (event.keyCode == 49 && flags.contains(.control)) || (event.keyCode == 53 && flags.contains(.option)) {
+            coordinator?.refreshAutocompletePopup(manual: true)
+            return
+        }
+
+        // Completion popup navigation when visible
+        if let coordinator, coordinator.completionController.isVisible {
+            if event.keyCode == 125 { // Down arrow
+                coordinator.completionController.moveSelection(delta: 1)
+                return
+            }
+            if event.keyCode == 126 { // Up arrow
+                coordinator.completionController.moveSelection(delta: -1)
+                return
+            }
+            if event.keyCode == 53 { // Escape
+                coordinator.dismissCompletionPopup()
+                return
+            }
+            if (isEnter && flags.isEmpty) || (event.keyCode == 48 && flags.isEmpty) {
+                if coordinator.acceptSelectedCompletionIfVisible() {
+                    return
+                }
+            }
+        }
+
         // Cmd+/ toggles "-- " SQL line comments on selected lines (keyCode 44 is '/').
         if event.keyCode == 44 && flags.contains(.command) {
+            coordinator?.dismissCompletionPopup()
             toggleLineComments()
             return
         }

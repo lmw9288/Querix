@@ -77,6 +77,7 @@ struct SQLConsoleView: View {
                         cursorOffset: $cursorOffset,
                         autocompleteIdentifiers: appState.allKnownIdentifiers,
                         columnsByTable: appState.cachedColumnsByTable,
+                        tableNames: appState.objects.filter { $0.kind == .table || $0.kind == .view }.map(\.name),
                         fontSize: CGFloat(appState.editorFontSize),
                         findTriggerToken: findTriggerToken,
                         onRunCurrent: {
