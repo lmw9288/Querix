@@ -23,6 +23,14 @@ struct TableMetadataListView: View {
         case tables = "Tables"
         case views = "Views"
         var id: String { rawValue }
+
+        func title(for language: AppLanguage) -> String {
+            switch self {
+            case .all: return language.t("全部", "All")
+            case .tables: return language.t("数据表", "Tables")
+            case .views: return language.t("视图", "Views")
+            }
+        }
     }
 
     struct MetadataRow: Identifiable {
@@ -50,29 +58,31 @@ struct TableMetadataListView: View {
             if filteredRows.isEmpty {
                 ContentUnavailableView {
                     Label(
-                        searchText.isEmpty ? "No Tables Found" : "No Matching Tables",
+                        searchText.isEmpty ? appState.t("未找到数据表", "No Tables Found") : appState.t("没有匹配的数据表", "No Matching Tables"),
                         systemImage: "list.bullet.below.rectangle"
                     )
                 } description: {
-                    Text(searchText.isEmpty ? "Refresh metadata or mount a database from the sidebar." : "Try clearing your search or kind filter.")
+                    Text(searchText.isEmpty
+                         ? appState.t("请刷新元数据或在侧边栏挂载数据库。", "Refresh metadata or mount a database from the sidebar.")
+                         : appState.t("尝试清空搜索关键词或切换类型筛选。", "Try clearing your search or kind filter."))
                 } actions: {
                     if !searchText.isEmpty {
-                        Button("Clear Filter") { searchText = "" }
+                        Button(appState.t("清除筛选", "Clear Filter")) { searchText = "" }
                     } else {
-                        Button("Refresh Metadata") { refresh() }
+                        Button(appState.t("刷新元数据", "Refresh Metadata")) { refresh() }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Table(sortedRows, selection: $selectedRowID, sortOrder: $sortOrder) {
-                    TableColumn("Database", value: \.sortDatabase) { row in
+                    TableColumn(appState.t("数据库", "Database"), value: \.sortDatabase) { row in
                         Text(row.item.database ?? row.item.schema ?? "main")
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
                     .width(min: 80, ideal: 115)
 
-                    TableColumn("Table Name", value: \.sortName) { row in
+                    TableColumn(appState.t("表名", "Table Name"), value: \.sortName) { row in
                         HStack(spacing: 6) {
                             Image(systemName: row.item.kind == .view ? "eye" : "tablecells")
                                 .font(.caption)
@@ -84,7 +94,7 @@ struct TableMetadataListView: View {
                     }
                     .width(min: 150, ideal: 220)
 
-                    TableColumn("Type", value: \.sortKind) { row in
+                    TableColumn(appState.t("类型", "Type"), value: \.sortKind) { row in
                         Text(row.item.kind == .view ? "VIEW" : "TABLE")
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .padding(.horizontal, 6)
@@ -95,42 +105,42 @@ struct TableMetadataListView: View {
                     }
                     .width(min: 62, ideal: 72)
 
-                    TableColumn("Engine", value: \.sortEngine) { row in
+                    TableColumn(appState.t("引擎", "Engine"), value: \.sortEngine) { row in
                         Text(row.item.engine ?? "—")
                             .font(.callout)
                             .foregroundStyle(row.item.engine == nil ? .tertiary : .primary)
                     }
                     .width(min: 70, ideal: 90)
 
-                    TableColumn("Cols", value: \.sortColumns) { row in
+                    TableColumn(appState.t("列数", "Cols"), value: \.sortColumns) { row in
                         Text(row.item.columnCount.map(String.init) ?? "—")
                             .font(.system(.callout, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                     .width(min: 50, ideal: 60)
 
-                    TableColumn("Rows (Est.)", value: \.sortRows) { row in
+                    TableColumn(appState.t("估算行数", "Rows (Est.)"), value: \.sortRows) { row in
                         Text(row.item.rowCountEstimate.map(formatInteger) ?? "—")
                             .font(.system(.callout, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                     .width(min: 85, ideal: 105)
 
-                    TableColumn("Data Size", value: \.sortDataBytes) { row in
+                    TableColumn(appState.t("数据大小", "Data Size"), value: \.sortDataBytes) { row in
                         Text(row.item.dataBytes.map(formatBytes) ?? "—")
                             .font(.system(.callout, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                     .width(min: 80, ideal: 95)
 
-                    TableColumn("Total Size", value: \.sortTotalBytes) { row in
+                    TableColumn(appState.t("总大小", "Total Size"), value: \.sortTotalBytes) { row in
                         Text(row.item.totalBytes.map(formatBytes) ?? "—")
                             .font(.system(.callout, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                     .width(min: 80, ideal: 100)
 
-                    TableColumn("Comment", value: \.sortComment) { row in
+                    TableColumn(appState.t("注释", "Comment"), value: \.sortComment) { row in
                         Text(row.item.comment ?? "")
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -175,12 +185,15 @@ struct TableMetadataListView: View {
 
     private var headerBar: some View {
         HStack(spacing: 10) {
-            Label(database.map { "\($0) — Table Metadata" } ?? "Table Metadata Overview", systemImage: "list.bullet.below.rectangle")
-                .font(.headline)
+            Label(
+                database.map { appState.t("\($0) — 数据表概览", "\($0) — Table Metadata") } ?? appState.t("数据表元数据概览", "Table Metadata Overview"),
+                systemImage: "list.bullet.below.rectangle"
+            )
+            .font(.headline)
 
             if database == nil && appState.activeDatabases.count > 1 {
-                Picker("Database", selection: $selectedDBFilter) {
-                    Text("All Mounted DBs (\(appState.activeDatabases.count))").tag("__all__")
+                Picker(appState.t("数据库", "Database"), selection: $selectedDBFilter) {
+                    Text(appState.t("全部已挂载库 (\(appState.activeDatabases.count))", "All Mounted DBs (\(appState.activeDatabases.count))")).tag("__all__")
                     ForEach(appState.activeDatabases, id: \.self) { db in
                         Text(db).tag(db)
                     }
@@ -189,9 +202,9 @@ struct TableMetadataListView: View {
                 .frame(maxWidth: 200)
             }
 
-            Picker("Kind", selection: $kindFilter) {
+            Picker(appState.t("类型", "Kind"), selection: $kindFilter) {
                 ForEach(KindFilter.allCases) { kind in
-                    Text(kind.rawValue).tag(kind)
+                    Text(kind.title(for: appState.language)).tag(kind)
                 }
             }
             .pickerStyle(.segmented)
@@ -200,7 +213,7 @@ struct TableMetadataListView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("Search tables, engine, comment (⌘F)...", text: $searchText)
+                TextField(appState.t("搜索表名、引擎、注释 (⌘F)...", "Search tables, engine, comment (⌘F)..."), text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.callout)
                     .focused($isSearchFocused)
@@ -225,10 +238,10 @@ struct TableMetadataListView: View {
             Button {
                 copyCSVToClipboard()
             } label: {
-                Label("Copy CSV", systemImage: "doc.on.doc")
+                Label(appState.t("复制 CSV", "Copy CSV"), systemImage: "doc.on.doc")
             }
             .disabled(sortedRows.isEmpty)
-            .help("Copy table metadata list as CSV")
+            .help(appState.t("复制表元数据列表为 CSV", "Copy table metadata list as CSV"))
 
             Button {
                 refresh()
@@ -237,12 +250,12 @@ struct TableMetadataListView: View {
                     ProgressView()
                         .controlSize(.small)
                 } else {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                    Label(appState.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
                 }
             }
             .disabled(isRefreshing)
             .keyboardShortcut("r", modifiers: .command)
-            .help("Refresh Table Metadata (⌘R)")
+            .help(appState.t("刷新表元数据 (⌘R)", "Refresh Table Metadata (⌘R)"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -257,14 +270,14 @@ struct TableMetadataListView: View {
         let totalBytes = items.compactMap(\.totalBytes).reduce(0, +)
 
         return HStack(spacing: 16) {
-            statBadge("Tables", value: "\(tableCount)", icon: "tablecells", tint: .blue)
-            statBadge("Views", value: "\(viewCount)", icon: "eye", tint: .orange)
-            statBadge("Est. Rows", value: formatInteger(totalRows), icon: "number", tint: .secondary)
+            statBadge(appState.t("数据表", "Tables"), value: "\(tableCount)", icon: "tablecells", tint: .blue)
+            statBadge(appState.t("视图", "Views"), value: "\(viewCount)", icon: "eye", tint: .orange)
+            statBadge(appState.t("估算总行数", "Est. Rows"), value: formatInteger(totalRows), icon: "number", tint: .secondary)
             if totalBytes > 0 {
-                statBadge("Total Size", value: formatBytes(totalBytes), icon: "internaldrive", tint: .secondary)
+                statBadge(appState.t("总占用", "Total Size"), value: formatBytes(totalBytes), icon: "internaldrive", tint: .secondary)
             }
             Spacer()
-            Text("Double-click any row to browse data")
+            Text(appState.t("双击任意行可浏览数据", "Double-click any row to browse data"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -309,22 +322,22 @@ struct TableMetadataListView: View {
                 }
                 HStack(spacing: 14) {
                     if let data = item.dataBytes {
-                        Text("Data: \(formatBytes(data))")
+                        Text(appState.t("数据: \(formatBytes(data))", "Data: \(formatBytes(data))"))
                     }
                     if let idx = item.indexBytes {
-                        Text("Index: \(formatBytes(idx))")
+                        Text(appState.t("索引: \(formatBytes(idx))", "Index: \(formatBytes(idx))"))
                     }
                     if let autoInc = item.autoIncrement {
-                        Text("Auto-Inc: \(formatInteger(autoInc))")
+                        Text(appState.t("自增: \(formatInteger(autoInc))", "Auto-Inc: \(formatInteger(autoInc))"))
                     }
                     if let created = item.createdAt {
-                        Text("Created: \(created)")
+                        Text(appState.t("创建: \(created)", "Created: \(created)"))
                     }
                     if let updated = item.updatedAt {
-                        Text("Updated: \(updated)")
+                        Text(appState.t("更新: \(updated)", "Updated: \(updated)"))
                     }
                     if let comment = item.comment {
-                        Text("Comment: \(comment)")
+                        Text(appState.t("注释: \(comment)", "Comment: \(comment)"))
                             .lineLimit(1)
                     }
                 }
@@ -335,18 +348,18 @@ struct TableMetadataListView: View {
             Spacer()
 
             HStack(spacing: 8) {
-                Button("Open Data") {
+                Button(appState.t("打开数据", "Open Data")) {
                     appState.openTableData(item.name, database: item.database)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
 
-                Button("Structure & DDL") {
+                Button(appState.t("结构与 DDL", "Structure & DDL")) {
                     appState.openTableStructure(item.name, database: item.database)
                 }
                 .controlSize(.small)
 
-                Button("SELECT Query") {
+                Button(appState.t("SELECT 查询", "SELECT Query")) {
                     openSelectQuery(for: item)
                 }
                 .controlSize(.small)
@@ -359,17 +372,17 @@ struct TableMetadataListView: View {
 
     @ViewBuilder
     private func rowContextMenu(_ item: TableMetadataSummary) -> some View {
-        Button("Open Data") {
+        Button(appState.t("打开数据", "Open Data")) {
             appState.openTableData(item.name, database: item.database)
         }
-        Button("View Structure & DDL") {
+        Button(appState.t("查看结构与 DDL", "View Structure & DDL")) {
             appState.openTableStructure(item.name, database: item.database)
         }
-        Button("New SELECT Query") {
+        Button(appState.t("新建 SELECT 查询", "New SELECT Query")) {
             openSelectQuery(for: item)
         }
         Divider()
-        Button("Copy Table Name") {
+        Button(appState.t("复制表名", "Copy Table Name")) {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(item.name, forType: .string)
         }
@@ -473,6 +486,6 @@ struct TableMetadataListView: View {
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
-        appState.statusMessage = "Copied \(sortedRows.count) table metadata rows as CSV"
+        appState.statusMessage = appState.t("已复制 \(sortedRows.count) 条表元数据为 CSV", "Copied \(sortedRows.count) table metadata rows as CSV")
     }
 }

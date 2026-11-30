@@ -37,22 +37,22 @@ enum WorkspaceTabKind: Hashable, Identifiable {
         }
     }
 
-    func displayTitle(showDatabasePrefix: Bool) -> String {
+    func displayTitle(showDatabasePrefix: Bool, language: AppLanguage = .zhHans) -> String {
         switch self {
         case .tableMetadata(_, let db):
             if let db {
-                return showDatabasePrefix ? "Tables: \(db)" : "Tables (\(db))"
+                return showDatabasePrefix ? (language.t("表清单: \(db)", "Tables: \(db)")) : (language.t("表清单 (\(db))", "Tables (\(db))"))
             }
-            return "All Tables"
+            return language.t("全部表元数据", "All Tables")
         case .tableData(_, let db, let tableName):
             return (showDatabasePrefix && db != nil) ? "\(db!).\(tableName)" : tableName
         case .tableStructure(_, let db, let tableName):
             let prefix = (showDatabasePrefix && db != nil) ? "\(db!)." : ""
-            return "\(prefix)\(tableName) (Schema)"
+            return "\(prefix)\(tableName) (\(language.t("结构", "Schema")))"
         case .sqlConsole(_, let db, let title):
             return (showDatabasePrefix && db != nil) ? "\(title) [\(db!)]" : title
         case .erDiagram(_, let db):
-            return (showDatabasePrefix && db != nil) ? "ER: \(db!)" : "ER Diagram"
+            return (showDatabasePrefix && db != nil) ? "ER: \(db!)" : language.t("ER 关系图", "ER Diagram")
         }
     }
 
@@ -116,6 +116,7 @@ final class AppState {
     var pendingChangeCountsByTab: [UUID: Int] = [:]
 
     var sidebarSearchText: String = ""
+    var language: AppLanguage = AppLanguage.loadPersisted()
     var isConnecting: Bool = false
     var isLoadingSchema: Bool = false
     var statusMessage: String?
@@ -157,6 +158,15 @@ final class AppState {
 
     var isReadOnlyEffective: Bool {
         activeProfile?.isReadOnly ?? false
+    }
+
+    func t(_ zh: String, _ en: String) -> String {
+        language.t(zh, en)
+    }
+
+    func setLanguage(_ newLanguage: AppLanguage) {
+        language = newLanguage
+        AppLanguage.persist(newLanguage)
     }
 
     var filteredTables: [DatabaseObjectSummary] {

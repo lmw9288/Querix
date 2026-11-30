@@ -13,11 +13,13 @@ struct AIAgentView: View {
     @State private var expandedStepDetails: Set<UUID> = []
     @State private var editingProposalSQL: [UUID: String] = [:]
 
-    private let quickPrompts: [String] = [
-        "梳理当前数据库核心表与业务关系",
-        "统计各表数据量并检查是否有异常或空表",
-        "诊断当前 SQL 报错或优化慢查询执行计划"
-    ]
+    private var quickPrompts: [String] {
+        [
+            appState.t("梳理当前数据库核心表与业务关系", "Summarize core tables and business relationships"),
+            appState.t("统计各表数据量并检查是否有异常或空表", "Count rows across tables and check for anomalies or empty tables"),
+            appState.t("诊断当前 SQL 报错或优化慢查询执行计划", "Diagnose SQL errors or optimize slow EXPLAIN plans")
+        ]
+    }
 
     var body: some View {
         @Bindable var state = appState
@@ -43,11 +45,11 @@ struct AIAgentView: View {
     private func headerBar(state: Bindable<AppState>) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Label("AI Agent", systemImage: "sparkles")
+                Label(appState.t("AI 智能体", "AI Agent"), systemImage: "sparkles")
                     .font(.headline)
 
                 Menu {
-                    Section("Active Model") {
+                    Section(appState.t("当前模型", "Active Model")) {
                         ForEach(appState.aiConfig.profiles) { prof in
                             Button {
                                 Task { await appState.selectAIModelProfile(prof.id) }
@@ -62,7 +64,7 @@ struct AIAgentView: View {
                         }
                     }
                     Divider()
-                    Button("Manage / Add Custom Model...") {
+                    Button(appState.t("管理 / 添加自定义模型...", "Manage / Add Custom Model...")) {
                         showSettingsSheet = true
                     }
                 } label: {
@@ -80,7 +82,7 @@ struct AIAgentView: View {
                     .clipShape(Capsule())
                 }
                 .menuStyle(.borderlessButton)
-                .help("Switch Model or Add Custom Endpoint")
+                .help(appState.t("切换模型或配置自定义接口", "Switch Model or Add Custom Endpoint"))
 
                 Spacer()
 
@@ -90,7 +92,7 @@ struct AIAgentView: View {
                     Image(systemName: "square.and.pencil")
                 }
                 .buttonStyle(.borderless)
-                .help("New Agent Conversation")
+                .help(appState.t("新建智能体对话", "New Agent Conversation"))
 
                 Button {
                     showSettingsSheet = true
@@ -98,7 +100,7 @@ struct AIAgentView: View {
                     Image(systemName: "gearshape")
                 }
                 .buttonStyle(.borderless)
-                .help("Configure AI Endpoint & Model")
+                .help(appState.t("配置 AI 接口与模型", "Configure AI Endpoint & Model"))
 
                 Button {
                     appState.showAIAgentPanel = false
@@ -106,21 +108,21 @@ struct AIAgentView: View {
                     Image(systemName: "xmark")
                 }
                 .buttonStyle(.borderless)
-                .help("Hide AI Agent (⌘I)")
+                .help(appState.t("隐藏 AI 智能体 (⌘I)", "Hide AI Agent (⌘I)"))
             }
 
             HStack(spacing: 6) {
-                Picker("Mode", selection: state.agentMode) {
+                Picker(appState.t("执行模式", "Mode"), selection: state.agentMode) {
                     ForEach(AgentExecutionMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
+                        Text(appState.language.localizedMode(mode)).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
                 .controlSize(.small)
-                .help(appState.agentMode.subtitle)
+                .help(appState.language.localizedModeSubtitle(appState.agentMode))
             }
 
-            Text(appState.agentMode.subtitle)
+            Text(appState.language.localizedModeSubtitle(appState.agentMode))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -160,15 +162,15 @@ struct AIAgentView: View {
 
     private var emptyWelcomeState: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Autonomous Database Agent")
+            Text(appState.t("自主数据库 AI 智能体", "Autonomous Database Agent"))
                 .font(.subheadline.weight(.semibold))
-            Text("Can inspect tables, describe schemas, execute verified read-only queries, analyze EXPLAIN plans, and propose write SQL for your approval.")
+            Text(appState.t("可自主查看库表结构、运行只读 SQL 核查数据、分析 EXPLAIN 执行计划，并生成写操作 SQL 供你审批执行。", "Can inspect tables, describe schemas, execute verified read-only queries, analyze EXPLAIN plans, and propose write SQL for your approval."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             Divider().padding(.vertical, 2)
 
-            Text("Quick Prompts")
+            Text(appState.t("快捷提问", "Quick Prompts"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
@@ -252,11 +254,11 @@ struct AIAgentView: View {
                         Button {
                             appState.openNewSQLConsole(
                                 database: appState.activeDatabases.first,
-                                initialTitle: "Agent Query",
+                                initialTitle: appState.t("Agent 查询", "Agent Query"),
                                 initialSQL: sql
                             )
                         } label: {
-                            Label("Open in SQL Console", systemImage: "terminal")
+                            Label(appState.t("在 SQL 控制台打开", "Open in SQL Console"), systemImage: "terminal")
                                 .font(.caption)
                         }
                         .buttonStyle(.bordered)
@@ -265,9 +267,9 @@ struct AIAgentView: View {
                         Button {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(sql, forType: .string)
-                            appState.statusMessage = "Copied Agent SQL"
+                            appState.statusMessage = appState.t("已复制 Agent 生成的 SQL", "Copied Agent SQL")
                         } label: {
-                            Label("Copy SQL", systemImage: "doc.on.doc")
+                            Label(appState.t("复制 SQL", "Copy SQL"), systemImage: "doc.on.doc")
                                 .font(.caption)
                         }
                         .buttonStyle(.bordered)
@@ -296,7 +298,7 @@ struct AIAgentView: View {
                         .font(.system(size: 9, weight: .bold))
                     Image(systemName: "wrench.and.screwdriver")
                         .font(.caption2)
-                    Text("\(steps.count) tool step(s) · \(String(format: "%.0f ms", totalMs))")
+                    Text(appState.t("已执行 \(steps.count) 步工具调用 · \(String(format: "%.0f ms", totalMs))", "\(steps.count) tool step(s) · \(String(format: "%.0f ms", totalMs))"))
                         .font(.caption.weight(.medium))
                     Spacer()
                 }
@@ -370,15 +372,15 @@ struct AIAgentView: View {
     private func inlineResultPreview(_ result: QueryResult) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Result Preview (\(result.rows.count) rows)")
+                Text(appState.t("结果预览（\(result.rows.count) 行）", "Result Preview (\(result.rows.count) rows)"))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
                 if !result.executedSQL.isEmpty {
-                    Button("Open Query") {
+                    Button(appState.t("打开查询", "Open Query")) {
                         appState.openNewSQLConsole(
                             database: appState.activeDatabases.first,
-                            initialTitle: "Agent Result",
+                            initialTitle: appState.t("Agent 结果", "Agent Result"),
                             initialSQL: result.executedSQL
                         )
                     }
@@ -435,7 +437,7 @@ struct AIAgentView: View {
             HStack(spacing: 6) {
                 Image(systemName: "shield.lefthalf.filled")
                     .foregroundStyle(proposal.isDestructive ? .red : .orange)
-                Text("Proposed Write SQL")
+                Text(appState.t("待审批写操作 SQL", "Proposed Write SQL"))
                     .font(.caption.weight(.bold))
                 Spacer()
                 Text(proposal.riskLabel)
@@ -471,12 +473,12 @@ struct AIAgentView: View {
             switch proposal.status {
             case .pending:
                 if appState.isReadOnlyEffective {
-                    Text("Read-Only lock is active on this connection. Unlock to execute.")
+                    Text(appState.t("当前连接处于只读锁定状态，请先解锁再执行。", "Read-Only lock is active on this connection. Unlock to execute."))
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
                 HStack(spacing: 8) {
-                    Button("Approve & Execute") {
+                    Button(appState.t("批准并执行", "Approve & Execute")) {
                         let sql = editingProposalSQL[proposal.id] ?? proposal.sql
                         Task {
                             await appState.approveMutationProposal(
@@ -491,10 +493,10 @@ struct AIAgentView: View {
                     .controlSize(.small)
                     .disabled(appState.isReadOnlyEffective)
 
-                    Button("Open in SQL") {
+                    Button(appState.t("在控制台打开", "Open in SQL")) {
                         appState.openNewSQLConsole(
                             database: proposal.database ?? appState.activeDatabases.first,
-                            initialTitle: "Proposed SQL",
+                            initialTitle: appState.t("待审批 SQL", "Proposed SQL"),
                             initialSQL: editingProposalSQL[proposal.id] ?? proposal.sql
                         )
                     }
@@ -502,17 +504,17 @@ struct AIAgentView: View {
 
                     Spacer()
 
-                    Button("Reject") {
+                    Button(appState.t("拒绝", "Reject")) {
                         appState.rejectMutationProposal(messageID: messageID, proposalID: proposal.id)
                     }
                     .controlSize(.small)
                 }
             case .executed(let rows):
-                Label("Executed (\(rows) affected row(s))", systemImage: "checkmark.circle.fill")
+                Label(appState.t("已执行（影响 \(rows) 行）", "Executed (\(rows) affected row(s))"), systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.green)
             case .rejected:
-                Label("Rejected by user", systemImage: "xmark.circle")
+                Label(appState.t("已被用户拒绝", "Rejected by user"), systemImage: "xmark.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             case .failed(let err):
@@ -535,17 +537,17 @@ struct AIAgentView: View {
             ProgressView()
                 .controlSize(.small)
             VStack(alignment: .leading, spacing: 2) {
-                Text(appState.agentCurrentStepText ?? "Running agent...")
+                Text(appState.agentCurrentStepText ?? appState.t("Agent 正在思考执行...", "Running agent..."))
                     .font(.caption)
                     .lineLimit(1)
                 if !appState.agentLiveSteps.isEmpty {
-                    Text("\(appState.agentLiveSteps.count) step(s) completed")
+                    Text(appState.t("已完成 \(appState.agentLiveSteps.count) 步", "\(appState.agentLiveSteps.count) step(s) completed"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
             }
             Spacer()
-            Button("Stop") {
+            Button(appState.t("停止", "Stop")) {
                 appState.stopAgentRun()
             }
             .buttonStyle(.bordered)
@@ -561,7 +563,7 @@ struct AIAgentView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Toggle(isOn: $includeTabContext) {
-                    Label("Attach Active Tab Context", systemImage: "paperclip")
+                    Label(appState.t("附带当前标签页上下文", "Attach Active Tab Context"), systemImage: "paperclip")
                         .font(.caption2)
                 }
                 .toggleStyle(.checkbox)
@@ -569,7 +571,7 @@ struct AIAgentView: View {
             }
 
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask AI Agent to inspect schema, query, diagnose, or propose SQL...", text: $inputText, axis: .vertical)
+                TextField(appState.t("向 AI Agent 提问，例如查看结构、查询、诊断或生成 SQL...", "Ask AI Agent to inspect schema, query, diagnose, or propose SQL..."), text: $inputText, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(2...5)
                     .onSubmit {

@@ -14,10 +14,10 @@ struct WorkspaceView: View {
                 if let profile = appState.activeProfile, profile.environment == .production {
                     HStack(spacing: 8) {
                         Image(systemName: "shield.lefthalf.filled")
-                        Text("PRODUCTION ENVIRONMENT — \(profile.name)")
+                        Text(appState.t("生产环境 — \(profile.name)", "PRODUCTION ENVIRONMENT — \(profile.name)"))
                             .font(.caption.weight(.bold))
                         Spacer()
-                        Text(profile.isReadOnly ? "Read-Only Locked" : "Read-Write Active")
+                        Text(profile.isReadOnly ? appState.t("只读已锁定", "Read-Only Locked") : appState.t("可读写模式", "Read-Write Active"))
                             .font(.caption)
                     }
                     .padding(.horizontal, 12)
@@ -34,7 +34,7 @@ struct WorkspaceView: View {
                         Text(errorMessage)
                             .font(.callout)
                         Spacer()
-                        Button("Dismiss") {
+                        Button(appState.t("忽略", "Dismiss")) {
                             appState.errorMessage = nil
                         }
                         .buttonStyle(.borderless)
@@ -71,16 +71,34 @@ struct WorkspaceView: View {
                     appState.editingProfile = nil
                     appState.showConnectionSheet = true
                 } label: {
-                    Label("New Connection", systemImage: "plus.circle")
+                    Label(appState.t("新建连接", "New Connection"), systemImage: "plus.circle")
                 }
-                .help("New Connection")
+                .help(appState.t("新建连接", "New Connection"))
 
                 Button {
                     appState.showLogViewerSheet = true
                 } label: {
-                    Label("Logs", systemImage: "doc.text.magnifyingglass")
+                    Label(appState.t("日志", "Logs"), systemImage: "doc.text.magnifyingglass")
                 }
-                .help("View Application Logs")
+                .help(appState.t("查看应用日志", "View Application Logs"))
+
+                Menu {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Button {
+                            appState.setLanguage(lang)
+                        } label: {
+                            HStack {
+                                Text(lang.displayName)
+                                if appState.language == lang {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label(appState.language == .zhHans ? "中文" : "EN", systemImage: "globe")
+                }
+                .help(appState.t("切换界面语言", "Switch Language"))
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
@@ -89,38 +107,38 @@ struct WorkspaceView: View {
                         Task { await appState.toggleReadOnlyForActiveConnection() }
                     } label: {
                         Label(
-                            profile.isReadOnly ? "Read-Only" : "Read-Write",
+                            profile.isReadOnly ? appState.t("只读锁", "Read-Only") : appState.t("可读写", "Read-Write"),
                             systemImage: profile.isReadOnly ? "lock.fill" : "lock.open"
                         )
                     }
                     .tint(profile.isReadOnly ? .orange : .secondary)
-                    .help("Toggle Read-Only Lock")
+                    .help(appState.t("切换只读锁", "Toggle Read-Only Lock"))
 
                     Button {
                         appState.showQuickOpenPalette = true
                     } label: {
-                        Label("Quick Open", systemImage: "magnifyingglass")
+                        Label(appState.t("快速跳转", "Quick Open"), systemImage: "magnifyingglass")
                     }
-                    .help("Quick Jump to Table or Command (⌘P)")
+                    .help(appState.t("快速跳转到表或命令 (⌘P)", "Quick Jump to Table or Command (⌘P)"))
 
                     Button {
                         appState.openTableMetadataList()
                     } label: {
-                        Label("Tables Metadata", systemImage: "list.bullet.below.rectangle")
+                        Label(appState.t("表元数据", "Tables Metadata"), systemImage: "list.bullet.below.rectangle")
                     }
-                    .help("Open Database Table Metadata List")
+                    .help(appState.t("打开表元数据列表", "Open Database Table Metadata List"))
 
                     Button {
                         appState.openERDiagram()
                     } label: {
-                        Label("ER Diagram", systemImage: "point.3.connected.trianglepath.dotted")
+                        Label(appState.t("ER 图", "ER Diagram"), systemImage: "point.3.connected.trianglepath.dotted")
                     }
-                    .help("Open Entity-Relationship Diagram")
+                    .help(appState.t("打开 ER 关系图", "Open Entity-Relationship Diagram"))
 
                     Button {
                         appState.openNewSQLConsole()
                     } label: {
-                        Label("New SQL Tab", systemImage: "terminal")
+                        Label(appState.t("新建 SQL", "New SQL Tab"), systemImage: "terminal")
                     }
                     .keyboardShortcut("t", modifiers: .command)
 
@@ -130,20 +148,20 @@ struct WorkspaceView: View {
                         Label("AI Agent", systemImage: "sparkles")
                     }
                     .tint(appState.showAIAgentPanel ? .accentColor : .secondary)
-                    .help("Toggle Autonomous AI Agent Panel (⌘I)")
+                    .help(appState.t("显示/隐藏 AI Agent 面板 (⌘I)", "Toggle Autonomous AI Agent Panel (⌘I)"))
 
                     Button {
                         appState.editingProfile = profile
                         appState.showConnectionSheet = true
                     } label: {
-                        Label("Edit Connection", systemImage: "slider.horizontal.3")
+                        Label(appState.t("编辑连接", "Edit Connection"), systemImage: "slider.horizontal.3")
                     }
-                    .help("Edit Active Connection & Mounted Databases")
+                    .help(appState.t("编辑当前连接与挂载库", "Edit Active Connection & Mounted Databases"))
 
                     Button {
                         Task { await appState.disconnect() }
                     } label: {
-                        Label("Disconnect", systemImage: "eject")
+                        Label(appState.t("断开", "Disconnect"), systemImage: "eject")
                     }
                 }
             }
@@ -158,17 +176,17 @@ struct WorkspaceView: View {
             QuickOpenPalette()
         }
         .alert(
-            "Confirm Dangerous SQL",
+            appState.t("确认执行高风险 SQL", "Confirm Dangerous SQL"),
             isPresented: Binding(
                 get: { appState.dangerPrompt != nil },
                 set: { if !$0 { appState.dangerPrompt = nil } }
             ),
             presenting: appState.dangerPrompt
         ) { prompt in
-            Button("Cancel", role: .cancel) {
+            Button(appState.t("取消", "Cancel"), role: .cancel) {
                 appState.dangerPrompt = nil
             }
-            Button("Execute Anyway", role: .destructive) {
+            Button(appState.t("仍然执行", "Execute Anyway"), role: .destructive) {
                 let action = prompt.onConfirm
                 appState.dangerPrompt = nil
                 action()
@@ -188,14 +206,14 @@ struct WorkspaceView: View {
                         Image(systemName: tab.iconName)
                             .font(.caption)
                             .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                        Text(tab.displayTitle(showDatabasePrefix: appState.activeDatabases.count > 1))
+                        Text(tab.displayTitle(showDatabasePrefix: appState.activeDatabases.count > 1, language: appState.language))
                             .font(.callout.weight(isSelected ? .medium : .regular))
                             .lineLimit(1)
                         if dirtyCount > 0 {
                             Circle()
                                 .fill(Color.orange)
                                 .frame(width: 6, height: 6)
-                                .help("\(dirtyCount) pending change(s)")
+                                .help(appState.t("\(dirtyCount) 项待提交变更", "\(dirtyCount) pending change(s)"))
                         }
                         Button {
                             appState.closeTab(tab.id)
@@ -220,24 +238,24 @@ struct WorkspaceView: View {
                     }
                     .contextMenu {
                         if case .sqlConsole = tab {
-                            Button("Duplicate SQL Tab") {
+                            Button(appState.t("复制 SQL 页签", "Duplicate SQL Tab")) {
                                 appState.duplicateSQLTab(tab.id)
                             }
                             Divider()
                         }
-                        Button("Close Tab") {
+                        Button(appState.t("关闭页签", "Close Tab")) {
                             appState.closeTab(tab.id)
                         }
-                        Button("Close Other Tabs") {
+                        Button(appState.t("关闭其他页签", "Close Other Tabs")) {
                             appState.closeOtherTabs(keeping: tab.id)
                         }
                         .disabled(appState.tabs.count <= 1)
-                        Button("Close Tabs to the Right") {
+                        Button(appState.t("关闭右侧页签", "Close Tabs to the Right")) {
                             appState.closeTabsToRight(of: tab.id)
                         }
                         .disabled(appState.tabs.last?.id == tab.id)
                         Divider()
-                        Button("Close All Tabs") {
+                        Button(appState.t("关闭全部页签", "Close All Tabs")) {
                             appState.closeAllTabs()
                         }
                     }
@@ -263,12 +281,12 @@ struct WorkspaceView: View {
                 }
 
                 if !appState.activeDatabases.isEmpty {
-                    Text("\(appState.activeDatabases.count) DB(s)")
+                    Text(appState.t("\(appState.activeDatabases.count) 个库", "\(appState.activeDatabases.count) DB(s)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
-                Text("\(tableCount) tables · \(viewCount) views")
+                Text(appState.t("\(tableCount) 表 · \(viewCount) 视图", "\(tableCount) tables · \(viewCount) views"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -282,7 +300,7 @@ struct WorkspaceView: View {
                     .lineLimit(1)
             }
 
-            Text("⌘P Quick Open · ⌘T New SQL · ⌘S Commit")
+            Text(appState.t("⌘P 跳转 · ⌘T 新SQL · ⌘I AI Agent · ⌘S 提交", "⌘P Quick Open · ⌘T New SQL · ⌘I AI Agent · ⌘S Commit"))
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -319,9 +337,9 @@ struct WorkspaceView: View {
             }
         } else {
             ContentUnavailableView {
-                Label("Select a Table or Open a Query Console", systemImage: "cylinder.split.1x2")
+                Label(appState.t("选择数据表或打开 SQL 控制台", "Select a Table or Open a Query Console"), systemImage: "cylinder.split.1x2")
             } actions: {
-                Button("New SQL Console") {
+                Button(appState.t("新建 SQL 控制台", "New SQL Console")) {
                     appState.openNewSQLConsole()
                 }
                 .buttonStyle(.borderedProminent)
@@ -339,7 +357,7 @@ struct WorkspaceView: View {
             VStack(spacing: 6) {
                 Text("TableForge")
                     .font(.largeTitle.weight(.bold))
-                Text("Fast, native database workspace for macOS")
+                Text(appState.t("专为 macOS 打造的高速原生数据库工作台", "Fast, native database workspace for macOS"))
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }
@@ -349,7 +367,7 @@ struct WorkspaceView: View {
                     appState.editingProfile = nil
                     appState.showConnectionSheet = true
                 } label: {
-                    Label("New Connection", systemImage: "plus")
+                    Label(appState.t("新建连接", "New Connection"), systemImage: "plus")
                         .frame(minWidth: 140)
                 }
                 .buttonStyle(.borderedProminent)
@@ -358,7 +376,7 @@ struct WorkspaceView: View {
                 Button {
                     Task { await appState.createAndConnectSampleDatabase() }
                 } label: {
-                    Label("Open Sample Database", systemImage: "sparkles")
+                    Label(appState.t("打开示例数据库", "Open Sample Database"), systemImage: "sparkles")
                         .frame(minWidth: 160)
                 }
                 .controlSize(.large)
@@ -366,7 +384,7 @@ struct WorkspaceView: View {
 
             if !appState.profiles.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Saved Connections")
+                    Text(appState.t("已保存的连接", "Saved Connections"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     ForEach(appState.profiles) { profile in
@@ -403,7 +421,7 @@ struct WorkspaceView: View {
                                 Image(systemName: "slider.horizontal.3")
                             }
                             .buttonStyle(.borderless)
-                            .help("Edit Connection")
+                            .help(appState.t("编辑连接", "Edit Connection"))
                         }
                     }
                 }

@@ -33,7 +33,7 @@ struct QuickOpenPalette: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("Jump to table, view, or command...", text: $query)
+                TextField(appState.t("跳转到表、视图或命令...", "Jump to table, view, or command..."), text: $query)
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .focused($isSearchFocused)
@@ -55,7 +55,7 @@ struct QuickOpenPalette: View {
             Divider()
 
             if items.isEmpty {
-                ContentUnavailableView("No Matching Tables or Commands", systemImage: "magnifyingglass")
+                ContentUnavailableView(appState.t("没有匹配的数据表或命令", "No Matching Tables or Commands"), systemImage: "magnifyingglass")
                     .frame(height: 240)
             } else {
                 ScrollViewReader { proxy in
@@ -138,7 +138,7 @@ struct QuickOpenPalette: View {
                         PaletteItem(
                             id: "data.\(db ?? "default").\(obj.id)",
                             title: "\(prefix)\(obj.name)",
-                            subtitle: obj.kind == .table ? "Open Table Data" : "Open View Data",
+                            subtitle: obj.kind == .table ? appState.t("打开数据表", "Open Table Data") : appState.t("打开视图数据", "Open View Data"),
                             icon: obj.kind == .table ? "tablecells" : "eye",
                             target: .openTableData(database: db, name: obj.name)
                         )
@@ -148,8 +148,8 @@ struct QuickOpenPalette: View {
                     list.append(
                         PaletteItem(
                             id: "struct.\(db ?? "default").\(obj.id)",
-                            title: "\(prefix)\(obj.name) — Structure & DDL",
-                            subtitle: "Inspect columns, indexes, foreign keys, ALTER TABLE",
+                            title: appState.t("\(prefix)\(obj.name) — 结构与 DDL", "\(prefix)\(obj.name) — Structure & DDL"),
+                            subtitle: appState.t("查看列定义、索引、外键及 ALTER TABLE", "Inspect columns, indexes, foreign keys, ALTER TABLE"),
                             icon: "list.bullet.rectangle",
                             target: .openTableStructure(database: db, name: obj.name)
                         )
@@ -159,8 +159,8 @@ struct QuickOpenPalette: View {
             list.append(
                 PaletteItem(
                     id: "cmd.table_metadata",
-                    title: "Open Table Metadata List",
-                    subtitle: "View rows, engine, size, columns, and comments for all tables",
+                    title: appState.t("打开表元数据概览", "Open Table Metadata List"),
+                    subtitle: appState.t("查看全部数据表的行数、引擎、大小、列数与注释", "View rows, engine, size, columns, and comments for all tables"),
                     icon: "list.bullet.below.rectangle",
                     target: .openTableMetadata(database: nil)
                 )
@@ -168,8 +168,8 @@ struct QuickOpenPalette: View {
             list.append(
                 PaletteItem(
                     id: "cmd.ai_agent",
-                    title: appState.showAIAgentPanel ? "Hide AI Agent Panel" : "Open AI Agent Panel",
-                    subtitle: "Autonomous SQL & Schema Agent (⌘I)",
+                    title: appState.showAIAgentPanel ? appState.t("隐藏 AI 智能体面板", "Hide AI Agent Panel") : appState.t("打开 AI 智能体面板", "Open AI Agent Panel"),
+                    subtitle: appState.t("自主 SQL 与数据库分析智能体 (⌘I)", "Autonomous SQL & Schema Agent (⌘I)"),
                     icon: "sparkles",
                     target: .toggleAIAgent
                 )
@@ -177,8 +177,8 @@ struct QuickOpenPalette: View {
             list.append(
                 PaletteItem(
                     id: "cmd.new_sql",
-                    title: "New SQL Query Tab",
-                    subtitle: "Command (⌘T)",
+                    title: appState.t("新建 SQL 查询标签页", "New SQL Query Tab"),
+                    subtitle: appState.t("命令 (⌘T)", "Command (⌘T)"),
                     icon: "terminal",
                     target: .newSQLConsole
                 )
@@ -186,8 +186,8 @@ struct QuickOpenPalette: View {
             list.append(
                 PaletteItem(
                     id: "cmd.er",
-                    title: "Open ER Relationship Diagram",
-                    subtitle: "Command",
+                    title: appState.t("打开 ER 关系图", "Open ER Relationship Diagram"),
+                    subtitle: appState.t("命令", "Command"),
                     icon: "point.3.connected.trianglepath.dotted",
                     target: .erDiagram
                 )
@@ -195,8 +195,8 @@ struct QuickOpenPalette: View {
             list.append(
                 PaletteItem(
                     id: "cmd.ro",
-                    title: appState.isReadOnlyEffective ? "Unlock Read-Write Mode" : "Lock Read-Only Mode",
-                    subtitle: "Command",
+                    title: appState.isReadOnlyEffective ? appState.t("解锁读写模式", "Unlock Read-Write Mode") : appState.t("锁定只读模式", "Lock Read-Only Mode"),
+                    subtitle: appState.t("命令", "Command"),
                     icon: appState.isReadOnlyEffective ? "lock.open" : "lock.fill",
                     target: .toggleReadOnly
                 )
@@ -206,8 +206,8 @@ struct QuickOpenPalette: View {
         list.append(
             PaletteItem(
                 id: "cmd.logs",
-                title: "View Application Logs",
-                subtitle: "Command (⇧⌘L)",
+                title: appState.t("查看应用日志", "View Application Logs"),
+                subtitle: appState.t("命令 (⇧⌘L)", "Command (⇧⌘L)"),
                 icon: "doc.text.magnifyingglass",
                 target: .viewLogs
             )

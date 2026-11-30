@@ -35,13 +35,15 @@ struct ERDiagramView: View {
 
             if isLoading {
                 Spacer()
-                ProgressView("Building ER diagram...")
+                ProgressView(appState.t("正在构建 ER 图...", "Building ER diagram..."))
                 Spacer()
             } else if visibleStructures.isEmpty {
                 ContentUnavailableView(
-                    structures.isEmpty ? "No Tables Found" : "No Matching Tables",
+                    structures.isEmpty ? appState.t("未找到数据表", "No Tables Found") : appState.t("没有匹配的数据表", "No Matching Tables"),
                     systemImage: "point.3.connected.trianglepath.dotted",
-                    description: Text(structures.isEmpty ? "Connect to a database with tables to visualize foreign-key relationships." : "Clear the table filter to view all tables.")
+                    description: Text(structures.isEmpty
+                                      ? appState.t("连接到包含数据表的数据库即可可视化外键关系。", "Connect to a database with tables to visualize foreign-key relationships.")
+                                      : appState.t("清除搜索过滤条件以查看全部表。", "Clear the table filter to view all tables."))
                 )
             } else {
                 ScrollView([.horizontal, .vertical]) {
@@ -73,10 +75,10 @@ struct ERDiagramView: View {
 
     private var toolbar: some View {
         HStack(spacing: 10) {
-            Label("ER Diagram", systemImage: "point.3.connected.trianglepath.dotted")
+            Label(appState.t("ER 关系图", "ER Diagram"), systemImage: "point.3.connected.trianglepath.dotted")
                 .font(.headline)
 
-            Text("\(visibleStructures.count) tables · \(totalFKCount) FKs")
+            Text(appState.t("\(visibleStructures.count) 张表 · \(totalFKCount) 条外键", "\(visibleStructures.count) tables · \(totalFKCount) FKs"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -84,7 +86,7 @@ struct ERDiagramView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Filter tables...", text: $searchText)
+                TextField(appState.t("筛选表名...", "Filter tables..."), text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.caption)
                 if !searchText.isEmpty {
@@ -109,12 +111,12 @@ struct ERDiagramView: View {
             Button {
                 copyMermaidER()
             } label: {
-                Label("Copy Mermaid", systemImage: "doc.on.doc")
+                Label(appState.t("复制 Mermaid", "Copy Mermaid"), systemImage: "doc.on.doc")
             }
             .disabled(visibleStructures.isEmpty)
-            .help("Copy ER diagram as Mermaid markdown")
+            .help(appState.t("以 Mermaid Markdown 格式复制 ER 图", "Copy ER diagram as Mermaid markdown"))
 
-            Button("Auto Layout") {
+            Button(appState.t("自动布局", "Auto Layout")) {
                 resetLayout()
             }
 
@@ -139,7 +141,7 @@ struct ERDiagramView: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
-            .help("Reload Schema")
+            .help(appState.t("重新加载表结构", "Reload Schema"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -228,7 +230,7 @@ struct ERDiagramView: View {
                         .foregroundStyle(.white.opacity(0.9))
                 }
                 .buttonStyle(.borderless)
-                .help("Open Table Data")
+                .help(appState.t("打开数据表", "Open Table Data"))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -259,7 +261,7 @@ struct ERDiagramView: View {
                     }
                 }
                 if table.columns.count > 12 {
-                    Text("+ \(table.columns.count - 12) more columns...")
+                    Text(appState.t("还有 \(table.columns.count - 12) 个列...", "+ \(table.columns.count - 12) more columns..."))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .padding(.top, 2)
@@ -396,7 +398,7 @@ struct ERDiagramView: View {
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
-        appState.statusMessage = "Copied Mermaid ER diagram (\(visibleStructures.count) tables)"
+        appState.statusMessage = appState.t("已复制 Mermaid ER 图（\(visibleStructures.count) 张表）", "Copied Mermaid ER diagram (\(visibleStructures.count) tables)")
     }
 
     private func sanitizeMermaid(_ raw: String) -> String {

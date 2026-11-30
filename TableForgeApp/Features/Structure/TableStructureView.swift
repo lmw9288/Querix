@@ -21,14 +21,23 @@ struct TableStructureView: View {
         case indexes = "Indexes"
         case foreignKeys = "Foreign Keys"
         case ddl = "DDL"
+
+        func title(for language: AppLanguage) -> String {
+            switch self {
+            case .columns: return language.t("列", "Columns")
+            case .indexes: return language.t("索引", "Indexes")
+            case .foreignKeys: return language.t("外键", "Foreign Keys")
+            case .ddl: return "DDL"
+            }
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("Section", selection: $selectedSection) {
+                Picker(appState.t("结构视图", "Section"), selection: $selectedSection) {
                     ForEach(SectionTab.allCases, id: \.self) { tab in
-                        Text(tab.rawValue).tag(tab)
+                        Text(tab.title(for: appState.language)).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -38,13 +47,13 @@ struct TableStructureView: View {
 
                 if let structure {
                     Menu {
-                        Button("Copy Column Names (CSV)") {
+                        Button(appState.t("复制全部列名 (CSV)", "Copy Column Names (CSV)")) {
                             let text = structure.columns.map(\.name).joined(separator: ", ")
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(text, forType: .string)
-                            appState.statusMessage = "Copied \(structure.columns.count) column names"
+                            appState.statusMessage = appState.t("已复制 \(structure.columns.count) 个列名", "Copied \(structure.columns.count) column names")
                         }
-                        Button("Generate Explicit SELECT Query") {
+                        Button(appState.t("生成完整列名 SELECT 查询", "Generate Explicit SELECT Query")) {
                             let conn = appState.connection(for: database)
                             let cols = structure.columns.map { conn?.dialect.quoteIdentifier($0.name) ?? $0.name }.joined(separator: ",\n    ")
                             let target: String = {
@@ -60,7 +69,7 @@ struct TableStructureView: View {
                             )
                         }
                     } label: {
-                        Label("SQL Tools", systemImage: "chevron.left.forwardslash.chevron.right")
+                        Label(appState.t("SQL 工具", "SQL Tools"), systemImage: "chevron.left.forwardslash.chevron.right")
                     }
                 }
 
@@ -68,14 +77,14 @@ struct TableStructureView: View {
                     Button {
                         showAddColumnSheet = true
                     } label: {
-                        Label("Add Column", systemImage: "plus")
+                        Label(appState.t("添加列", "Add Column"), systemImage: "plus")
                     }
                 }
 
                 Button {
                     appState.openTableData(tableName, database: database)
                 } label: {
-                    Label("Open Data", systemImage: "tablecells")
+                    Label(appState.t("打开数据", "Open Data"), systemImage: "tablecells")
                 }
 
                 Button {
@@ -102,11 +111,11 @@ struct TableStructureView: View {
                 case .foreignKeys:
                     foreignKeysView(structure.foreignKeys)
                 case .ddl:
-                    ddlView(structure.ddl ?? "-- DDL not available")
+                    ddlView(structure.ddl ?? appState.t("-- DDL 不可用", "-- DDL not available"))
                 }
             } else {
                 Spacer()
-                ProgressView("Loading structure...")
+                ProgressView(appState.t("正在加载表结构...", "Loading structure..."))
                 Spacer()
             }
         }
@@ -120,14 +129,14 @@ struct TableStructureView: View {
         }
         .sheet(item: $renamingColumn) { col in
             VStack(alignment: .leading, spacing: 12) {
-                Text("Rename Column '\(col.name)'")
+                Text(appState.t("重命名列 '\(col.name)'", "Rename Column '\(col.name)'"))
                     .font(.headline)
-                TextField("New column name", text: $renameTargetName)
+                TextField(appState.t("新列名", "New column name"), text: $renameTargetName)
                     .textFieldStyle(.roundedBorder)
                 HStack {
                     Spacer()
-                    Button("Cancel") { renamingColumn = nil }
-                    Button("Preview & Apply") {
+                    Button(appState.t("取消", "Cancel")) { renamingColumn = nil }
+                    Button(appState.t("预览并应用", "Preview & Apply")) {
                         let op = TableAlterOperation.renameColumn(oldName: col.name, newName: renameTargetName)
                         renamingColumn = nil
                         Task { await previewOrExecuteAlter([op]) }
@@ -140,14 +149,14 @@ struct TableStructureView: View {
             .frame(width: 380)
         }
         .alert(
-            "Execute ALTER TABLE?",
+            appState.t("确认执行 ALTER TABLE？", "Execute ALTER TABLE?"),
             isPresented: Binding(
                 get: { pendingAlterSQL != nil },
                 set: { if !$0 { pendingAlterSQL = nil } }
             )
         ) {
-            Button("Cancel", role: .cancel) { pendingAlterSQL = nil }
-            Button("Execute") {
+            Button(appState.t("取消", "Cancel"), role: .cancel) { pendingAlterSQL = nil }
+            Button(appState.t("执行", "Execute")) {
                 if let sql = pendingAlterSQL {
                     pendingAlterSQL = nil
                     Task { await executeAlterSQL(sql) }
@@ -168,7 +177,7 @@ struct TableStructureView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Filter \(columns.count) columns...", text: $columnSearchText)
+                TextField(appState.t("筛选 \(columns.count) 个列...", "Filter \(columns.count) columns..."), text: $columnSearchText)
                     .textFieldStyle(.plain)
                     .font(.callout)
                 if !columnSearchText.isEmpty {
@@ -187,7 +196,7 @@ struct TableStructureView: View {
             Divider()
 
             Table(visibleColumns) {
-            TableColumn("Name") { col in
+            TableColumn(appState.t("列名", "Name")) { col in
                 HStack(spacing: 4) {
                     if col.isPrimaryKey {
                         Image(systemName: "key.fill")
@@ -198,37 +207,37 @@ struct TableStructureView: View {
                         .font(.system(.body, design: .monospaced))
                 }
             }
-            TableColumn("Type") { col in
+            TableColumn(appState.t("类型", "Type")) { col in
                 Text(col.declaredType.isEmpty ? "ANY" : col.declaredType)
                     .font(.system(.body, design: .monospaced))
             }
-            TableColumn("Nullable") { col in
-                Text(col.isNullable ? "YES" : "NO")
+            TableColumn(appState.t("可空", "Nullable")) { col in
+                Text(col.isNullable ? appState.t("是", "YES") : appState.t("否", "NO"))
                     .foregroundStyle(col.isNullable ? .secondary : .primary)
             }
-            TableColumn("Default") { col in
+            TableColumn(appState.t("默认值", "Default")) { col in
                 Text(col.defaultValue ?? "—")
                     .foregroundStyle(col.defaultValue == nil ? .tertiary : .primary)
                     .font(.system(.body, design: .monospaced))
             }
-            TableColumn("Actions") { col in
+            TableColumn(appState.t("操作", "Actions")) { col in
                 if !appState.isReadOnlyEffective {
                     HStack(spacing: 8) {
-                        Button("Rename") {
+                        Button(appState.t("重命名", "Rename")) {
                             renameTargetName = col.name
                             renamingColumn = col
                         }
                         .buttonStyle(.borderless)
 
                         if !col.isPrimaryKey {
-                            Button("Drop", role: .destructive) {
+                            Button(appState.t("删除", "Drop"), role: .destructive) {
                                 Task { await previewOrExecuteAlter([.dropColumn(name: col.name)]) }
                             }
                             .buttonStyle(.borderless)
                         }
                     }
                 } else {
-                    Text("Locked")
+                    Text(appState.t("只读锁定", "Locked"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -240,16 +249,16 @@ struct TableStructureView: View {
     private func indexesView(_ indexes: [IndexMetadata]) -> some View {
         Group {
             if indexes.isEmpty {
-                ContentUnavailableView("No Indexes", systemImage: "bolt.horizontal")
+                ContentUnavailableView(appState.t("暂无索引", "No Indexes"), systemImage: "bolt.horizontal")
             } else {
                 Table(indexes) {
-                    TableColumn("Name") { idx in
+                    TableColumn(appState.t("索引名", "Name")) { idx in
                         Text(idx.name).font(.system(.body, design: .monospaced))
                     }
-                    TableColumn("Unique") { idx in
-                        Text(idx.isUnique ? "UNIQUE" : "NO")
+                    TableColumn(appState.t("唯一性", "Unique")) { idx in
+                        Text(idx.isUnique ? appState.t("唯一", "UNIQUE") : appState.t("否", "NO"))
                     }
-                    TableColumn("Columns") { idx in
+                    TableColumn(appState.t("包含列", "Columns")) { idx in
                         Text(idx.columns.joined(separator: ", "))
                     }
                     TableColumn("DDL") { idx in
@@ -265,13 +274,13 @@ struct TableStructureView: View {
     private func foreignKeysView(_ fks: [ForeignKeyMetadata]) -> some View {
         Group {
             if fks.isEmpty {
-                ContentUnavailableView("No Foreign Keys", systemImage: "link")
+                ContentUnavailableView(appState.t("暂无外键", "No Foreign Keys"), systemImage: "link")
             } else {
                 Table(fks) {
-                    TableColumn("Column") { fk in
+                    TableColumn(appState.t("当前列", "Column")) { fk in
                         Text(fk.fromColumn).font(.system(.body, design: .monospaced))
                     }
-                    TableColumn("References") { fk in
+                    TableColumn(appState.t("关联表列", "References")) { fk in
                         Button {
                             appState.openTableData(fk.toTable, database: database)
                         } label: {
@@ -283,10 +292,10 @@ struct TableStructureView: View {
                             }
                         }
                         .buttonStyle(.link)
-                        .help("Open \(fk.toTable) data")
+                        .help(appState.t("打开 \(fk.toTable) 数据", "Open \(fk.toTable) data"))
                     }
-                    TableColumn("On Update", value: \.onUpdate)
-                    TableColumn("On Delete", value: \.onDelete)
+                    TableColumn(appState.t("更新规则", "On Update"), value: \.onUpdate)
+                    TableColumn(appState.t("删除规则", "On Delete"), value: \.onDelete)
                 }
             }
         }
@@ -296,7 +305,7 @@ struct TableStructureView: View {
         VStack(alignment: .trailing, spacing: 8) {
             HStack {
                 Spacer()
-                Button("Copy DDL") {
+                Button(appState.t("复制 DDL", "Copy DDL")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(ddl, forType: .string)
                 }
@@ -358,6 +367,7 @@ struct TableStructureView: View {
 }
 
 private struct AddColumnSheet: View {
+    @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     let tableName: String
     let kind: DatabaseKind
@@ -370,21 +380,21 @@ private struct AddColumnSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Add Column to \(tableName)")
+            Text(appState.t("向 \(tableName) 添加列", "Add Column to \(tableName)"))
                 .font(.headline)
 
             Form {
-                TextField("Column Name", text: $columnName)
-                TextField("Data Type", text: $columnType, prompt: Text(kind == .postgresql ? "TEXT / INTEGER / BOOLEAN" : "TEXT / VARCHAR(255) / INT"))
-                Toggle("Nullable", isOn: $isNullable)
-                TextField("Default Value (SQL literal, e.g. 0 or 'active')", text: $defaultValue)
+                TextField(appState.t("列名", "Column Name"), text: $columnName)
+                TextField(appState.t("数据类型", "Data Type"), text: $columnType, prompt: Text(kind == .postgresql ? "TEXT / INTEGER / BOOLEAN" : "TEXT / VARCHAR(255) / INT"))
+                Toggle(appState.t("允许为空 (Nullable)", "Nullable"), isOn: $isNullable)
+                TextField(appState.t("默认值（SQL 字面量，如 0 或 'active'）", "Default Value (SQL literal, e.g. 0 or 'active')"), text: $defaultValue)
             }
             .formStyle(.grouped)
 
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
-                Button("Preview SQL") {
+                Button(appState.t("取消", "Cancel")) { dismiss() }
+                Button(appState.t("预览 SQL", "Preview SQL")) {
                     let op = TableAlterOperation.addColumn(
                         name: columnName,
                         type: columnType,

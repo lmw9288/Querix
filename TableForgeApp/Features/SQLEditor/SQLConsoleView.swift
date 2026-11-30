@@ -96,17 +96,17 @@ struct SQLConsoleView: View {
         switch kind {
         case .sqlite:
             return """
-            -- Press Cmd+Enter to execute query
+            \(appState.t("-- 按 Cmd+Enter 执行当前语句", "-- Press Cmd+Enter to execute query"))
             SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;
             """
         case .mysql:
             return """
-            -- Press Cmd+Enter to execute query
+            \(appState.t("-- 按 Cmd+Enter 执行当前语句", "-- Press Cmd+Enter to execute query"))
             SHOW TABLES;
             """
         case .postgresql:
             return """
-            -- Press Cmd+Enter to execute query
+            \(appState.t("-- 按 Cmd+Enter 执行当前语句", "-- Press Cmd+Enter to execute query"))
             SELECT table_schema, table_name, table_type
             FROM information_schema.tables
             WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
@@ -123,14 +123,19 @@ struct SQLConsoleView: View {
                         await appState.connection(for: activeDatabase)?.cancelCurrentQuery()
                     }
                 } label: {
-                    Label("Cancel", systemImage: "stop.fill")
+                    Label(appState.t("停止", "Cancel"), systemImage: "stop.fill")
                 }
                 .tint(.red)
             } else {
                 Button {
                     triggerRunCurrentOrSelection()
                 } label: {
-                    Label(selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Run Current (⌘↩)" : "Run Selection (⌘↩)", systemImage: "play.fill")
+                    Label(
+                        selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? appState.t("运行当前 (⌘↩)", "Run Current (⌘↩)")
+                            : appState.t("运行选中 (⌘↩)", "Run Selection (⌘↩)"),
+                        systemImage: "play.fill"
+                    )
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -138,17 +143,17 @@ struct SQLConsoleView: View {
                 Button {
                     triggerRun(selectionOnly: false)
                 } label: {
-                    Label("Run All (⇧⌘↩)", systemImage: "play")
+                    Label(appState.t("运行全部 (⇧⌘↩)", "Run All (⇧⌘↩)"), systemImage: "play")
                 }
                 .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Button {
                     triggerExplain()
                 } label: {
-                    Label("Explain", systemImage: "gauge.with.dots.needle.33percent")
+                    Label(appState.t("执行计划", "Explain"), systemImage: "gauge.with.dots.needle.33percent")
                 }
                 .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .help("Explain current query execution plan")
+                .help(appState.t("查看当前语句执行计划 (EXPLAIN)", "Explain current query execution plan"))
             }
 
             Divider().frame(height: 18)
@@ -156,7 +161,7 @@ struct SQLConsoleView: View {
             Button {
                 sqlText = SQLFormatter.format(sqlText)
             } label: {
-                Label("Format", systemImage: "text.alignleft")
+                Label(appState.t("格式化", "Format"), systemImage: "text.alignleft")
             }
             .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
@@ -164,10 +169,10 @@ struct SQLConsoleView: View {
                 Button("SELECT ... WHERE ... LIMIT") {
                     insertSnippet("SELECT *\nFROM table_name\nWHERE condition = 'value'\nORDER BY id DESC\nLIMIT 100;\n")
                 }
-                Button("GROUP BY & COUNT") {
+                Button(appState.t("GROUP BY 与计数", "GROUP BY & COUNT")) {
                     insertSnippet("SELECT column_name, COUNT(*) AS cnt\nFROM table_name\nGROUP BY column_name\nORDER BY cnt DESC\nLIMIT 50;\n")
                 }
-                Button("LEFT JOIN Template") {
+                Button(appState.t("LEFT JOIN 模板", "LEFT JOIN Template")) {
                     insertSnippet("SELECT a.*, b.*\nFROM table_a a\nLEFT JOIN table_b b ON b.a_id = a.id\nLIMIT 100;\n")
                 }
                 Button("INSERT INTO ...") {
@@ -177,7 +182,7 @@ struct SQLConsoleView: View {
                     insertSnippet("UPDATE table_name\nSET col1 = 'new_val'\nWHERE id = 1;\n")
                 }
                 Divider()
-                Button("Active Processes / Queries") {
+                Button(appState.t("活跃进程 / 正在执行的查询", "Active Processes / Queries")) {
                     let kind = appState.activeProfile?.kind ?? .sqlite
                     switch kind {
                     case .mysql: insertSnippet("SHOW FULL PROCESSLIST;\n")
@@ -186,14 +191,14 @@ struct SQLConsoleView: View {
                     }
                 }
             } label: {
-                Label("Snippets", systemImage: "text.badge.plus")
+                Label(appState.t("代码片段", "Snippets"), systemImage: "text.badge.plus")
             }
-            .help("Insert SQL Snippet (⌘/ Toggle Comment)")
+            .help(appState.t("插入 SQL 模板片段（⌘/ 切换注释）", "Insert SQL Snippet (⌘/ Toggle Comment)"))
 
             Button {
                 showHistoryPopover.toggle()
             } label: {
-                Label("History", systemImage: "clock.arrow.circlepath")
+                Label(appState.t("历史记录", "History"), systemImage: "clock.arrow.circlepath")
             }
             .popover(isPresented: $showHistoryPopover, arrowEdge: .bottom) {
                 historyListPopover
@@ -208,7 +213,7 @@ struct SQLConsoleView: View {
                 statusBanner = nil
                 persistSession()
             } label: {
-                Label("Clear", systemImage: "trash")
+                Label(appState.t("清空", "Clear"), systemImage: "trash")
             }
 
             if appState.activeDatabases.count > 1 {
@@ -223,7 +228,7 @@ struct SQLConsoleView: View {
                 }
                 .labelsHidden()
                 .frame(maxWidth: 160)
-                .help("Target database for this SQL tab")
+                .help(appState.t("当前 SQL 控制台目标数据库", "Target database for this SQL tab"))
             }
 
             Spacer()
@@ -231,19 +236,19 @@ struct SQLConsoleView: View {
             Button {
                 showAIAssistant.toggle()
             } label: {
-                Label("AI Assistant", systemImage: "sparkles")
+                Label(appState.t("AI 助手", "AI Assistant"), systemImage: "sparkles")
             }
             .tint(showAIAssistant ? .accentColor : .secondary)
 
             if results.indices.contains(selectedResultIndex) {
                 Menu {
                     ForEach(ExportFormat.allCases, id: \.self) { fmt in
-                        Button("Export Result as \(fmt.rawValue)...") {
+                        Button(appState.t("导出结果为 \(fmt.rawValue)...", "Export Result as \(fmt.rawValue)...")) {
                             exportActiveResult(format: fmt)
                         }
                     }
                 } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
+                    Label(appState.t("导出", "Export"), systemImage: "square.and.arrow.up")
                 }
             }
         }
@@ -269,11 +274,11 @@ struct SQLConsoleView: View {
 
             if results.count > 1 {
                 HStack(spacing: 6) {
-                    Text("Results:")
+                    Text(appState.t("结果集:", "Results:"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     ForEach(results.indices, id: \.self) { idx in
-                        Button("Set \(idx + 1) (\(results[idx].rows.count) rows)") {
+                        Button(appState.t("结果 \(idx + 1)（\(results[idx].rows.count) 行）", "Set \(idx + 1) (\(results[idx].rows.count) rows)")) {
                             selectedResultIndex = idx
                         }
                         .buttonStyle(.bordered)
@@ -296,7 +301,7 @@ struct SQLConsoleView: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.title2)
                             .foregroundStyle(.green)
-                        Text("Statement executed successfully. Affected rows: \(rawResult.affectedRows)")
+                        Text(appState.t("语句执行成功，影响行数：\(rawResult.affectedRows)", "Statement executed successfully. Affected rows: \(rawResult.affectedRows)"))
                             .font(.callout)
                         Text(String(format: "%.2f ms", rawResult.executionTimeMs))
                             .font(.caption.monospacedDigit())
@@ -309,7 +314,7 @@ struct SQLConsoleView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        TextField("Filter query results...", text: $resultSearchText)
+                        TextField(appState.t("搜索查询结果...", "Filter query results..."), text: $resultSearchText)
                             .textFieldStyle(.plain)
                             .font(.caption)
                         if !resultSearchText.isEmpty {
@@ -344,7 +349,8 @@ struct SQLConsoleView: View {
                             selectedCell = (rowIdx, columnName)
                             showCellTransformBar = true
                         },
-                        dialect: appState.connection(for: activeDatabase)?.dialect
+                        dialect: appState.connection(for: activeDatabase)?.dialect,
+                        language: appState.language
                     )
 
                     if showCellTransformBar,
@@ -368,11 +374,11 @@ struct SQLConsoleView: View {
                 }
             } else if isRunning {
                 Spacer()
-                ProgressView("Executing query...")
+                ProgressView(appState.t("正在执行查询...", "Executing query..."))
                 Spacer()
             } else {
                 Spacer()
-                Text("Run a query to inspect results.")
+                Text(appState.t("运行 SQL 查询以查看结果。", "Run a query to inspect results."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -386,14 +392,14 @@ struct SQLConsoleView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("Ready")
+                    Text(appState.t("就绪", "Ready"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 if results.indices.contains(selectedResultIndex) {
                     let res = results[selectedResultIndex]
-                    Text("\(res.rows.count) row(s) • \(String(format: "%.1f ms", res.executionTimeMs))")
+                    Text(appState.t("\(res.rows.count) 行 • \(String(format: "%.1f ms", res.executionTimeMs))", "\(res.rows.count) row(s) • \(String(format: "%.1f ms", res.executionTimeMs))"))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -405,13 +411,13 @@ struct SQLConsoleView: View {
 
     private var historyListPopover: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Recent Query History")
+            Text(appState.t("最近查询历史", "Recent Query History"))
                 .font(.headline)
                 .padding(.horizontal, 12)
                 .padding(.top, 10)
             Divider()
             if appState.history.isEmpty {
-                Text("No query history yet.")
+                Text(appState.t("暂无查询历史记录。", "No query history yet."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding()
@@ -552,14 +558,14 @@ struct SQLConsoleView: View {
 
     private func executeStatements(_ statements: [String]) async {
         guard let conn = appState.connection(for: activeDatabase) else {
-            errorMessage = "No active database connection."
+            errorMessage = appState.t("当前没有活动的数据库连接。", "No active database connection.")
             return
         }
 
         isRunning = true
         errorMessage = nil
         selectedCell = nil
-        statusBanner = "Executing \(statements.count) statement(s)..."
+        statusBanner = appState.t("正在执行 \(statements.count) 条语句...", "Executing \(statements.count) statement(s)...")
         defer { isRunning = false }
 
         if appState.activeProfile?.kind == .mysql, let db = activeDatabase, !db.isEmpty {
@@ -588,7 +594,7 @@ struct SQLConsoleView: View {
                 }
             } catch {
                 errorMessage = error.localizedDescription
-                statusBanner = "Stopped due to error"
+                statusBanner = appState.t("执行出错，已中止", "Stopped due to error")
                 await appState.recordHistory(
                     sql: stmt,
                     durationMs: 0,
@@ -604,7 +610,10 @@ struct SQLConsoleView: View {
         selectedResultIndex = max(0, collected.count - 1)
         updateFilteredResultCache()
         if errorMessage == nil {
-            statusBanner = String(format: "Executed %d statement(s) in %.1f ms", collected.count, totalMs)
+            statusBanner = appState.t(
+                String(format: "已执行 %d 条语句（耗时 %.1f ms）", collected.count, totalMs),
+                String(format: "Executed %d statement(s) in %.1f ms", collected.count, totalMs)
+            )
         }
         persistSession()
         if didMutateSchema {

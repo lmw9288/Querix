@@ -19,7 +19,7 @@ struct AIAssistantPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Schema-Aware AI", systemImage: "sparkles")
+                Label(appState.t("Schema 感知 AI", "Schema-Aware AI"), systemImage: "sparkles")
                     .font(.headline)
                 Spacer()
                 Menu {
@@ -36,7 +36,7 @@ struct AIAssistantPanel: View {
                         }
                     }
                     Divider()
-                    Button("Configure Custom Models...") {
+                    Button(appState.t("配置自定义模型...", "Configure Custom Models...")) {
                         showSettingsSheet = true
                     }
                 } label: {
@@ -51,14 +51,14 @@ struct AIAssistantPanel: View {
                     Image(systemName: "gearshape")
                 }
                 .buttonStyle(.borderless)
-                .help("Configure AI Models")
+                .help(appState.t("配置 AI 模型", "Configure AI Models"))
             }
 
-            Text("Only table & column metadata is sent (\(appState.cachedColumnsByTable.count) tables cached). Row data stays local.")
+            Text(appState.t("仅发送表与列结构元数据（已缓存 \(appState.cachedColumnsByTable.count) 张表），业务行数据保留在本地。", "Only table & column metadata is sent (\(appState.cachedColumnsByTable.count) tables cached). Row data stays local."))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
-            TextField("Ask in natural language (e.g., Top 5 salaries by department)...", text: $promptText, axis: .vertical)
+            TextField(appState.t("用自然语言描述需求（如：按部门统计薪资前 5 名）...", "Ask in natural language (e.g., Top 5 salaries by department)..."), text: $promptText, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...4)
 
@@ -69,7 +69,7 @@ struct AIAssistantPanel: View {
                     if isGenerating {
                         ProgressView().controlSize(.small)
                     } else {
-                        Label("Generate SQL", systemImage: "wand.and.stars")
+                        Label(appState.t("生成 SQL", "Generate SQL"), systemImage: "wand.and.stars")
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -79,7 +79,7 @@ struct AIAssistantPanel: View {
                     Button {
                         Task { await runDiagnose(errorOrPlan: lastError) }
                     } label: {
-                        Label("Explain Error", systemImage: "stethoscope")
+                        Label(appState.t("诊断报错", "Explain Error"), systemImage: "stethoscope")
                     }
                     .disabled(isGenerating)
                 }
@@ -105,10 +105,10 @@ struct AIAssistantPanel: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
 
                 HStack {
-                    Button("Insert into Editor") {
+                    Button(appState.t("插入编辑器", "Insert into Editor")) {
                         onInsertSQL(SchemaPromptBuilder.extractSQL(from: generatedOutput))
                     }
-                    Button("Insert & Run") {
+                    Button(appState.t("插入并运行", "Insert & Run")) {
                         let sql = SchemaPromptBuilder.extractSQL(from: generatedOutput)
                         onInsertSQL(sql)
                         onRunSQL(sql)
@@ -199,10 +199,10 @@ struct AISettingsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("AI Models & Custom Endpoints", systemImage: "cpu")
+                Label(appState.t("AI 模型与自定义端点设置", "AI Models & Custom Endpoints"), systemImage: "cpu")
                     .font(.headline)
                 Spacer()
-                Button("Close") { dismiss() }
+                Button(appState.t("关闭", "Close")) { dismiss() }
             }
             .padding()
 
@@ -242,7 +242,7 @@ struct AISettingsSheet: View {
                         Button {
                             createNewCustomProfile()
                         } label: {
-                            Label("Add Custom", systemImage: "plus")
+                            Label(appState.t("新增模型", "Add Custom"), systemImage: "plus")
                                 .font(.caption)
                         }
                         .buttonStyle(.borderless)
@@ -268,9 +268,9 @@ struct AISettingsSheet: View {
 
                 // Right: Model Editor
                 Form {
-                    Section("Model Identity") {
-                        TextField("Profile Name", text: $displayName)
-                        Picker("Provider Preset", selection: $preset) {
+                    Section(appState.t("模型基本信息", "Model Identity")) {
+                        TextField(appState.t("配置名称", "Profile Name"), text: $displayName)
+                        Picker(appState.t("服务商预设", "Provider Preset"), selection: $preset) {
                             ForEach(AIProviderPreset.allCases) { item in
                                 Text(item.rawValue).tag(item)
                             }
@@ -287,19 +287,19 @@ struct AISettingsSheet: View {
                             fetchedModels = []
                         }
 
-                        Picker("API Protocol", selection: $protocolKind) {
+                        Picker(appState.t("API 协议", "API Protocol"), selection: $protocolKind) {
                             ForEach(AIProtocolKind.allCases) { kind in
                                 Text(kind.rawValue).tag(kind)
                             }
                         }
                     }
 
-                    Section("Endpoint & Credentials") {
-                        TextField("Endpoint URL (full or base URL)", text: $endpointURL)
+                    Section(appState.t("接口端点与凭证", "Endpoint & Credentials")) {
+                        TextField(appState.t("端点 URL（完整地址或 Base URL）", "Endpoint URL (full or base URL)"), text: $endpointURL)
                             .font(.system(.callout, design: .monospaced))
 
                         HStack(spacing: 8) {
-                            TextField("Model ID (custom allowed)", text: $model)
+                            TextField(appState.t("模型 ID（支持自定义输入）", "Model ID (custom allowed)"), text: $model)
                                 .font(.system(.callout, design: .monospaced))
 
                             if !fetchedModels.isEmpty {
@@ -311,7 +311,7 @@ struct AISettingsSheet: View {
                                     Image(systemName: "chevron.down.circle")
                                 }
                                 .menuStyle(.borderlessButton)
-                                .help("Pick from fetched models")
+                                .help(appState.t("从已拉取列表选择模型", "Pick from fetched models"))
                             }
 
                             Button {
@@ -320,29 +320,29 @@ struct AISettingsSheet: View {
                                 if isFetchingModels {
                                     ProgressView().controlSize(.small)
                                 } else {
-                                    Text("Fetch")
+                                    Text(appState.t("拉取模型", "Fetch"))
                                 }
                             }
                             .controlSize(.small)
-                            .help("Query /v1/models or Ollama /api/tags")
+                            .help(appState.t("查询 /v1/models 或 Ollama /api/tags", "Query /v1/models or Ollama /api/tags"))
                         }
 
-                        SecureField("API Key (optional for local Ollama/LM Studio)", text: $apiKey)
+                        SecureField(appState.t("API Key（本地 Ollama/LM Studio 可留空）", "API Key (optional for local Ollama/LM Studio)"), text: $apiKey)
                     }
 
-                    Section("Agent Behavior & Custom Headers") {
-                        Toggle("Native Tool Calling (`tools` API)", isOn: $supportsNativeTools)
-                            .help("Disable if your custom model only supports prompt-based JSON actions")
+                    Section(appState.t("Agent 行为与自定义请求头", "Agent Behavior & Custom Headers")) {
+                        Toggle(appState.t("启用原生 Tool Calling（`tools` 接口）", "Native Tool Calling (`tools` API)"), isOn: $supportsNativeTools)
+                            .help(appState.t("如果自定义模型不支持原生 tools，请关闭此项回退为 JSON 指令", "Disable if your custom model only supports prompt-based JSON actions"))
 
-                        Stepper("Max Agent Steps: \(maxSteps)", value: $maxSteps, in: 1...20)
+                        Stepper(appState.t("最大执行步数：\(maxSteps)", "Max Agent Steps: \(maxSteps)"), value: $maxSteps, in: 1...20)
 
                         HStack {
-                            Text("Temperature: \(String(format: "%.2f", temperature))")
+                            Text(appState.t("温度 (Temperature): \(String(format: "%.2f", temperature))", "Temperature: \(String(format: "%.2f", temperature))"))
                             Slider(value: $temperature, in: 0.0...1.0, step: 0.05)
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Custom HTTP Headers (optional, one `Key: Value` per line)")
+                            Text(appState.t("自定义 HTTP 请求头（可选，每行一个 `Key: Value`）", "Custom HTTP Headers (optional, one `Key: Value` per line)"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             TextEditor(text: $customHeadersText)
@@ -366,7 +366,7 @@ struct AISettingsSheet: View {
                     if isTesting {
                         ProgressView().controlSize(.small)
                     } else {
-                        Label("Test Model", systemImage: "bolt.horizontal.circle")
+                        Label(appState.t("测试模型", "Test Model"), systemImage: "bolt.horizontal.circle")
                     }
                 }
                 .disabled(isTesting || model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -380,13 +380,13 @@ struct AISettingsSheet: View {
 
                 Spacer()
 
-                Button("Save Only") {
+                Button(appState.t("仅保存", "Save Only")) {
                     Task {
                         await saveCurrentProfile(select: false)
                     }
                 }
 
-                Button("Save & Activate") {
+                Button(appState.t("保存并启用", "Save & Activate")) {
                     Task {
                         await saveCurrentProfile(select: true)
                         dismiss()
@@ -472,7 +472,7 @@ struct AISettingsSheet: View {
     private func saveCurrentProfile(select: Bool) async {
         let profile = buildProfileFromFields()
         await appState.saveAIModelProfile(profile, apiKey: apiKey, select: select)
-        statusFeedback = (false, "Saved '\(profile.name)'")
+        statusFeedback = (false, appState.t("已保存 '\(profile.name)'", "Saved '\(profile.name)'"))
     }
 
     private func fetchModels() async {
@@ -490,9 +490,9 @@ struct AISettingsSheet: View {
             if let first = models.first, model.isEmpty || model == AIProviderPreset.custom.defaultModel {
                 model = first
             }
-            statusFeedback = (false, "Loaded \(models.count) model(s)")
+            statusFeedback = (false, appState.t("已拉取 \(models.count) 个模型", "Loaded \(models.count) model(s)"))
         } catch {
-            statusFeedback = (true, "Fetch failed: \(error.localizedDescription)")
+            statusFeedback = (true, appState.t("拉取失败：\(error.localizedDescription)", "Fetch failed: \(error.localizedDescription)"))
         }
     }
 
@@ -503,7 +503,10 @@ struct AISettingsSheet: View {
         let prof = buildProfileFromFields()
         do {
             let ms = try await appState.aiService.testProfile(prof, apiKey: apiKey)
-            statusFeedback = (false, String(format: "Connected (%@) in %.0f ms", prof.model, ms))
+            statusFeedback = (false, appState.t(
+                String(format: "连接成功 (%@)，耗时 %.0f ms", prof.model, ms),
+                String(format: "Connected (%@) in %.0f ms", prof.model, ms)
+            ))
         } catch {
             statusFeedback = (true, error.localizedDescription)
         }

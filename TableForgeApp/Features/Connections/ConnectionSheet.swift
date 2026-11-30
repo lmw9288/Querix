@@ -59,10 +59,10 @@ struct ConnectionSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(existingProfile == nil ? "New Connection" : "Edit Connection")
+                Text(existingProfile == nil ? appState.t("新建连接", "New Connection") : appState.t("编辑连接", "Edit Connection"))
                     .font(.headline)
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button(appState.t("取消", "Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             .padding()
@@ -71,12 +71,12 @@ struct ConnectionSheet: View {
 
             Form {
                 if existingProfile == nil {
-                    Section("Quick Import (Optional)") {
+                    Section(appState.t("快速导入（可选）", "Quick Import (Optional)")) {
                         HStack(spacing: 8) {
                             TextField("mysql://user:pass@host:3306/db or postgresql://...", text: $connectionURIInput)
                                 .font(.system(.callout, design: .monospaced))
                                 .onSubmit { applyConnectionURI() }
-                            Button("Parse URI") {
+                            Button(appState.t("解析 URI", "Parse URI")) {
                                 applyConnectionURI()
                             }
                             .disabled(connectionURIInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -84,9 +84,9 @@ struct ConnectionSheet: View {
                     }
                 }
 
-                Section("General") {
-                    TextField("Connection Name", text: $name, prompt: Text("Local SQLite"))
-                    Picker("Database Type", selection: $kind) {
+                Section(appState.t("常规设置", "General")) {
+                    TextField(appState.t("连接名称", "Connection Name"), text: $name, prompt: Text(appState.t("本地 SQLite", "Local SQLite")))
+                    Picker(appState.t("数据库类型", "Database Type"), selection: $kind) {
                         ForEach(DatabaseKind.allCases) { dbKind in
                             Text(dbKind.displayName).tag(dbKind)
                         }
@@ -100,36 +100,38 @@ struct ConnectionSheet: View {
                         testResultMessage = nil
                     }
 
-                    Picker("Environment", selection: $environment) {
+                    Picker(appState.t("环境标签", "Environment"), selection: $environment) {
                         ForEach(ConnectionEnvironment.allCases, id: \.self) { env in
                             Text(env.displayName).tag(env)
                         }
                     }
 
-                    Toggle("Read-Only Mode (Blocks INSERT/UPDATE/DELETE/DDL)", isOn: $isReadOnly)
-                    TextField("Group (Optional)", text: $groupName, prompt: Text("Work / Local"))
+                    Toggle(appState.t("只读模式（拦截 INSERT / UPDATE / DELETE / DDL）", "Read-Only Mode (Blocks INSERT/UPDATE/DELETE/DDL)"), isOn: $isReadOnly)
+                    TextField(appState.t("分组（可选）", "Group (Optional)"), text: $groupName, prompt: Text(appState.t("工作 / 本地", "Work / Local")))
                 }
 
                 if kind.isFileBased {
-                    Section("SQLite File") {
+                    Section(appState.t("SQLite 文件", "SQLite File")) {
                         HStack {
-                            TextField("File Path", text: $filePath, prompt: Text("/path/to/database.sqlite"))
-                            Button("Open...") { pickExistingSQLiteFile() }
-                            Button("New...") { pickNewSQLiteFile() }
+                            TextField(appState.t("文件路径", "File Path"), text: $filePath, prompt: Text("/path/to/database.sqlite"))
+                            Button(appState.t("选择...", "Open...")) { pickExistingSQLiteFile() }
+                            Button(appState.t("新建...", "New...")) { pickNewSQLiteFile() }
                         }
                     }
                 } else {
-                    Section("Server Configuration") {
-                        TextField("Host", text: $host)
-                        TextField("Port", text: $port)
-                        TextField("Username", text: $username)
-                        SecureField("Password (Saved in Encrypted Vault)", text: $password)
-                        Toggle("Require SSL/TLS", isOn: $useSSL)
+                    Section(appState.t("服务器配置", "Server Configuration")) {
+                        TextField(appState.t("主机地址", "Host"), text: $host)
+                        TextField(appState.t("端口", "Port"), text: $port)
+                        TextField(appState.t("用户名", "Username"), text: $username)
+                        SecureField(appState.t("密码（加密保存）", "Password (Saved in Encrypted Vault)"), text: $password)
+                        Toggle(appState.t("启用 SSL/TLS 加密", "Require SSL/TLS"), isOn: $useSSL)
                     }
 
-                    Section("Databases (Optional • Multi-Select)") {
+                    Section(appState.t("数据库（可选 • 支持多选）", "Databases (Optional • Multi-Select)")) {
                         HStack(spacing: 8) {
-                            Text(selectedDatabases.isEmpty ? "None selected (browse all after connect)" : "\(selectedDatabases.count) selected: \(selectedDatabases.joined(separator: ", "))")
+                            Text(selectedDatabases.isEmpty
+                                 ? appState.t("未指定（连接后浏览全部数据库）", "None selected (browse all after connect)")
+                                 : appState.t("已选 \(selectedDatabases.count) 个：\(selectedDatabases.joined(separator: ", "))", "\(selectedDatabases.count) selected: \(selectedDatabases.joined(separator: ", "))"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
@@ -140,7 +142,7 @@ struct ConnectionSheet: View {
                                 if isFetchingDatabases {
                                     ProgressView().controlSize(.small)
                                 } else {
-                                    Label("Fetch Databases", systemImage: "arrow.clockwise")
+                                    Label(appState.t("获取库列表", "Fetch Databases"), systemImage: "arrow.clockwise")
                                 }
                             }
                             .disabled(isFetchingDatabases || !canSubmit)
@@ -148,13 +150,13 @@ struct ConnectionSheet: View {
 
                         if !selectableDatabases.isEmpty {
                             HStack {
-                                Button("Select User DBs") {
+                                Button(appState.t("仅选业务库", "Select User DBs")) {
                                     selectedDatabases = selectableDatabases.filter {
                                         !["information_schema", "mysql", "performance_schema", "sys", "template0", "template1"].contains($0.lowercased())
                                     }
                                 }
                                 .controlSize(.small)
-                                Button("Clear") {
+                                Button(appState.t("清空", "Clear")) {
                                     selectedDatabases = []
                                 }
                                 .controlSize(.small)
@@ -184,8 +186,8 @@ struct ConnectionSheet: View {
                         }
 
                         HStack(spacing: 6) {
-                            TextField("Optional: add DB name manually...", text: $manualDatabaseInput)
-                            Button("Add") {
+                            TextField(appState.t("可选：手动输入数据库名...", "Optional: add DB name manually..."), text: $manualDatabaseInput)
+                            Button(appState.t("添加", "Add")) {
                                 let trimmed = manualDatabaseInput.trimmingCharacters(in: .whitespacesAndNewlines)
                                 if !trimmed.isEmpty && !selectedDatabases.contains(trimmed) {
                                     selectedDatabases.append(trimmed)
@@ -196,15 +198,15 @@ struct ConnectionSheet: View {
                         }
                     }
 
-                    Section("SSH Tunnel") {
-                        Toggle("Connect via SSH Tunnel", isOn: $useSSHTunnel)
+                    Section(appState.t("SSH 隧道", "SSH Tunnel")) {
+                        Toggle(appState.t("通过 SSH 隧道连接", "Connect via SSH Tunnel"), isOn: $useSSHTunnel)
                         if useSSHTunnel {
-                            TextField("SSH Host", text: $sshHost, prompt: Text("bastion.example.com"))
-                            TextField("SSH Port", text: $sshPort)
-                            TextField("SSH Username", text: $sshUsername, prompt: Text("ubuntu"))
+                            TextField(appState.t("SSH 主机", "SSH Host"), text: $sshHost, prompt: Text("bastion.example.com"))
+                            TextField(appState.t("SSH 端口", "SSH Port"), text: $sshPort)
+                            TextField(appState.t("SSH 用户名", "SSH Username"), text: $sshUsername, prompt: Text("ubuntu"))
                             HStack {
-                                TextField("Private Key (Optional)", text: $sshKeyPath, prompt: Text("~/.ssh/id_ed25519"))
-                                Button("Browse...") { pickSSHKeyFile() }
+                                TextField(appState.t("私钥路径（可选）", "Private Key (Optional)"), text: $sshKeyPath, prompt: Text("~/.ssh/id_ed25519"))
+                                Button(appState.t("浏览...", "Browse...")) { pickSSHKeyFile() }
                             }
                         }
                     }
@@ -231,14 +233,14 @@ struct ConnectionSheet: View {
                     if isTesting {
                         ProgressView().controlSize(.small)
                     } else {
-                        Text("Test Connection")
+                        Text(appState.t("测试连接", "Test Connection"))
                     }
                 }
                 .disabled(isTesting || !canSubmit)
 
                 Spacer()
 
-                Button("Save") {
+                Button(appState.t("保存", "Save")) {
                     Task {
                         let profile = buildProfile()
                         await appState.saveProfile(profile, password: password.isEmpty ? nil : password)
@@ -247,7 +249,7 @@ struct ConnectionSheet: View {
                 }
                 .disabled(!canSubmit)
 
-                Button("Save & Connect") {
+                Button(appState.t("保存并连接", "Save & Connect")) {
                     Task {
                         let profile = buildProfile()
                         await appState.saveProfile(profile, password: password.isEmpty ? nil : password)
@@ -272,7 +274,7 @@ struct ConnectionSheet: View {
     private func applyConnectionURI() {
         guard let parsed = ParsedConnectionURI.parse(connectionURIInput) else {
             testSucceeded = false
-            testResultMessage = "Unrecognized URI. Expected mysql://, postgresql://, or sqlite path."
+            testResultMessage = appState.t("无法识别的连接 URI，应为 mysql://、postgresql:// 或 SQLite 路径。", "Unrecognized URI. Expected mysql://, postgresql://, or sqlite path.")
             return
         }
         kind = parsed.kind
@@ -295,7 +297,7 @@ struct ConnectionSheet: View {
             }
         }
         testSucceeded = true
-        testResultMessage = "Imported fields from connection URI."
+        testResultMessage = appState.t("已从连接 URI 导入配置。", "Imported fields from connection URI.")
     }
 
     private var canSubmit: Bool {
@@ -373,7 +375,7 @@ struct ConnectionSheet: View {
             switch result {
             case .success:
                 testSucceeded = true
-                testResultMessage = "Connection succeeded."
+                testResultMessage = appState.t("连接成功。", "Connection succeeded.")
             case .failure(let error):
                 testSucceeded = false
                 testResultMessage = error.localizedDescription
@@ -387,9 +389,9 @@ struct ConnectionSheet: View {
             testSucceeded = true
             if !dbs.isEmpty {
                 availableDatabases = dbs
-                testResultMessage = "Connection succeeded (\(dbs.count) database(s) found)."
+                testResultMessage = appState.t("连接成功（发现 \(dbs.count) 个数据库）。", "Connection succeeded (\(dbs.count) database(s) found).")
             } else {
-                testResultMessage = "Connection succeeded."
+                testResultMessage = appState.t("连接成功。", "Connection succeeded.")
             }
         case .failure(let error):
             testSucceeded = false
@@ -411,7 +413,7 @@ struct ConnectionSheet: View {
         case .success(let dbs):
             availableDatabases = dbs
             testSucceeded = true
-            testResultMessage = "Loaded \(dbs.count) database(s)."
+            testResultMessage = appState.t("已加载 \(dbs.count) 个数据库。", "Loaded \(dbs.count) database(s).")
         case .failure(let error):
             testSucceeded = false
             testResultMessage = error.localizedDescription
@@ -423,7 +425,7 @@ struct ConnectionSheet: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.message = "Select an existing SQLite database file"
+        panel.message = appState.t("选择已有 SQLite 数据库文件", "Select an existing SQLite database file")
         if panel.runModal() == .OK, let url = panel.url {
             filePath = url.path
             if name.isEmpty {
@@ -435,7 +437,7 @@ struct ConnectionSheet: View {
     private func pickNewSQLiteFile() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "database.sqlite"
-        panel.message = "Choose where to create a new SQLite database"
+        panel.message = appState.t("选择新建 SQLite 数据库文件保存位置", "Choose where to create a new SQLite database")
         if panel.runModal() == .OK, let url = panel.url {
             filePath = url.path
             if name.isEmpty {
@@ -451,7 +453,7 @@ struct ConnectionSheet: View {
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
         panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
-        panel.message = "Select an SSH private key file"
+        panel.message = appState.t("选择 SSH 私钥文件", "Select an SSH private key file")
         if panel.runModal() == .OK, let url = panel.url {
             sshKeyPath = url.path
         }

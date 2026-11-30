@@ -3,6 +3,7 @@ import AppKit
 import TableForgeCore
 
 struct RowInspectorView: View {
+    @Environment(AppState.self) private var appState
     let result: QueryResult
     let rowIndex: Int
     let pendingChanges: PendingChangeSet?
@@ -18,10 +19,10 @@ struct RowInspectorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Label("Row #\(rowIndex + 1)", systemImage: "sidebar.right")
+                Label(appState.t("第 \(rowIndex + 1) 行", "Row #\(rowIndex + 1)"), systemImage: "sidebar.right")
                     .font(.headline)
                 Spacer()
-                Toggle("Pretty JSON", isOn: $prettyPrintJSON)
+                Toggle(appState.t("美化 JSON", "Pretty JSON"), isOn: $prettyPrintJSON)
                     .toggleStyle(.checkbox)
                     .font(.caption)
                 Button {
@@ -49,7 +50,7 @@ struct RowInspectorView: View {
                     .padding(12)
                 }
             } else {
-                ContentUnavailableView("Select a Row", systemImage: "cursorarrow.click")
+                ContentUnavailableView(appState.t("请选择一行", "Select a Row"), systemImage: "cursorarrow.click")
             }
         }
         .frame(width: 340)
@@ -80,7 +81,7 @@ struct RowInspectorView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if isDirty {
-                    Text("Modified")
+                    Text(appState.t("已修改", "Modified"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.orange)
                 }
@@ -92,7 +93,7 @@ struct RowInspectorView: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("Copy Value")
+                .help(appState.t("复制值", "Copy Value"))
 
                 Button {
                     if transformColumn == col.name {
@@ -106,7 +107,7 @@ struct RowInspectorView: View {
                         .foregroundStyle(transformColumn == col.name ? Color.accentColor : .secondary)
                 }
                 .buttonStyle(.borderless)
-                .help("Auto-Detect & Transform Value")
+                .help(appState.t("自动识别与转换值", "Auto-Detect & Transform Value"))
 
                 if isEditable, !isBlob(value) {
                     Button {
@@ -121,7 +122,7 @@ struct RowInspectorView: View {
                             .font(.caption)
                     }
                     .buttonStyle(.borderless)
-                    .help("Edit Value")
+                    .help(appState.t("编辑值", "Edit Value"))
                 }
             }
 
@@ -135,13 +136,13 @@ struct RowInspectorView: View {
                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.accentColor.opacity(0.6)))
 
                 HStack {
-                    Button("Set NULL") {
+                    Button(appState.t("设为 NULL", "Set NULL")) {
                         onUpdateCell?(col.name, .null)
                         editingColumn = nil
                     }
                     .controlSize(.small)
                     Spacer()
-                    Button("Apply") {
+                    Button(appState.t("应用", "Apply")) {
                         let parsed = CellValue.fromUserInput(draftText, hintType: col.declaredType)
                         onUpdateCell?(col.name, parsed)
                         editingColumn = nil
@@ -164,11 +165,11 @@ struct RowInspectorView: View {
                 let analysis = CellDataTransformer.analyze(value, columnHintType: col.declaredType)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 4) {
-                        Text("Source:")
+                        Text(appState.t("源类型:", "Source:"))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         ForEach(analysis.detectedKinds.prefix(2), id: \.self) { kind in
-                            Text(kind.rawValue)
+                            Text(appState.language.localized(kind))
                                 .font(.system(size: 10, weight: .semibold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
@@ -180,7 +181,7 @@ struct RowInspectorView: View {
 
                     ForEach(analysis.targets.prefix(8)) { target in
                         HStack(spacing: 6) {
-                            Text(target.title)
+                            Text(appState.language.localizedTargetTitle(target.title))
                                 .font(.caption2.weight(.medium))
                                 .frame(width: 112, alignment: .leading)
                                 .lineLimit(1)
@@ -198,7 +199,7 @@ struct RowInspectorView: View {
                             }
                             .buttonStyle(.borderless)
                             if isEditable {
-                                Button("Apply") {
+                                Button(appState.t("应用", "Apply")) {
                                     onUpdateCell?(col.name, target.targetValue)
                                     transformColumn = nil
                                 }

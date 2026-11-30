@@ -3,6 +3,7 @@ import AppKit
 import TableForgeCore
 
 struct CellTransformBar: View {
+    @Environment(AppState.self) private var appState
     let rowIndex: Int
     let column: ColumnMetadata
     let value: CellValue
@@ -40,11 +41,11 @@ struct CellTransformBar: View {
                     .frame(height: 12)
 
                 HStack(spacing: 4) {
-                    Text("Detected:")
+                    Text(appState.t("识别类型:", "Detected:"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     ForEach(current.detectedKinds.prefix(3), id: \.self) { kind in
-                        Text(kind.rawValue)
+                        Text(appState.language.localized(kind))
                             .font(.system(size: 10, weight: .semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -62,7 +63,7 @@ struct CellTransformBar: View {
 
                 Spacer()
 
-                Text("\(current.targets.count) targets")
+                Text(appState.t("\(current.targets.count) 项转换", "\(current.targets.count) targets"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
 
@@ -75,7 +76,7 @@ struct CellTransformBar: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help(isExpanded ? "Collapse Converter" : "Expand Converter")
+                .help(isExpanded ? appState.t("收起转换器", "Collapse Converter") : appState.t("展开转换器", "Expand Converter"))
 
                 Button {
                     onClose()
@@ -84,7 +85,7 @@ struct CellTransformBar: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("Close Cell Converter")
+                .help(appState.t("关闭单元格转换器", "Close Cell Converter"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -109,14 +110,14 @@ struct CellTransformBar: View {
         .popover(item: $previewingTarget) { target in
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(target.title)
+                    Text(appState.language.localizedTargetTitle(target.title))
                         .font(.headline)
                     Spacer()
-                    Button("Copy") {
+                    Button(appState.t("复制", "Copy")) {
                         copyText(target.targetValue.displayText, id: target.id)
                     }
                     if isEditable, let onApplyValue {
-                        Button("Apply to Cell") {
+                        Button(appState.t("应用到单元格", "Apply to Cell")) {
                             onApplyValue(target.targetValue)
                             previewingTarget = nil
                         }
@@ -143,7 +144,7 @@ struct CellTransformBar: View {
             .replacingOccurrences(of: "\r", with: "")
 
         HStack(spacing: 8) {
-            Text(target.category)
+            Text(appState.language.localizedCategory(target.category))
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(width: 62, alignment: .leading)
@@ -152,7 +153,7 @@ struct CellTransformBar: View {
                 .background(Color.secondary.opacity(0.1))
                 .clipShape(RoundedRectangle(cornerRadius: 4))
 
-            Text(target.title)
+            Text(appState.language.localizedTargetTitle(target.title))
                 .font(.caption.weight(.medium))
                 .frame(width: 175, alignment: .leading)
                 .lineLimit(1)
@@ -167,10 +168,10 @@ struct CellTransformBar: View {
                 .onTapGesture {
                     previewingTarget = target
                 }
-                .help("Click to inspect full converted value")
+                .help(appState.t("点击查看完整转换结果", "Click to inspect full converted value"))
 
             if copiedTargetID == target.id {
-                Text("Copied")
+                Text(appState.t("已复制", "Copied"))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.green)
             }
@@ -182,12 +183,12 @@ struct CellTransformBar: View {
                     .font(.caption)
             }
             .buttonStyle(.borderless)
-            .help("Inspect Full Output")
+            .help(appState.t("查看完整输出", "Inspect Full Output"))
 
             Button {
                 copyText(target.targetValue.displayText, id: target.id)
             } label: {
-                Label("Copy", systemImage: "doc.on.doc")
+                Label(appState.t("复制", "Copy"), systemImage: "doc.on.doc")
                     .font(.caption)
             }
             .buttonStyle(.bordered)
@@ -197,7 +198,7 @@ struct CellTransformBar: View {
                 Button {
                     onApplyValue(target.targetValue)
                 } label: {
-                    Label("Apply", systemImage: "checkmark")
+                    Label(appState.t("应用", "Apply"), systemImage: "checkmark")
                         .font(.caption)
                 }
                 .buttonStyle(.borderedProminent)

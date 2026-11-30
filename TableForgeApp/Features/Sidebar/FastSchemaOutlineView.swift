@@ -8,10 +8,21 @@ enum SidebarObjectKindFilter: String, CaseIterable, Identifiable {
     case view = "Views"
     case index = "Indexes"
     var id: String { rawValue }
+
+    func title(for lang: AppLanguage) -> String {
+        guard lang == .zhHans else { return rawValue }
+        switch self {
+        case .all: return "全部"
+        case .table: return "表"
+        case .view: return "视图"
+        case .index: return "索引"
+        }
+    }
 }
 
 struct FastSchemaOutlineView: NSViewRepresentable {
     let appState: AppState
+    let language: AppLanguage
     let schemaRevision: Int
     let activeDatabases: [String]
     let searchText: String
@@ -265,7 +276,7 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                         } else {
                             let placeholderID = "ph:\(db):\(obj.name)"
                             seenIDs.insert(placeholderID)
-                            objNode.children = [node(id: placeholderID, kind: .placeholder(text: "Loading columns..."))]
+                            objNode.children = [node(id: placeholderID, kind: .placeholder(text: p.language.t("加载字段中...", "Loading columns...")))]
                         }
                     } else {
                         objNode.children = []
@@ -464,31 +475,32 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                 return
             }
             outlineView.selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
+            let lang = parent.language
 
             switch node.kind {
             case .database(let dbName, _):
-                addMenuItem(menu, title: "Table Metadata List", action: #selector(ctxMetadataList(_:)), object: dbName)
-                addMenuItem(menu, title: "New SQL Tab", action: #selector(ctxNewSQL(_:)), object: dbName)
-                addMenuItem(menu, title: "ER Diagram", action: #selector(ctxERDiagram(_:)), object: dbName)
+                addMenuItem(menu, title: lang.t("表元数据列表", "Table Metadata List"), action: #selector(ctxMetadataList(_:)), object: dbName)
+                addMenuItem(menu, title: lang.t("新建 SQL 查询页", "New SQL Tab"), action: #selector(ctxNewSQL(_:)), object: dbName)
+                addMenuItem(menu, title: lang.t("打开 ER 关系图", "ER Diagram"), action: #selector(ctxERDiagram(_:)), object: dbName)
                 if parent.appState.activeProfile?.kind.isFileBased == false && parent.activeDatabases.count > 1 {
                     menu.addItem(.separator())
-                    addMenuItem(menu, title: "Hide '\(dbName)' from Sidebar", action: #selector(ctxHideDB(_:)), object: dbName)
+                    addMenuItem(menu, title: lang.t("从侧边栏隐藏 '\(dbName)'", "Hide '\(dbName)' from Sidebar"), action: #selector(ctxHideDB(_:)), object: dbName)
                 }
 
             case .object(let db, let summary, _, _):
                 if summary.kind == .table || summary.kind == .view {
-                    addMenuItem(menu, title: "Open Data", action: #selector(ctxOpenData(_:)), object: (db, summary.name))
-                    addMenuItem(menu, title: "View Structure & DDL", action: #selector(ctxOpenStructure(_:)), object: (db, summary.name))
-                    addMenuItem(menu, title: "New SELECT Query", action: #selector(ctxNewSelect(_:)), object: (db, summary.name))
+                    addMenuItem(menu, title: lang.t("打开表数据", "Open Data"), action: #selector(ctxOpenData(_:)), object: (db, summary.name))
+                    addMenuItem(menu, title: lang.t("查看结构与 DDL", "View Structure & DDL"), action: #selector(ctxOpenStructure(_:)), object: (db, summary.name))
+                    addMenuItem(menu, title: lang.t("新建 SELECT 查询", "New SELECT Query"), action: #selector(ctxNewSelect(_:)), object: (db, summary.name))
                     menu.addItem(.separator())
                 }
-                addMenuItem(menu, title: "Copy Name", action: #selector(ctxCopyName(_:)), object: summary.name)
+                addMenuItem(menu, title: lang.t("复制名称", "Copy Name"), action: #selector(ctxCopyName(_:)), object: summary.name)
                 let qualified = parent.appState.connection(for: db)?.dialect.qualifiedTableName(table: summary.name, schema: db) ?? "\(db).\(summary.name)"
-                addMenuItem(menu, title: "Copy Qualified Name", action: #selector(ctxCopyName(_:)), object: qualified)
+                addMenuItem(menu, title: lang.t("复制完整限定名", "Copy Qualified Name"), action: #selector(ctxCopyName(_:)), object: qualified)
 
             case .column(let db, let table, let meta, _):
-                addMenuItem(menu, title: "Copy Column Name", action: #selector(ctxCopyName(_:)), object: meta.name)
-                addMenuItem(menu, title: "Query DISTINCT Values", action: #selector(ctxSelectDistinct(_:)), object: (db, table, meta.name))
+                addMenuItem(menu, title: lang.t("复制列名", "Copy Column Name"), action: #selector(ctxCopyName(_:)), object: meta.name)
+                addMenuItem(menu, title: lang.t("查询该列去重值 (DISTINCT)", "Query DISTINCT Values"), action: #selector(ctxSelectDistinct(_:)), object: (db, table, meta.name))
 
             case .placeholder:
                 break

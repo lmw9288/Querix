@@ -57,7 +57,7 @@ struct TableDataView: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
                     Text(localError).font(.callout)
                     Spacer()
-                    Button("Dismiss") { self.localError = nil }
+                    Button(appState.t("关闭", "Dismiss")) { self.localError = nil }
                         .buttonStyle(.borderless)
                 }
                 .padding(.horizontal, 12)
@@ -97,7 +97,8 @@ struct TableDataView: View {
                         onFilterByValue: { columnName, value in
                             filterByCellValue(column: columnName, value: value)
                         },
-                        dialect: appState.connection(for: database)?.dialect
+                        dialect: appState.connection(for: database)?.dialect,
+                        language: appState.language
                     )
 
                     if showRowInspector, let selectedRowIndex {
@@ -117,11 +118,11 @@ struct TableDataView: View {
                 }
             } else if isLoading {
                 Spacer()
-                ProgressView("Loading \(tableName)...")
+                ProgressView(appState.t("正在加载 \(tableName)...", "Loading \(tableName)..."))
                 Spacer()
             } else {
                 Spacer()
-                Text("No data loaded.")
+                Text(appState.t("暂无数据。", "No data loaded."))
                     .foregroundStyle(.secondary)
                 Spacer()
             }
@@ -204,7 +205,7 @@ struct TableDataView: View {
     private var filterAndActionBar: some View {
         HStack(spacing: 8) {
             if !columns.isEmpty {
-                Picker("Column", selection: $filterColumn) {
+                Picker(appState.t("列名", "Column"), selection: $filterColumn) {
                     ForEach(columns) { col in
                         Text(col.name).tag(col.name)
                     }
@@ -212,7 +213,7 @@ struct TableDataView: View {
                 .labelsHidden()
                 .frame(width: 140)
 
-                Picker("Operator", selection: $filterOperator) {
+                Picker(appState.t("运算符", "Operator"), selection: $filterOperator) {
                     ForEach(FilterOperator.allCases, id: \.self) { op in
                         Text(op.rawValue).tag(op)
                     }
@@ -221,7 +222,7 @@ struct TableDataView: View {
                 .frame(width: 115)
 
                 if filterOperator.requiresValue {
-                    TextField("Filter value (⌘F)...", text: $filterValue)
+                    TextField(appState.t("筛选值 (⌘F)...", "Filter value (⌘F)..."), text: $filterValue)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 220)
                         .focused($isFilterFocused)
@@ -230,9 +231,9 @@ struct TableDataView: View {
                         }
                 }
 
-                Button("Filter") { applyFilter() }
+                Button(appState.t("筛选", "Filter")) { applyFilter() }
                 if activeFilter != nil {
-                    Button("Clear") { clearFilter() }
+                    Button(appState.t("清除", "Clear")) { clearFilter() }
                         .buttonStyle(.borderless)
                 }
             }
@@ -243,40 +244,40 @@ struct TableDataView: View {
                 Button {
                     showAddRowSheet = true
                 } label: {
-                    Label("Add Row", systemImage: "plus")
+                    Label(appState.t("新增行", "Add Row"), systemImage: "plus")
                 }
             }
 
             Button {
                 showCellTransformBar.toggle()
             } label: {
-                Label("Transform", systemImage: "wand.and.stars")
+                Label(appState.t("转换", "Transform"), systemImage: "wand.and.stars")
             }
             .disabled(result == nil || selectedRowIndex == nil || selectedCellColumn == nil)
-            .help("Toggle Cell Data Converter")
+            .help(appState.t("切换单元格数据转换器", "Toggle Cell Data Converter"))
 
             Button {
                 showRowInspector.toggle()
             } label: {
-                Label("Inspector", systemImage: "sidebar.right")
+                Label(appState.t("检查器", "Inspector"), systemImage: "sidebar.right")
             }
             .disabled(result == nil || selectedRowIndex == nil)
-            .help("Inspect & Pretty-Print Selected Row")
+            .help(appState.t("查看并格式化当前选中行", "Inspect & Pretty-Print Selected Row"))
 
             Button {
                 appState.openTableStructure(tableName, database: database)
             } label: {
-                Label("Structure", systemImage: "list.bullet.rectangle")
+                Label(appState.t("表结构", "Structure"), systemImage: "list.bullet.rectangle")
             }
 
             Menu {
                 ForEach(ExportFormat.allCases, id: \.self) { fmt in
-                    Button("Export as \(fmt.rawValue)...") {
+                    Button(appState.t("导出为 \(fmt.rawValue)...", "Export as \(fmt.rawValue)...")) {
                         exportResult(format: fmt)
                     }
                 }
             } label: {
-                Label("Export", systemImage: "square.and.arrow.up")
+                Label(appState.t("导出", "Export"), systemImage: "square.and.arrow.up")
             }
             .disabled(result == nil)
 
@@ -286,7 +287,7 @@ struct TableDataView: View {
                 Image(systemName: "arrow.clockwise")
             }
             .keyboardShortcut("r", modifiers: .command)
-            .help("Refresh Data (⌘R)")
+            .help(appState.t("刷新数据 (⌘R)", "Refresh Data (⌘R)"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -296,20 +297,20 @@ struct TableDataView: View {
         HStack(spacing: 12) {
             Image(systemName: "pencil.circle.fill")
                 .foregroundStyle(.orange)
-            Text("\(pendingChanges.totalChangeCount) pending change(s)")
+            Text(appState.t("\(pendingChanges.totalChangeCount) 项待提交变更", "\(pendingChanges.totalChangeCount) pending change(s)"))
                 .font(.callout.weight(.medium))
 
             Spacer()
 
-            Button("Discard") {
+            Button(appState.t("放弃修改", "Discard")) {
                 pendingChanges.clear()
             }
 
-            Button("Preview SQL") {
+            Button(appState.t("预览 SQL", "Preview SQL")) {
                 preparePreviewSQL()
             }
 
-            Button("Commit") {
+            Button(appState.t("提交 (⌘S)", "Commit")) {
                 Task { await commitPendingChanges() }
             }
             .buttonStyle(.borderedProminent)
@@ -329,10 +330,10 @@ struct TableDataView: View {
                 let displayedTotal = exactTotalCount ?? result.totalRowCount
                 let totalText = displayedTotal.map { count -> String in
                     let prefix = usesEstimate ? "~" : ""
-                    return " of \(prefix)\(count.formatted())"
+                    return appState.t(" / 共 \(prefix)\(count.formatted()) 行", " of \(prefix)\(count.formatted())")
                 } ?? ""
                 HStack(spacing: 4) {
-                    Text("Rows \(start)–\(end)\(totalText)")
+                    Text(appState.t("第 \(start)–\(end) 行\(totalText)", "Rows \(start)–\(end)\(totalText)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if usesEstimate {
@@ -342,12 +343,12 @@ struct TableDataView: View {
                             if isCountingExact {
                                 ProgressView().controlSize(.mini)
                             } else {
-                                Text("Exact")
+                                Text(appState.t("精确计数", "Exact"))
                                     .font(.caption2)
                             }
                         }
                         .buttonStyle(.borderless)
-                        .help("Run exact SELECT COUNT(*)")
+                        .help(appState.t("执行精确 SELECT COUNT(*)", "Run exact SELECT COUNT(*)"))
                     }
                 }
 
@@ -356,11 +357,11 @@ struct TableDataView: View {
                     .foregroundStyle(.secondary)
 
                 if !result.isEditable {
-                    Text("Read-only grid (no primary key)")
+                    Text(appState.t("只读表格（无主键）", "Read-only grid (no primary key)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if appState.isReadOnlyEffective {
-                    Text("Connection locked read-only")
+                    Text(appState.t("连接已锁定只读", "Connection locked read-only"))
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
@@ -368,11 +369,11 @@ struct TableDataView: View {
 
             Spacer()
 
-            Picker("Page Size", selection: $pageSize) {
-                Text("100 / page").tag(100)
-                Text("200 / page").tag(200)
-                Text("500 / page").tag(500)
-                Text("1000 / page").tag(1000)
+            Picker(appState.t("每页条数", "Page Size"), selection: $pageSize) {
+                Text(appState.t("100 / 页", "100 / page")).tag(100)
+                Text(appState.t("200 / 页", "200 / page")).tag(200)
+                Text(appState.t("500 / 页", "500 / page")).tag(500)
+                Text(appState.t("1000 / 页", "1000 / page")).tag(1000)
             }
             .labelsHidden()
             .frame(width: 110)
@@ -388,7 +389,7 @@ struct TableDataView: View {
                 Image(systemName: "chevron.left.to.line")
             }
             .disabled(pageIndex == 0 || isLoading)
-            .help("First Page")
+            .help(appState.t("第一页", "First Page"))
 
             Button {
                 pageIndex = max(0, pageIndex - 1)
@@ -397,7 +398,7 @@ struct TableDataView: View {
                 Image(systemName: "chevron.left")
             }
             .disabled(pageIndex == 0 || isLoading)
-            .help("Previous Page")
+            .help(appState.t("上一页", "Previous Page"))
 
             Text(totalPagesText)
                 .font(.caption.monospacedDigit())
@@ -409,7 +410,7 @@ struct TableDataView: View {
                 Image(systemName: "chevron.right")
             }
             .disabled(isLoading || !hasNextPage)
-            .help("Next Page")
+            .help(appState.t("下一页", "Next Page"))
 
             if let lastPageIndex {
                 Button {
@@ -419,7 +420,7 @@ struct TableDataView: View {
                     Image(systemName: "chevron.right.to.line")
                 }
                 .disabled(isLoading || pageIndex >= lastPageIndex)
-                .help("Last Page")
+                .help(appState.t("最后一页", "Last Page"))
             }
         }
         .padding(.horizontal, 12)
@@ -433,9 +434,9 @@ struct TableDataView: View {
 
     private var totalPagesText: String {
         if let last = lastPageIndex {
-            return "Page \(pageIndex + 1) / \(last + 1)"
+            return appState.t("第 \(pageIndex + 1) / \(last + 1) 页", "Page \(pageIndex + 1) / \(last + 1)")
         }
-        return "Page \(pageIndex + 1)"
+        return appState.t("第 \(pageIndex + 1) 页", "Page \(pageIndex + 1)")
     }
 
     private var hasNextPage: Bool {
@@ -630,13 +631,14 @@ private enum SortOrderToggle {
 }
 
 private struct SQLPreviewSheet: View {
+    @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     let sql: String
     let onCommit: () async -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("SQL Change Preview")
+            Text(appState.t("变更 SQL 预览", "SQL Change Preview"))
                 .font(.headline)
 
             ScrollView {
@@ -651,13 +653,13 @@ private struct SQLPreviewSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
 
             HStack {
-                Button("Copy SQL") {
+                Button(appState.t("复制 SQL", "Copy SQL")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(sql, forType: .string)
                 }
                 Spacer()
-                Button("Cancel") { dismiss() }
-                Button("Execute & Commit") {
+                Button(appState.t("取消", "Cancel")) { dismiss() }
+                Button(appState.t("执行并提交", "Execute & Commit")) {
                     Task {
                         await onCommit()
                         dismiss()
@@ -672,6 +674,7 @@ private struct SQLPreviewSheet: View {
 }
 
 private struct AddRowSheet: View {
+    @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     let tableName: String
     let columns: [ColumnMetadata]
@@ -681,7 +684,7 @@ private struct AddRowSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Insert Row into \(tableName)")
+            Text(appState.t("向 \(tableName) 插入新行", "Insert Row into \(tableName)"))
                 .font(.headline)
 
             ScrollView {
@@ -698,7 +701,7 @@ private struct AddRowSheet: View {
                             .frame(width: 160, alignment: .leading)
 
                             TextField(
-                                col.defaultValue.map { "Default: \($0)" } ?? (col.isNullable ? "NULL" : "Required"),
+                                col.defaultValue.map { appState.t("默认值: \($0)", "Default: \($0)") } ?? (col.isNullable ? "NULL" : appState.t("必填", "Required")),
                                 text: Binding(
                                     get: { inputs[col.name] ?? "" },
                                     set: { inputs[col.name] = $0 }
@@ -712,12 +715,12 @@ private struct AddRowSheet: View {
             }
 
             HStack {
-                Text("Leave blank to omit column (uses DEFAULT / AUTOINCREMENT).")
+                Text(appState.t("留空将省略该列（使用 DEFAULT 或自增）。", "Leave blank to omit column (uses DEFAULT / AUTOINCREMENT)."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Cancel") { dismiss() }
-                Button("Stage Insert") {
+                Button(appState.t("取消", "Cancel")) { dismiss() }
+                Button(appState.t("暂存插入", "Stage Insert")) {
                     var values: [String: CellValue] = [:]
                     for col in columns {
                         if let raw = inputs[col.name], !raw.isEmpty {

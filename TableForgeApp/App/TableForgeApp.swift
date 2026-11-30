@@ -13,42 +13,42 @@ struct TableForgeApp: App {
         .defaultSize(width: 1240, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Connection...") {
+                Button(appState.t("新建连接...", "New Connection...")) {
                     appState.editingProfile = nil
                     appState.showConnectionSheet = true
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
-                Button("New SQL Tab") {
+                Button(appState.t("新建 SQL 查询页", "New SQL Tab")) {
                     appState.openNewSQLConsole()
                 }
                 .keyboardShortcut("t", modifiers: .command)
                 .disabled(appState.activeConnection == nil)
 
-                Button("Quick Open Table / Command...") {
+                Button(appState.t("快速跳转表或命令...", "Quick Open Table / Command...")) {
                     appState.showQuickOpenPalette = true
                 }
                 .keyboardShortcut("p", modifiers: .command)
 
-                Button("Close Active Tab") {
+                Button(appState.t("关闭当前页签", "Close Active Tab")) {
                     appState.closeSelectedTab()
                 }
                 .keyboardShortcut("w", modifiers: .command)
                 .disabled(appState.tabs.isEmpty)
 
-                Button("Tables Metadata Overview") {
+                Button(appState.t("表元数据总览", "Tables Metadata Overview")) {
                     appState.openTableMetadataList()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(appState.activeConnection == nil)
 
-                Button("Toggle AI Agent Panel") {
+                Button(appState.t("切换 AI Agent 面板", "Toggle AI Agent Panel")) {
                     appState.showAIAgentPanel.toggle()
                 }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(appState.activeConnection == nil)
 
-                Button("Refresh Schema") {
+                Button(appState.t("刷新表结构", "Refresh Schema")) {
                     Task { await appState.refreshSchema() }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -56,20 +56,20 @@ struct TableForgeApp: App {
 
                 Divider()
 
-                Button("View Application Logs...") {
+                Button(appState.t("查看应用日志...", "View Application Logs...")) {
                     appState.showLogViewerSheet = true
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
             }
 
-            CommandMenu("Tabs") {
-                Button("Previous Tab") {
+            CommandMenu(appState.t("页签", "Tabs")) {
+                Button(appState.t("上一个页签", "Previous Tab")) {
                     appState.selectAdjacentTab(offset: -1)
                 }
                 .keyboardShortcut("[", modifiers: [.command, .shift])
                 .disabled(appState.tabs.count < 2)
 
-                Button("Next Tab") {
+                Button(appState.t("下一个页签", "Next Tab")) {
                     appState.selectAdjacentTab(offset: 1)
                 }
                 .keyboardShortcut("]", modifiers: [.command, .shift])
@@ -78,11 +78,26 @@ struct TableForgeApp: App {
                 Divider()
 
                 ForEach(1...9, id: \.self) { index in
-                    Button("Tab \(index)") {
+                    Button(appState.t("切换到第 \(index) 个页签", "Tab \(index)")) {
                         appState.selectTab(at: index)
                     }
                     .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
                     .disabled(appState.tabs.count < index)
+                }
+            }
+
+            CommandMenu(appState.t("语言 / Language", "Language / 语言")) {
+                ForEach(AppLanguage.allCases) { lang in
+                    Button {
+                        appState.setLanguage(lang)
+                    } label: {
+                        HStack {
+                            Text(lang.displayName)
+                            if appState.language == lang {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
                 }
             }
         }

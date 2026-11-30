@@ -25,6 +25,7 @@ struct SchemaSidebarView: View {
 
                 FastSchemaOutlineView(
                     appState: appState,
+                    language: appState.language,
                     schemaRevision: appState.schemaRevision,
                     activeDatabases: appState.activeDatabases,
                     searchText: debouncedSearchText,
@@ -91,7 +92,7 @@ struct SchemaSidebarView: View {
     private func connectedHeader(profile: ConnectionProfile) -> some View {
         HStack(spacing: 6) {
             Menu {
-                Section("Switch Connection") {
+                Section(appState.t("切换连接", "Switch Connection")) {
                     ForEach(appState.profiles) { saved in
                         Button {
                             guard saved.id != profile.id else { return }
@@ -107,16 +108,16 @@ struct SchemaSidebarView: View {
                     }
                 }
                 Divider()
-                Button("Edit Connection...") {
+                Button(appState.t("编辑当前连接...", "Edit Connection...")) {
                     appState.editingProfile = profile
                     appState.showConnectionSheet = true
                 }
-                Button("New Connection...") {
+                Button(appState.t("新建连接...", "New Connection...")) {
                     appState.editingProfile = nil
                     appState.showConnectionSheet = true
                 }
                 Divider()
-                Button("Disconnect", role: .destructive) {
+                Button(appState.t("断开连接", "Disconnect"), role: .destructive) {
                     Task { await appState.disconnect() }
                 }
             } label: {
@@ -160,7 +161,7 @@ struct SchemaSidebarView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Filter tables, columns...", text: $searchText)
+                TextField(appState.t("筛选表名、字段...", "Filter tables, columns..."), text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.callout)
                 if !searchText.isEmpty {
@@ -180,7 +181,7 @@ struct SchemaSidebarView: View {
 
             Picker("Kind", selection: $objectFilter) {
                 ForEach(SidebarObjectKindFilter.allCases) { kind in
-                    Text(kind.rawValue).tag(kind)
+                    Text(kind.title(for: appState.language)).tag(kind)
                 }
             }
             .pickerStyle(.segmented)
@@ -200,12 +201,12 @@ struct SchemaSidebarView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "cylinder.split.1x2")
-                        Text("DBs (\(appState.activeDatabases.count))")
+                        Text(appState.t("库 (\(appState.activeDatabases.count))", "DBs (\(appState.activeDatabases.count))"))
                     }
                     .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("Mount / Unmount Databases")
+                .help(appState.t("挂载/隐藏数据库", "Mount / Unmount Databases"))
                 .popover(isPresented: $showManageDBsPopover, arrowEdge: .top) {
                     manageDatabasesPopover
                 }
@@ -218,7 +219,7 @@ struct SchemaSidebarView: View {
                     .font(.caption)
             }
             .buttonStyle(.borderless)
-            .help("Table Metadata Overview")
+            .help(appState.t("表元数据列表", "Table Metadata Overview"))
 
             Button {
                 appState.openNewSQLConsole()
@@ -227,7 +228,7 @@ struct SchemaSidebarView: View {
                     .font(.caption)
             }
             .buttonStyle(.borderless)
-            .help("New SQL Tab")
+            .help(appState.t("新建 SQL 页签", "New SQL Tab"))
 
             Spacer()
 
@@ -240,7 +241,7 @@ struct SchemaSidebarView: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help(shouldExpandAll ? "Collapse Databases" : "Expand Databases")
+                .help(shouldExpandAll ? appState.t("折叠全部库", "Collapse Databases") : appState.t("展开全部库", "Expand Databases"))
             }
 
             Button {
@@ -251,7 +252,7 @@ struct SchemaSidebarView: View {
             }
             .buttonStyle(.borderless)
             .disabled(appState.isLoadingSchema)
-            .help("Refresh Schema")
+            .help(appState.t("刷新结构", "Refresh Schema"))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -265,7 +266,7 @@ struct SchemaSidebarView: View {
         let list = q.isEmpty ? appState.availableDatabases : appState.availableDatabases.filter { $0.lowercased().contains(q) }
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Mounted Databases")
+                Text(appState.t("已挂载数据库", "Mounted Databases"))
                     .font(.headline)
                 Spacer()
                 Text("\(appState.activeDatabases.count) / \(appState.availableDatabases.count)")
@@ -278,7 +279,7 @@ struct SchemaSidebarView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Filter databases...", text: $dbPopoverSearch)
+                TextField(appState.t("筛选数据库...", "Filter databases..."), text: $dbPopoverSearch)
                     .textFieldStyle(.plain)
                     .font(.callout)
             }
@@ -321,7 +322,7 @@ struct SchemaSidebarView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Connections")
+                Text(appState.t("连接列表", "Connections"))
                     .font(.headline)
                 Spacer()
                 Button {
@@ -331,7 +332,7 @@ struct SchemaSidebarView: View {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(.borderless)
-                .help("New Connection")
+                .help(appState.t("新建连接", "New Connection"))
             }
             .padding(.horizontal, 12)
             .padding(.top, 10)
@@ -341,7 +342,7 @@ struct SchemaSidebarView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    TextField("Filter connections...", text: $connectionSearchText)
+                    TextField(appState.t("筛选连接...", "Filter connections..."), text: $connectionSearchText)
                         .textFieldStyle(.plain)
                         .font(.callout)
                 }
@@ -355,10 +356,10 @@ struct SchemaSidebarView: View {
             if filteredProfiles.isEmpty {
                 VStack(spacing: 10) {
                     Spacer()
-                    Text(appState.profiles.isEmpty ? "No saved connections yet." : "No matching connections.")
+                    Text(appState.profiles.isEmpty ? appState.t("暂无保存的连接", "No saved connections yet.") : appState.t("无匹配的连接", "No matching connections."))
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Button("New Connection...") {
+                    Button(appState.t("新建连接...", "New Connection...")) {
                         appState.editingProfile = nil
                         appState.showConnectionSheet = true
                     }
@@ -373,6 +374,7 @@ struct SchemaSidebarView: View {
                         ForEach(filteredProfiles) { profile in
                             ConnectionProfileSidebarRow(
                                 profile: profile,
+                                language: appState.language,
                                 onConnect: {
                                     Task { await appState.connect(to: profile) }
                                 },
@@ -429,6 +431,7 @@ struct SchemaSidebarView: View {
 
 private struct ConnectionProfileSidebarRow: View {
     let profile: ConnectionProfile
+    let language: AppLanguage
     let onConnect: () -> Void
     let onEdit: () -> Void
     let onDuplicate: () -> Void
@@ -450,7 +453,7 @@ private struct ConnectionProfileSidebarRow: View {
                     .truncationMode(.middle)
             }
             Spacer()
-            Button("Connect") {
+            Button(language.t("连接", "Connect")) {
                 onConnect()
             }
             .buttonStyle(.bordered)
@@ -473,11 +476,11 @@ private struct ConnectionProfileSidebarRow: View {
             onConnect()
         }
         .contextMenu {
-            Button("Connect", action: onConnect)
-            Button("Edit...", action: onEdit)
-            Button("Duplicate", action: onDuplicate)
+            Button(language.t("连接", "Connect"), action: onConnect)
+            Button(language.t("编辑...", "Edit..."), action: onEdit)
+            Button(language.t("复制连接", "Duplicate"), action: onDuplicate)
             Divider()
-            Button("Delete", role: .destructive, action: onDelete)
+            Button(language.t("删除", "Delete"), role: .destructive, action: onDelete)
         }
     }
 }

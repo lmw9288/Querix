@@ -3,6 +3,7 @@ import AppKit
 import TableForgeCore
 
 struct LogViewerSheet: View {
+    @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
 
     @State private var entries: [LogEntry] = []
@@ -19,7 +20,7 @@ struct LogViewerSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Label("Application Logs", systemImage: "doc.text.magnifyingglass")
+                Label(appState.t("应用日志", "Application Logs"), systemImage: "doc.text.magnifyingglass")
                     .font(.headline)
 
                 Text(AppLogger.shared.logFileURL.path)
@@ -30,10 +31,10 @@ struct LogViewerSheet: View {
 
                 Spacer()
 
-                Button("Reveal in Finder") {
+                Button(appState.t("在访达中显示", "Reveal in Finder")) {
                     revealLogFile()
                 }
-                Button("Close") { dismiss() }
+                Button(appState.t("关闭", "Close")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             .padding()
@@ -41,37 +42,37 @@ struct LogViewerSheet: View {
             Divider()
 
             HStack(spacing: 10) {
-                Picker("Level", selection: $minimumLevel) {
-                    Text("All (Debug+)").tag(LogLevel.debug)
+                Picker(appState.t("级别", "Level"), selection: $minimumLevel) {
+                    Text(appState.t("全部 (Debug+)", "All (Debug+)")).tag(LogLevel.debug)
                     Text("Info+").tag(LogLevel.info)
-                    Text("Warning+").tag(LogLevel.warning)
-                    Text("Error Only").tag(LogLevel.error)
+                    Text(appState.t("Warning+", "Warning+")).tag(LogLevel.warning)
+                    Text(appState.t("仅 Error", "Error Only")).tag(LogLevel.error)
                 }
                 .labelsHidden()
                 .frame(width: 140)
                 .onChange(of: minimumLevel) { _, _ in reload() }
 
-                TextField("Filter logs...", text: $searchText)
+                TextField(appState.t("筛选日志...", "Filter logs..."), text: $searchText)
                     .textFieldStyle(.roundedBorder)
 
                 Button {
                     reload()
                 } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                    Label(appState.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
                 }
 
-                Toggle("Live Tail", isOn: $isLiveTail)
+                Toggle(appState.t("实时跟踪", "Live Tail"), isOn: $isLiveTail)
                     .toggleStyle(.checkbox)
 
-                Button("Copy All") {
+                Button(appState.t("复制全部", "Copy All")) {
                     copyDisplayedLogs()
                 }
 
-                Button("Save...") {
+                Button(appState.t("导出...", "Save...")) {
                     exportLogsToFile()
                 }
 
-                Button("Clear", role: .destructive) {
+                Button(appState.t("清空", "Clear"), role: .destructive) {
                     AppLogger.shared.clear()
                     reload()
                 }
@@ -83,9 +84,9 @@ struct LogViewerSheet: View {
 
             if filteredEntries.isEmpty {
                 ContentUnavailableView(
-                    "No Log Entries",
+                    appState.t("暂无日志", "No Log Entries"),
                     systemImage: "doc.text",
-                    description: Text("No entries match the current filter.")
+                    description: Text(appState.t("当前筛选条件下没有日志条目。", "No entries match the current filter."))
                 )
             } else {
                 List(filteredEntries) { entry in

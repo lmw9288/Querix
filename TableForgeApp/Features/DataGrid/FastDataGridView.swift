@@ -15,6 +15,7 @@ struct FastDataGridView: NSViewRepresentable {
     var onDuplicateRow: ((_ rowIndex: Int) -> Void)? = nil
     var onFilterByValue: ((_ columnName: String, _ value: CellValue) -> Void)? = nil
     var dialect: (any SQLDialect)? = nil
+    var language: AppLanguage = .zhHans
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -375,14 +376,17 @@ struct FastDataGridView: NSViewRepresentable {
 
                     parent.onSelectCell?(clickedRow, colMeta.name)
 
-                    let copyCell = NSMenuItem(title: "Copy Cell Value", action: #selector(copyClickedCell(_:)), keyEquivalent: "")
+                    let lang = parent.language
+                    let copyCell = NSMenuItem(title: lang.t("复制单元格值", "Copy Cell Value"), action: #selector(copyClickedCell(_:)), keyEquivalent: "")
                     copyCell.target = self
                     copyCell.representedObject = cellValue.displayText
                     menu.addItem(copyCell)
 
                     if parent.onFilterByValue != nil {
                         let filterItem = NSMenuItem(
-                            title: cellValue.isNull ? "Filter: \(colMeta.name) IS NULL" : "Filter by Value (= \(String(cellValue.displayText.prefix(24))))",
+                            title: cellValue.isNull
+                                ? lang.t("筛选：\(colMeta.name) IS NULL", "Filter: \(colMeta.name) IS NULL")
+                                : lang.t("按值筛选 (= \(String(cellValue.displayText.prefix(24))))", "Filter by Value (= \(String(cellValue.displayText.prefix(24))))"),
                             action: #selector(filterByClickedValue(_:)),
                             keyEquivalent: ""
                         )
@@ -393,9 +397,10 @@ struct FastDataGridView: NSViewRepresentable {
 
                     let analysis = CellDataTransformer.analyze(cellValue, columnHintType: colMeta.declaredType)
                     if !analysis.targets.isEmpty {
-                        let transformItem = NSMenuItem(title: "Transform (\(analysis.primaryKind.rawValue))", action: nil, keyEquivalent: "")
+                        let transformItem = NSMenuItem(title: lang.t("转换（\(lang.localized(analysis.primaryKind))）", "Transform (\(analysis.primaryKind.rawValue))"), action: nil, keyEquivalent: "")
                         let subMenu = NSMenu()
-                        let header = NSMenuItem(title: "Detected: \(analysis.detectedKinds.map(\.rawValue).joined(separator: " · "))", action: nil, keyEquivalent: "")
+                        let detectedList = analysis.detectedKinds.map { lang.localized($0) }.joined(separator: " · ")
+                        let header = NSMenuItem(title: lang.t("识别类型：\(detectedList)", "Detected: \(analysis.detectedKinds.map(\.rawValue).joined(separator: " · "))"), action: nil, keyEquivalent: "")
                         header.isEnabled = false
                         subMenu.addItem(header)
                         subMenu.addItem(.separator())
@@ -404,8 +409,9 @@ struct FastDataGridView: NSViewRepresentable {
                             let shortPreview = target.previewText
                                 .replacingOccurrences(of: "\n", with: " ")
                                 .prefix(36)
+                            let targetTitle = lang.localizedTargetTitle(target.title)
                             let copyTarget = NSMenuItem(
-                                title: "Copy \(target.title) → \(shortPreview)",
+                                title: lang.t("复制 \(targetTitle) → \(shortPreview)", "Copy \(targetTitle) → \(shortPreview)"),
                                 action: #selector(copyClickedCell(_:)),
                                 keyEquivalent: ""
                             )
@@ -415,7 +421,7 @@ struct FastDataGridView: NSViewRepresentable {
 
                             if parent.isEditable {
                                 let applyTarget = NSMenuItem(
-                                    title: "Apply \(target.title)",
+                                    title: lang.t("应用 \(targetTitle)", "Apply \(targetTitle)"),
                                     action: #selector(applyTransformedCell(_:)),
                                     keyEquivalent: ""
                                 )
@@ -429,7 +435,7 @@ struct FastDataGridView: NSViewRepresentable {
                     }
 
                     if parent.isEditable {
-                        let setNull = NSMenuItem(title: "Set to NULL", action: #selector(setClickedCellNull(_:)), keyEquivalent: "")
+                        let setNull = NSMenuItem(title: lang.t("设为 NULL", "Set to NULL"), action: #selector(setClickedCellNull(_:)), keyEquivalent: "")
                         setNull.target = self
                         setNull.representedObject = (clickedRow, colMeta.name)
                         menu.addItem(setNull)
@@ -438,28 +444,29 @@ struct FastDataGridView: NSViewRepresentable {
                 }
             }
 
-            let copyJSON = NSMenuItem(title: "Copy Row as JSON", action: #selector(copyRowJSON(_:)), keyEquivalent: "")
+            let lang = parent.language
+            let copyJSON = NSMenuItem(title: lang.t("复制整行为 JSON", "Copy Row as JSON"), action: #selector(copyRowJSON(_:)), keyEquivalent: "")
             copyJSON.target = self
             copyJSON.tag = clickedRow
             menu.addItem(copyJSON)
 
-            let copyCSV = NSMenuItem(title: "Copy Row as CSV", action: #selector(copyRowCSV(_:)), keyEquivalent: "")
+            let copyCSV = NSMenuItem(title: lang.t("复制整行为 CSV", "Copy Row as CSV"), action: #selector(copyRowCSV(_:)), keyEquivalent: "")
             copyCSV.target = self
             copyCSV.tag = clickedRow
             menu.addItem(copyCSV)
 
-            let copyInsert = NSMenuItem(title: "Copy Row as SQL INSERT", action: #selector(copyRowSQLInsert(_:)), keyEquivalent: "")
+            let copyInsert = NSMenuItem(title: lang.t("复制整行为 SQL INSERT", "Copy Row as SQL INSERT"), action: #selector(copyRowSQLInsert(_:)), keyEquivalent: "")
             copyInsert.target = self
             copyInsert.tag = clickedRow
             menu.addItem(copyInsert)
 
-            let copyMD = NSMenuItem(title: "Copy Row as Markdown", action: #selector(copyRowMarkdown(_:)), keyEquivalent: "")
+            let copyMD = NSMenuItem(title: lang.t("复制整行为 Markdown", "Copy Row as Markdown"), action: #selector(copyRowMarkdown(_:)), keyEquivalent: "")
             copyMD.target = self
             copyMD.tag = clickedRow
             menu.addItem(copyMD)
 
             menu.addItem(.separator())
-            let fitCols = NSMenuItem(title: "Auto-Fit Column Widths", action: #selector(autoFitColumns(_:)), keyEquivalent: "")
+            let fitCols = NSMenuItem(title: lang.t("自动调整列宽", "Auto-Fit Column Widths"), action: #selector(autoFitColumns(_:)), keyEquivalent: "")
             fitCols.target = self
             menu.addItem(fitCols)
 
@@ -467,7 +474,7 @@ struct FastDataGridView: NSViewRepresentable {
                 menu.addItem(.separator())
                 if parent.onDuplicateRow != nil {
                     let dupItem = NSMenuItem(
-                        title: "Duplicate Row",
+                        title: lang.t("复制该行（新建插入）", "Duplicate Row"),
                         action: #selector(duplicateRow(_:)),
                         keyEquivalent: ""
                     )
@@ -477,7 +484,7 @@ struct FastDataGridView: NSViewRepresentable {
                 }
                 let isMarked = parent.pendingChanges?.isRowMarkedForDelete(clickedRow) ?? false
                 let deleteItem = NSMenuItem(
-                    title: isMarked ? "Unmark Row for Deletion" : "Mark Row for Deletion",
+                    title: isMarked ? lang.t("取消标记删除", "Unmark Row for Deletion") : lang.t("标记为删除", "Mark Row for Deletion"),
                     action: #selector(toggleDeleteRow(_:)),
                     keyEquivalent: ""
                 )
