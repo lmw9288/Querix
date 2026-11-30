@@ -13,6 +13,16 @@ struct DriverMySQLTests {
         #expect(dialect.quoteIdentifier("my`col") == "`my``col`")
         #expect(dialect.formatLiteral(.text("a\\b'c")) == "'a\\\\b''c'")
         #expect(dialect.formatLiteral(.blob(Data([0xDE, 0xAD]))) == "X'DEAD'")
+
+        let containsExpr = dialect.buildConditionExpression(
+            TableFilterCondition(column: "third_party_host", op: .contains, value: "249")
+        )
+        #expect(containsExpr == "CAST(`third_party_host` AS CHAR) LIKE '%249%' ESCAPE '!'")
+
+        let specialExpr = dialect.buildConditionExpression(
+            TableFilterCondition(column: "third_party_host", op: .startsWith, value: "100%_!\\")
+        )
+        #expect(specialExpr == "CAST(`third_party_host` AS CHAR) LIKE '100!%!_!!\\\\%' ESCAPE '!'")
     }
 
     @Test("SafeMySQLTextQueryCommand handles legacy EOF and collations > 255")

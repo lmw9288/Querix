@@ -76,18 +76,13 @@ public extension SQLDialect {
             return "\(col) = \(formatLiteral(.text(condition.value)))"
         case .notEquals:
             return "\(col) != \(formatLiteral(.text(condition.value)))"
-        case .contains:
+        case .contains, .startsWith:
             let escaped = condition.value
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "%", with: "\\%")
-                .replacingOccurrences(of: "_", with: "\\_")
-            return "CAST(\(col) AS \(textCastType)) LIKE \(formatLiteral(.text("%\(escaped)%"))) ESCAPE '\\'"
-        case .startsWith:
-            let escaped = condition.value
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "%", with: "\\%")
-                .replacingOccurrences(of: "_", with: "\\_")
-            return "CAST(\(col) AS \(textCastType)) LIKE \(formatLiteral(.text("\(escaped)%"))) ESCAPE '\\'"
+                .replacingOccurrences(of: "!", with: "!!")
+                .replacingOccurrences(of: "%", with: "!%")
+                .replacingOccurrences(of: "_", with: "!_")
+            let pattern = (condition.op == .contains) ? "%\(escaped)%" : "\(escaped)%"
+            return "CAST(\(col) AS \(textCastType)) LIKE \(formatLiteral(.text(pattern))) ESCAPE '!'"
         case .greaterThan:
             return comparisonExpression(col: col, op: ">", rawValue: condition.value)
         case .greaterOrEqual:
