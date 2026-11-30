@@ -156,6 +156,13 @@ struct SchemaSidebarView: View {
                 Button("Open Data") {
                     appState.openTableData(item.name)
                 }
+                Button("New SELECT Query") {
+                    let quoted = appState.activeConnection?.dialect.quoteIdentifier(item.name) ?? "\"\(item.name)\""
+                    appState.openNewSQLConsole(
+                        initialTitle: "SELECT \(item.name)",
+                        initialSQL: "SELECT * FROM \(quoted) LIMIT 100;"
+                    )
+                }
             }
             if allowStructure {
                 Button("View Structure & DDL") {

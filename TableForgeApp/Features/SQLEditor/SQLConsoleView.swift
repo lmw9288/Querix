@@ -9,6 +9,7 @@ struct SQLConsoleView: View {
     @State private var sqlText: String = ""
     @State private var hasInitializedStarterSQL: Bool = false
     @State private var selectedText: String = ""
+    @State private var cursorOffset: Int = 0
     @State private var results: [QueryResult] = []
     @State private var selectedResultIndex: Int = 0
     @State private var isRunning: Bool = false
@@ -27,9 +28,13 @@ struct SQLConsoleView: View {
                     SQLEditorTextView(
                         text: $sqlText,
                         selectedText: $selectedText,
+                        cursorOffset: $cursorOffset,
                         autocompleteIdentifiers: appState.allKnownIdentifiers,
-                        onRunShortcut: {
-                            triggerRun(selectionOnly: !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        onRunCurrent: {
+                            triggerRunCurrentOrSelection()
+                        },
+                        onRunAll: {
+                            triggerRun(selectionOnly: false)
                         }
                     )
                     .frame(minHeight: 150)
@@ -56,7 +61,11 @@ struct SQLConsoleView: View {
         .onAppear {
             if !hasInitializedStarterSQL {
                 hasInitializedStarterSQL = true
-                sqlText = starterSQL(for: appState.activeProfile?.kind ?? .sqlite)
+                if let customSQL = appState.initialSQLByConsoleID.removeValue(forKey: consoleID) {
+                    sqlText = customSQL
+                } else {
+                    sqlText = starterSQL(for: appState.activeProfile?.kind ?? .sqlite)
+                }
             }
         }
     }
@@ -97,23 +106,37 @@ struct SQLConsoleView: View {
                 .tint(.red)
             } else {
                 Button {
-                    triggerRun(selectionOnly: false)
+                    triggerRunCurrentOrSelection()
                 } label: {
-                    Label("Run All (⌘↩)", systemImage: "play.fill")
+                    Label(selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Run Current (⌘↩)" : "Run Selection (⌘↩)", systemImage: "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                if !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button {
-                        triggerRun(selectionOnly: true)
-                    } label: {
-                        Label("Run Selection", systemImage: "play")
-                    }
+                Button {
+                    triggerRun(selectionOnly: false)
+                } label: {
+                    Label("Run All (⇧⌘↩)", systemImage: "play")
                 }
+                .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button {
+                    triggerExplain()
+                } label: {
+                    Label("Explain", systemImage: "gauge.with.dots.needle.33percent")
+                }
+                .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("Explain current query execution plan")
             }
 
             Divider().frame(height: 18)
+
+            Button {
+                sqlText = SQLFormatter.format(sqlText)
+            } label: {
+                Label("Format", systemImage: "text.alignleft")
+            }
+            .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
             Button {
                 showHistoryPopover.toggle()
@@ -301,11 +324,45 @@ struct SQLConsoleView: View {
         .frame(width: 420, height: 340)
     }
 
+    private func triggerRunCurrentOrSelection() {
+        let trimmedSel = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSel.isEmpty {
+            triggerRun(selectionOnly: true)
+            return
+        }
+        if let current = SQLFormatter.statementAtCursor(in: sqlText, utf16Offset: cursorOffset) {
+            runCheckedStatements([current])
+        }
+    }
+
+    private func triggerExplain() {
+        let targetSQL: String?
+        let trimmedSel = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSel.isEmpty {
+            targetSQL = SQLStatementSplitter.split(trimmedSel).first
+        } else {
+            targetSQL = SQLFormatter.statementAtCursor(in: sqlText, utf16Offset: cursorOffset)
+        }
+        guard let stmt = targetSQL, !stmt.isEmpty else { return }
+        let kind = appState.activeProfile?.kind ?? .sqlite
+        let explainSQL: String
+        switch kind {
+        case .sqlite:
+            explainSQL = "EXPLAIN QUERY PLAN \(stmt)"
+        case .mysql, .postgresql:
+            explainSQL = "EXPLAIN \(stmt)"
+        }
+        Task { await executeStatements([explainSQL]) }
+    }
+
     private func triggerRun(selectionOnly: Bool) {
         let source = selectionOnly ? selectedText : sqlText
         let statements = SQLStatementSplitter.split(source)
         guard !statements.isEmpty else { return }
+        runCheckedStatements(statements)
+    }
 
+    private func runCheckedStatements(_ statements: [String]) {
         let risk = SQLSafetyAnalyzer.highestRisk(in: statements)
         if risk.requiresConfirmation, let warning = risk.warningMessage {
             appState.dangerPrompt = PendingDangerPrompt(

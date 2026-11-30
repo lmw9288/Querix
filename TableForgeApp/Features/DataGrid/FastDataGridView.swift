@@ -10,6 +10,7 @@ struct FastDataGridView: NSViewRepresentable {
     let onSortColumn: ((String) -> Void)?
     let onEditCell: ((_ rowIndex: Int, _ columnName: String, _ newValue: CellValue) -> Void)?
     let onToggleDeleteRow: ((_ rowIndex: Int) -> Void)?
+    var onSelectRow: ((Int?) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -114,10 +115,10 @@ struct FastDataGridView: NSViewRepresentable {
                     rowNumCol.maxWidth = 80
                     tableView.addTableColumn(rowNumCol)
 
-                    for col in newParent.result.columns {
+                    for (colIndex, col) in newParent.result.columns.enumerated() {
                         let tableCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(col.name))
                         tableCol.title = headerTitle(for: col, sortOrder: newParent.sortOrder)
-                        tableCol.width = max(110, min(260, CGFloat(col.name.count * 10 + 48)))
+                        tableCol.width = estimatedColumnWidth(for: colIndex, column: col, result: newParent.result)
                         tableCol.minWidth = 60
                         tableCol.headerToolTip = "\(col.name) (\(col.declaredType.isEmpty ? "ANY" : col.declaredType))"
                         tableView.addTableColumn(tableCol)
@@ -147,6 +148,16 @@ struct FastDataGridView: NSViewRepresentable {
             lastPendingChanges = newParent.pendingChanges
             lastSortOrder = newParent.sortOrder
             lastIsEditable = newParent.isEditable
+        }
+
+        private func estimatedColumnWidth(for colIndex: Int, column: ColumnMetadata, result: QueryResult) -> CGFloat {
+            var maxChars = column.name.count + (column.isPrimaryKey ? 3 : 0) + 2
+            let sampleCount = min(result.rows.count, 50)
+            for rowIdx in 0..<sampleCount where colIndex < result.rows[rowIdx].count {
+                let len = min(40, result.rows[rowIdx][colIndex].displayText.count)
+                if len > maxChars { maxChars = len }
+            }
+            return max(72, min(320, CGFloat(maxChars) * 8.2 + 24))
         }
 
         private func updateHeaderTitles(in tableView: NSTableView, with newParent: FastDataGridView) {
@@ -260,6 +271,12 @@ struct FastDataGridView: NSViewRepresentable {
             let colID = tableColumn.identifier.rawValue
             guard colID != "__row_num__" else { return }
             parent.onSortColumn?(colID)
+        }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard let tableView else { return }
+            let row = tableView.selectedRow
+            parent.onSelectRow?(row >= 0 ? row : nil)
         }
 
         func controlTextDidBeginEditing(_ obj: Notification) {

@@ -4,8 +4,10 @@ import AppKit
 struct SQLEditorTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var selectedText: String
+    @Binding var cursorOffset: Int
     let autocompleteIdentifiers: [String]
-    let onRunShortcut: () -> Void
+    let onRunCurrent: () -> Void
+    let onRunAll: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -39,8 +41,11 @@ struct SQLEditorTextView: NSViewRepresentable {
         textView.backgroundColor = .textBackgroundColor
 
         textView.delegate = context.coordinator
-        textView.onExecuteShortcut = {
-            context.coordinator.parent.onRunShortcut()
+        textView.onRunCurrentShortcut = {
+            context.coordinator.parent.onRunCurrent()
+        }
+        textView.onRunAllShortcut = {
+            context.coordinator.parent.onRunAll()
         }
 
         textView.string = text
@@ -77,78 +82,86 @@ struct SQLEditorTextView: NSViewRepresentable {
             "HAVING", "LIMIT", "OFFSET", "AS", "AND", "OR", "NOT", "NULL", "IS",
             "IN", "EXISTS", "DISTINCT", "COUNT", "SUM", "AVG", "MIN", "MAX",
             "BEGIN", "COMMIT", "ROLLBACK", "TRANSACTION", "PRIMARY", "KEY", "REFERENCES",
-            "EXPLAIN", "QUERY", "PLAN", "PRAGMA", "WITH", "UNION", "ALL", "CASE", "WHEN", "THEN", "ELSE", "END"
+            "EXPLAIN", "QUERY", "PLAN", "PRAGMA", "WITH", "UNION", "ALL", "CASE", "WHEN", "THEN", "ELSE", "END",
+            "SHOW", "TABLES", "DATABASES", "DESCRIBE"
         ]
+
+        private static let keywordRegex = try? NSRegularExpression(
+            pattern: "\\b(" + sqlKeywords.joined(separator: "|") + ")\\b",
+            options: [.caseInsensitive]
+        )
+        private static let numberRegex = try? NSRegularExpression(pattern: "\\b\\d+(\\.\\d+)?\\b")
+        private static let stringRegex = try? NSRegularExpression(pattern: "'([^']|'')*'")
+        private static let lineCommentRegex = try? NSRegularExpression(pattern: "--[^\\n]*")
+        private static let blockCommentRegex = try? NSRegularExpression(pattern: "/\\*[\\s\\S]*?\\*/")
+
+        private static let baseFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        private static let boldFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
 
         init(parent: SQLEditorTextView) {
             self.parent = parent
         }
 
-        nonisolated func textDidChange(_ notification: Notification) {
-            MainActor.assumeIsolated {
-                guard let textView else { return }
-                isUpdatingFromDelegate = true
-                parent.text = textView.string
-                isUpdatingFromDelegate = false
-                applySyntaxHighlighting()
-            }
+        func textDidChange(_ notification: Notification) {
+            guard let textView else { return }
+            isUpdatingFromDelegate = true
+            parent.text = textView.string
+            isUpdatingFromDelegate = false
+            applySyntaxHighlighting()
         }
 
-        nonisolated func textViewDidChangeSelection(_ notification: Notification) {
-            MainActor.assumeIsolated {
-                guard let textView else { return }
-                let range = textView.selectedRange()
-                if range.length > 0 {
-                    let nsText = textView.string as NSString
-                    if range.location + range.length <= nsText.length {
-                        parent.selectedText = nsText.substring(with: range)
-                        return
-                    }
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let textView else { return }
+            let range = textView.selectedRange()
+            parent.cursorOffset = range.location
+            if range.length > 0 {
+                let nsText = textView.string as NSString
+                if range.location + range.length <= nsText.length {
+                    parent.selectedText = nsText.substring(with: range)
+                    return
                 }
-                parent.selectedText = ""
             }
+            parent.selectedText = ""
         }
 
-        nonisolated func textView(
+        func textView(
             _ textView: NSTextView,
             completions words: [String],
             forPartialWordRange charRange: NSRange,
             indexOfSelectedItem index: UnsafeMutablePointer<Int>?
         ) -> [String] {
-            MainActor.assumeIsolated {
-                let nsText = textView.string as NSString
-                guard charRange.location + charRange.length <= nsText.length else { return [] }
-                let prefix = nsText.substring(with: charRange).lowercased()
-                guard !prefix.isEmpty else { return [] }
+            let nsText = textView.string as NSString
+            guard charRange.location + charRange.length <= nsText.length else { return [] }
+            let prefix = nsText.substring(with: charRange).lowercased()
+            guard !prefix.isEmpty else { return [] }
 
-                let identifierMatches = parent.autocompleteIdentifiers.filter {
-                    $0.lowercased().hasPrefix(prefix)
-                }
-                let keywordMatches = Self.sqlKeywords.filter {
-                    $0.lowercased().hasPrefix(prefix)
-                }
-                return Array(NSOrderedSet(array: identifierMatches + keywordMatches)) as? [String] ?? []
+            let identifierMatches = parent.autocompleteIdentifiers.filter {
+                $0.lowercased().hasPrefix(prefix)
             }
+            let keywordMatches = Self.sqlKeywords.filter {
+                $0.lowercased().hasPrefix(prefix)
+            }
+            return Array(NSOrderedSet(array: identifierMatches + keywordMatches)) as? [String] ?? []
         }
 
         func applySyntaxHighlighting() {
             guard let textView, let storage = textView.textStorage else { return }
             let fullString = textView.string
             let fullRange = NSRange(location: 0, length: (fullString as NSString).length)
+            guard fullRange.length > 0 else { return }
             let selected = textView.selectedRange()
 
             storage.beginEditing()
             storage.setAttributes([
-                .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
+                .font: Self.baseFont,
                 .foregroundColor: NSColor.labelColor
             ], range: fullRange)
 
-            let keywordPattern = "\\b(" + Self.sqlKeywords.joined(separator: "|") + ")\\b"
-            applyRegex(keywordPattern, options: [.caseInsensitive], color: .systemBlue, font: .monospacedSystemFont(ofSize: 13, weight: .semibold), in: storage, string: fullString)
-            applyRegex("\\b\\d+(\\.\\d+)?\\b", options: [], color: .systemPurple, font: nil, in: storage, string: fullString)
-            applyRegex("'([^']|'')*'", options: [], color: .systemGreen, font: nil, in: storage, string: fullString)
-            applyRegex("--[^\\n]*", options: [], color: .secondaryLabelColor, font: nil, in: storage, string: fullString)
-            applyRegex("/\\*[\\s\\S]*?\\*/", options: [], color: .secondaryLabelColor, font: nil, in: storage, string: fullString)
+            apply(Self.keywordRegex, color: .systemBlue, font: Self.boldFont, in: storage, range: fullRange, string: fullString)
+            apply(Self.numberRegex, color: .systemPurple, font: nil, in: storage, range: fullRange, string: fullString)
+            apply(Self.stringRegex, color: .systemGreen, font: nil, in: storage, range: fullRange, string: fullString)
+            apply(Self.lineCommentRegex, color: .secondaryLabelColor, font: nil, in: storage, range: fullRange, string: fullString)
+            apply(Self.blockCommentRegex, color: .secondaryLabelColor, font: nil, in: storage, range: fullRange, string: fullString)
             storage.endEditing()
 
             if selected.location + selected.length <= fullRange.length {
@@ -156,17 +169,16 @@ struct SQLEditorTextView: NSViewRepresentable {
             }
         }
 
-        private func applyRegex(
-            _ pattern: String,
-            options: NSRegularExpression.Options,
+        private func apply(
+            _ regex: NSRegularExpression?,
             color: NSColor,
             font: NSFont?,
             in storage: NSTextStorage,
+            range: NSRange,
             string: String
         ) {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return }
-            let fullRange = NSRange(location: 0, length: (string as NSString).length)
-            for match in regex.matches(in: string, range: fullRange) {
+            guard let regex else { return }
+            for match in regex.matches(in: string, range: range) {
                 storage.addAttribute(.foregroundColor, value: color, range: match.range)
                 if let font {
                     storage.addAttribute(.font, value: font, range: match.range)
@@ -177,12 +189,18 @@ struct SQLEditorTextView: NSViewRepresentable {
 }
 
 final class ShortcutAwareSQLTextView: NSTextView {
-    var onExecuteShortcut: (() -> Void)?
+    var onRunCurrentShortcut: (() -> Void)?
+    var onRunAllShortcut: (() -> Void)?
 
     override func keyDown(with event: NSEvent) {
-        let isCommand = event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command)
-        if isCommand && (event.keyCode == 36 || event.keyCode == 76) {
-            onExecuteShortcut?()
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let isEnter = (event.keyCode == 36 || event.keyCode == 76)
+        if isEnter && flags.contains(.command) {
+            if flags.contains(.shift) {
+                onRunAllShortcut?()
+            } else {
+                onRunCurrentShortcut?()
+            }
             return
         }
         super.keyDown(with: event)

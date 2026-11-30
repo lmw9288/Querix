@@ -25,6 +25,23 @@ struct TableForgeApp: App {
                 .keyboardShortcut("t", modifiers: .command)
                 .disabled(appState.activeConnection == nil)
 
+                Button("Quick Open Table / Command...") {
+                    appState.showQuickOpenPalette = true
+                }
+                .keyboardShortcut("p", modifiers: .command)
+
+                Button("Close Active Tab") {
+                    appState.closeSelectedTab()
+                }
+                .keyboardShortcut("w", modifiers: .command)
+                .disabled(appState.tabs.isEmpty)
+
+                Button("Refresh Schema") {
+                    Task { await appState.refreshSchema() }
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(appState.activeConnection == nil)
+
                 Divider()
 
                 Button("View Application Logs...") {

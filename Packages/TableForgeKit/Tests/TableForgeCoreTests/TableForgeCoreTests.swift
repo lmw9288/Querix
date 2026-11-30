@@ -186,4 +186,16 @@ struct TableForgeCoreTests {
         let backupURL = logURL.appendingPathExtension("1")
         #expect(FileManager.default.fileExists(atPath: backupURL.path))
     }
+
+    @Test("SQLFormatter formats clauses and extracts statement at cursor")
+    func sqlFormatterAndCursorExtraction() {
+        let raw = "select id, name from users where id > 1 order by id desc limit 10;"
+        let formatted = SQLFormatter.format(raw)
+        #expect(formatted == "SELECT id, name\nFROM users\nWHERE id > 1\nORDER BY id DESC\nLIMIT 10;")
+
+        let script = "SELECT 1;\nSELECT * FROM users WHERE name = 'a;b';\nSELECT 3;"
+        let cursorInSecond = (script as NSString).range(of: "users").location
+        let extracted = SQLFormatter.statementAtCursor(in: script, utf16Offset: cursorInSecond)
+        #expect(extracted == "SELECT * FROM users WHERE name = 'a;b'")
+    }
 }

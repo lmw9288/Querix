@@ -24,6 +24,8 @@ struct TableDataView: View {
     @State private var showSQLPreviewSheet: Bool = false
     @State private var previewSQLText: String = ""
     @State private var showAddRowSheet: Bool = false
+    @State private var selectedRowIndex: Int?
+    @State private var showRowInspector: Bool = false
 
     init(tableName: String) {
         self.tableName = tableName
@@ -51,21 +53,41 @@ struct TableDataView: View {
 
             if let result {
                 let gridEditable = result.isEditable && !appState.isReadOnlyEffective
-                FastDataGridView(
-                    result: result,
-                    pendingChanges: pendingChanges,
-                    sortOrder: sortOrder,
-                    isEditable: gridEditable,
-                    onSortColumn: { column in
-                        toggleSort(column)
-                    },
-                    onEditCell: { rowIndex, columnName, newValue in
-                        stageCellEdit(rowIndex: rowIndex, columnName: columnName, newValue: newValue)
-                    },
-                    onToggleDeleteRow: { rowIndex in
-                        stageToggleDelete(rowIndex: rowIndex)
+                HSplitView {
+                    FastDataGridView(
+                        result: result,
+                        pendingChanges: pendingChanges,
+                        sortOrder: sortOrder,
+                        isEditable: gridEditable,
+                        onSortColumn: { column in
+                            toggleSort(column)
+                        },
+                        onEditCell: { rowIndex, columnName, newValue in
+                            stageCellEdit(rowIndex: rowIndex, columnName: columnName, newValue: newValue)
+                        },
+                        onToggleDeleteRow: { rowIndex in
+                            stageToggleDelete(rowIndex: rowIndex)
+                        },
+                        onSelectRow: { rowIdx in
+                            selectedRowIndex = rowIdx
+                        }
+                    )
+
+                    if showRowInspector, let selectedRowIndex {
+                        RowInspectorView(
+                            result: result,
+                            rowIndex: selectedRowIndex,
+                            pendingChanges: pendingChanges,
+                            isEditable: gridEditable,
+                            onUpdateCell: { colName, newVal in
+                                stageCellEdit(rowIndex: selectedRowIndex, columnName: colName, newValue: newVal)
+                            },
+                            onClose: {
+                                showRowInspector = false
+                            }
+                        )
                     }
-                )
+                }
             } else if isLoading {
                 Spacer()
                 ProgressView("Loading \(tableName)...")
@@ -148,6 +170,14 @@ struct TableDataView: View {
             }
 
             Button {
+                showRowInspector.toggle()
+            } label: {
+                Label("Inspector", systemImage: "sidebar.right")
+            }
+            .disabled(result == nil || selectedRowIndex == nil)
+            .help("Inspect & Pretty-Print Selected Row")
+
+            Button {
                 appState.openTableStructure(tableName)
             } label: {
                 Label("Structure", systemImage: "list.bullet.rectangle")
@@ -208,7 +238,11 @@ struct TableDataView: View {
             if let result {
                 let start = pageIndex * pageSize + (result.rows.isEmpty ? 0 : 1)
                 let end = pageIndex * pageSize + result.rows.count
-                let totalText = result.totalRowCount.map { " of \($0)" } ?? ""
+                let isEstimated = (appState.activeProfile?.kind == .mysql && activeFilter == nil)
+                let totalText = result.totalRowCount.map { count -> String in
+                    let prefix = isEstimated ? "~" : ""
+                    return " of \(prefix)\(count.formatted())"
+                } ?? ""
                 Text("Rows \(start)–\(end)\(totalText)")
                     .font(.caption)
                     .foregroundStyle(.secondary)

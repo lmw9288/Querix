@@ -72,8 +72,10 @@ final class AppState {
 
     var showConnectionSheet: Bool = false
     var showLogViewerSheet: Bool = false
+    var showQuickOpenPalette: Bool = false
     var editingProfile: ConnectionProfile?
     var dangerPrompt: PendingDangerPrompt?
+    var initialSQLByConsoleID: [UUID: String] = [:]
 
     private let profileStore = ProfileStore()
     private let secretStore: any SecretStore = VaultSecretStore()
@@ -310,12 +312,21 @@ final class AppState {
         selectedTabID = tab.id
     }
 
-    func openNewSQLConsole(initialTitle: String? = nil) {
+    func openNewSQLConsole(initialTitle: String? = nil, initialSQL: String? = nil) {
+        let id = UUID()
         let title = initialTitle ?? "Query \(consoleCounter)"
         consoleCounter += 1
-        let tab = WorkspaceTabKind.sqlConsole(id: UUID(), title: title)
+        if let initialSQL {
+            initialSQLByConsoleID[id] = initialSQL
+        }
+        let tab = WorkspaceTabKind.sqlConsole(id: id, title: title)
         tabs.append(tab)
         selectedTabID = tab.id
+    }
+
+    func closeSelectedTab() {
+        guard let selectedTabID else { return }
+        closeTab(selectedTabID)
     }
 
     func openERDiagram() {

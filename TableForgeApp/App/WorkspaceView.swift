@@ -86,6 +86,13 @@ struct WorkspaceView: View {
                     .help("Toggle Read-Only Lock")
 
                     Button {
+                        appState.showQuickOpenPalette = true
+                    } label: {
+                        Label("Quick Open", systemImage: "magnifyingglass")
+                    }
+                    .help("Quick Jump to Table or Command (⌘P)")
+
+                    Button {
                         appState.openERDiagram()
                     } label: {
                         Label("ER Diagram", systemImage: "point.3.connected.trianglepath.dotted")
@@ -112,6 +119,9 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $state.showLogViewerSheet) {
             LogViewerSheet()
+        }
+        .sheet(isPresented: $state.showQuickOpenPalette) {
+            QuickOpenPalette()
         }
         .alert(
             "Confirm Dangerous SQL",
@@ -242,24 +252,41 @@ struct WorkspaceView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     ForEach(appState.profiles) { profile in
-                        Button {
-                            Task { await appState.connect(to: profile) }
-                        } label: {
-                            HStack {
-                                EnvironmentBadge(environment: profile.environment)
-                                Text(profile.name).fontWeight(.medium)
-                                Spacer()
-                                Text(profile.subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await appState.connect(to: profile) }
+                            } label: {
+                                HStack {
+                                    EnvironmentBadge(environment: profile.environment)
+                                    Text(profile.kind.displayName)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(Color.secondary.opacity(0.14))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    Text(profile.name).fontWeight(.medium)
+                                    Spacer()
+                                    Text(profile.subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color(nsColor: .controlBackgroundColor))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color(nsColor: .controlBackgroundColor))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .buttonStyle(.plain)
+
+                            Button {
+                                appState.editingProfile = profile
+                                appState.showConnectionSheet = true
+                            } label: {
+                                Image(systemName: "slider.horizontal.3")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Edit Connection")
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 .frame(maxWidth: 460)
