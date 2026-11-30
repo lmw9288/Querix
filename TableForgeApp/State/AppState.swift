@@ -5,6 +5,8 @@ import TableForgeCore
 import DriverSQLite
 import DriverPostgres
 import DriverMySQL
+import DriverRedis
+import DriverDuckDB
 import SecurityStore
 import AIAssistant
 
@@ -71,7 +73,32 @@ struct PendingDangerPrompt: Identifiable {
     let id = UUID()
     let statements: [String]
     let warning: String
+    let expectedConfirmName: String?
     let onConfirm: @MainActor () -> Void
+
+    init(
+        statements: [String],
+        warning: String,
+        expectedConfirmName: String? = nil,
+        onConfirm: @escaping @MainActor () -> Void
+    ) {
+        self.statements = statements
+        self.warning = warning
+        self.expectedConfirmName = expectedConfirmName
+        self.onConfirm = onConfirm
+    }
+}
+
+struct MockDataTarget: Identifiable, Hashable {
+    let id = UUID()
+    let database: String?
+    let tableName: String
+}
+
+struct ObjectDefinitionTarget: Identifiable, Hashable {
+    let id = UUID()
+    let database: String?
+    let object: DatabaseObjectSummary
 }
 
 struct PinnedQueryResult: Identifiable, Hashable {
@@ -96,6 +123,9 @@ struct SQLConsoleSession {
     var errorMessage: String?
     var statusBanner: String?
     var pinnedResults: [PinnedQueryResult] = []
+    var autoCommit: Bool = true
+    var inManualTransaction: Bool = false
+    var lastParameterValues: [String: String] = [:]
 }
 
 struct TableDataViewState {
@@ -152,10 +182,24 @@ final class AppState {
     var showSchemaDiffSheet: Bool = false
     var showServerMonitorSheet: Bool = false
     var showAppearanceSheet: Bool = false
+    var showAuditLogSheet: Bool = false
+    var showDataMaskingSheet: Bool = false
+    var showDatabaseDumpSheet: Bool = false
+    var mockDataTarget: MockDataTarget?
+    var objectDefinitionTarget: ObjectDefinitionTarget?
     var editingProfile: ConnectionProfile?
     var draftConnectionGroupName: String?
     var dangerPrompt: PendingDangerPrompt?
     var initialSQLByConsoleID: [UUID: String] = [:]
+
+    var maskingRules: [DataMaskingRule] = DataMaskingEngine.defaultRules
+    var isMaskingEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "tableforge.masking_enabled") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "tableforge.masking_enabled")
+    }()
+    var auditEntries: [WriteAuditEntry] = []
 
     var savedQueries: [SavedQuery] = []
     var workspaceSessions: [WorkspaceSessionSnapshot] = []
@@ -176,6 +220,7 @@ final class AppState {
     // AI Agent state
     var agentMode: AgentExecutionMode = .readOnlyExplore
     var agentMessages: [AgentChatMessage] = []
+    var agentPinnedTables: [String] = []
     var isAgentRunning: Bool = false
     var agentLiveSteps: [AgentToolStep] = []
     var agentCurrentStepText: String?
@@ -191,6 +236,8 @@ final class AppState {
     private let sqliteDriver = SQLiteDriver()
     private let postgresDriver = PostgresDriver()
     private let mysqlDriver = MySQLDriver()
+    private let redisDriver = RedisDriver()
+    private let duckdbDriver = DuckDBDriver()
     private var consoleCounter = 1
 
     init() {
@@ -292,10 +339,67 @@ final class AppState {
             history = try await profileStore.loadHistory()
             savedQueries = try await profileStore.loadSavedQueries()
             workspaceSessions = try await profileStore.loadWorkspaceSessions()
+            maskingRules = try await profileStore.loadMaskingRules()
+            auditEntries = await profileStore.loadAuditEntries(limit: 500)
         } catch {
             AppLogger.shared.error("AppState", "Failed to load initial data: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
+    }
+
+    func setMaskingEnabled(_ enabled: Bool) {
+        isMaskingEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "tableforge.masking_enabled")
+    }
+
+    func saveMaskingRules(_ rules: [DataMaskingRule]) async {
+        maskingRules = rules
+        try? await profileStore.saveMaskingRules(rules)
+        statusMessage = t("已保存数据脱敏规则", "Saved data masking rules")
+    }
+
+    func applyMaskingIfNeeded(_ result: QueryResult) -> QueryResult {
+        guard isMaskingEnabled else { return result }
+        return DataMaskingEngine.mask(result: result, rules: maskingRules)
+    }
+
+    func searchHistory(query: String, onlyFailed: Bool = false, minDurationMs: Double? = nil) async -> [QueryHistoryItem] {
+        await profileStore.searchHistory(
+            query: query.isEmpty ? nil : query,
+            connectionID: nil,
+            onlyFailed: onlyFailed,
+            minDurationMs: minDurationMs,
+            limit: 500
+        )
+    }
+
+    func recordWriteAudit(database: String?, sql: String, affectedRows: Int?, succeeded: Bool, errorMessage: String?) async {
+        guard let profile = activeProfile else { return }
+        let entry = WriteAuditEntry(
+            connectionID: profile.id,
+            connectionName: profile.name,
+            environment: profile.environment,
+            database: database,
+            sql: sql,
+            affectedRows: affectedRows,
+            succeeded: succeeded,
+            errorMessage: errorMessage
+        )
+        auditEntries.insert(entry, at: 0)
+        if auditEntries.count > 1000 {
+            auditEntries = Array(auditEntries.prefix(1000))
+        }
+        try? await profileStore.appendAuditEntry(entry)
+    }
+
+    func refreshAuditLog(search: String? = nil) async {
+        auditEntries = await profileStore.loadAuditEntries(searchQuery: search, limit: 500)
+    }
+
+    func openSavedConnectionForMigration(_ profile: ConnectionProfile) async throws -> any DatabaseConnection {
+        let password = savedPassword(for: profile)
+        let sshSecret = savedSSHSecret(for: profile)
+        return try await makeDriver(for: profile.kind).connect(profile: profile, password: password, sshSecret: sshSecret)
     }
 
     func savedSSHSecret(for profile: ConnectionProfile) -> String? {
@@ -1121,7 +1225,7 @@ final class AppState {
         self.selectedTabID = tabs[next].id
     }
 
-    func recordHistory(sql: String, durationMs: Double, succeeded: Bool, errorMessage: String?, rowCount: Int?) async {
+    func recordHistory(sql: String, durationMs: Double, succeeded: Bool, errorMessage: String?, rowCount: Int?, database: String? = nil) async {
         guard let connID = activeProfile?.id else { return }
         let item = QueryHistoryItem(
             connectionID: connID,
@@ -1132,13 +1236,30 @@ final class AppState {
             rowCount: rowCount
         )
         history.insert(item, at: 0)
-        if history.count > 200 {
-            history = Array(history.prefix(200))
+        if history.count > 1000 {
+            history = Array(history.prefix(1000))
         }
         try? await profileStore.appendHistory(item)
+        if SQLSafetyAnalyzer.analyze(sql).isMutating {
+            await recordWriteAudit(
+                database: database ?? activeDatabases.first,
+                sql: sql,
+                affectedRows: rowCount,
+                succeeded: succeeded,
+                errorMessage: errorMessage
+            )
+        }
     }
 
     // MARK: - AI Agent Actions
+
+    func toggleAgentPinnedTable(_ tableName: String) {
+        if let idx = agentPinnedTables.firstIndex(of: tableName) {
+            agentPinnedTables.remove(at: idx)
+        } else {
+            agentPinnedTables.append(tableName)
+        }
+    }
 
     func sendAgentMessage(_ text: String, includeTabContext: Bool = true) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1157,6 +1278,31 @@ final class AppState {
         agentLiveSteps = []
         agentCurrentStepText = "Thinking..."
 
+        // Parse `@table_name` tokens from prompt and combine with UI-pinned tables.
+        var mentionedTables = agentPinnedTables
+        let knownNames = Set(objects.filter { $0.kind == .table || $0.kind == .view }.map(\.name))
+        let atRegex = try? NSRegularExpression(pattern: "@([A-Za-z0-9_\\.]+)")
+        if let atRegex {
+            let matches = atRegex.matches(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed))
+            for m in matches {
+                if let r = Range(m.range(at: 1), in: trimmed) {
+                    let cand = String(trimmed[r])
+                    if knownNames.contains(cand), !mentionedTables.contains(cand) {
+                        mentionedTables.append(cand)
+                    }
+                }
+            }
+        }
+        let pinnedSchemaText: String? = {
+            guard !mentionedTables.isEmpty else { return nil }
+            let blocks = mentionedTables.compactMap { tbl -> String? in
+                guard let cols = cachedColumns(database: activeDatabases.first, table: tbl), !cols.isEmpty else { return nil }
+                let colLines = cols.map { "  - \($0.name): \($0.declaredType)\($0.isPrimaryKey ? " PK" : "")\($0.isNullable ? "" : " NOT NULL")" }
+                return "\(tbl):\n" + colLines.joined(separator: "\n")
+            }
+            return blocks.isEmpty ? nil : blocks.joined(separator: "\n")
+        }()
+
         let ctx = AgentRuntimeContext(
             dialectKind: activeProfile?.kind ?? .sqlite,
             databaseName: activeDatabases.first ?? activeProfile?.databaseName,
@@ -1164,7 +1310,9 @@ final class AppState {
             mode: agentMode,
             isConnectionReadOnly: isReadOnlyEffective,
             isProduction: activeProfile?.environment == .production,
-            activeTabSummary: includeTabContext ? activeTabContextSummary() : nil
+            activeTabSummary: includeTabContext ? activeTabContextSummary() : nil,
+            pinnedTables: mentionedTables,
+            pinnedSchemaText: pinnedSchemaText
         )
         let toolbox = DatabaseAgentToolbox(context: ctx) { [weak self] db in
             await MainActor.run {
@@ -1397,8 +1545,26 @@ final class AppState {
                     isWaiting: waiting
                 )
             }
-        case .sqlite:
+        case .sqlite, .duckdb:
             return []
+        case .redis:
+            let res = try await conn.execute(sql: "CLIENT LIST")
+            let rawText = res.rows.first?.first?.displayText ?? ""
+            return rawText.split(separator: "\n").compactMap { line -> ServerActivityItem? in
+                let fields = line.split(separator: " ").reduce(into: [String: String]()) { acc, pair in
+                    let kv = pair.split(separator: "=", maxSplits: 1)
+                    if kv.count == 2 { acc[String(kv[0])] = String(kv[1]) }
+                }
+                guard let id = fields["id"] else { return nil }
+                return ServerActivityItem(
+                    pid: id,
+                    user: fields["user"] ?? "default",
+                    database: "db\(fields["db"] ?? "0")",
+                    state: fields["cmd"] ?? "idle",
+                    durationText: "\(fields["idle"] ?? "0")s",
+                    query: fields["addr"] ?? ""
+                )
+            }
         }
     }
 
@@ -1409,7 +1575,9 @@ final class AppState {
             _ = try await conn.execute(sql: "KILL \(pidInt);")
         case .postgresql:
             _ = try await conn.execute(sql: "SELECT pg_terminate_backend(\(pidInt));")
-        case .sqlite:
+        case .redis:
+            _ = try await conn.execute(sql: "CLIENT KILL ID \(pidInt)")
+        case .sqlite, .duckdb:
             break
         }
     }
@@ -1431,12 +1599,13 @@ final class AppState {
         )
     }
 
-    func exportFullTableData(database: String?, tableName: String, format: ExportFormat) async throws -> String {
+    func exportFullTableDataBytes(database: String?, tableName: String, format: ExportFormat) async throws -> Data {
         guard let conn = connection(for: database) else {
             throw DatabaseError.closed
         }
         var allRows: [[CellValue]] = []
         var cols: [ColumnMetadata] = []
+        var pkCols: [String] = []
         let chunk = 1000
         var offset = 0
 
@@ -1448,7 +1617,10 @@ final class AppState {
                 sort: nil,
                 filter: nil
             )
-            if cols.isEmpty { cols = page.columns }
+            if cols.isEmpty {
+                cols = page.columns
+                pkCols = page.primaryKeyColumns
+            }
             allRows.append(contentsOf: page.rows)
             if page.rows.count < chunk || allRows.count >= 50_000 { break }
             offset += chunk
@@ -1458,9 +1630,40 @@ final class AppState {
             columns: cols,
             rows: allRows,
             totalRowCount: Int64(allRows.count),
-            sourceTable: tableName
+            sourceTable: tableName,
+            primaryKeyColumns: pkCols
         )
-        return ResultExporter.export(result: merged, format: format, tableName: tableName, dialect: conn.dialect)
+        return ResultExporter.exportData(
+            result: merged,
+            format: format,
+            tableName: tableName,
+            primaryKeys: pkCols,
+            dialect: conn.dialect,
+            kind: conn.profile.kind
+        )
+    }
+
+    func exportFullTableData(database: String?, tableName: String, format: ExportFormat) async throws -> String {
+        let data = try await exportFullTableDataBytes(database: database, tableName: tableName, format: format)
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    func requestDangerConfirmationIfNeeded(
+        for statements: [String],
+        onConfirm: @escaping @MainActor () -> Void
+    ) {
+        let risk = SQLSafetyAnalyzer.highestRisk(in: statements)
+        if risk.requiresConfirmation, let warning = risk.warningMessage {
+            let expectedName: String? = (activeProfile?.environment == .production) ? activeProfile?.name : nil
+            dangerPrompt = PendingDangerPrompt(
+                statements: statements,
+                warning: warning,
+                expectedConfirmName: expectedName,
+                onConfirm: onConfirm
+            )
+        } else {
+            onConfirm()
+        }
     }
 
     func approveMutationProposal(messageID: UUID, proposalID: UUID, editedSQL: String? = nil) async {
@@ -1625,6 +1828,10 @@ final class AppState {
             return postgresDriver
         case .mysql:
             return mysqlDriver
+        case .redis:
+            return redisDriver
+        case .duckdb:
+            return duckdbDriver
         }
     }
 }

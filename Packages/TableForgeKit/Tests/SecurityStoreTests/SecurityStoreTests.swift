@@ -56,6 +56,37 @@ struct SecurityStoreTests {
         let loadedSessions = try await store.loadWorkspaceSessions()
         #expect(loadedSessions.count == 1)
         #expect(loadedSessions[0].tabs[0].sqlText == "SELECT 1;")
+
+        // FTS5 query history search, audit entries, and masking rules
+        let fastFailed = QueryHistoryItem(
+            connectionID: profile.id,
+            sql: "SELECT * FROM missing_orders WHERE status = 'broken';",
+            durationMs: 320.0,
+            succeeded: false,
+            errorMessage: "no such table: missing_orders"
+        )
+        try await store.appendHistory(fastFailed, maxEntries: 100)
+        let searched = await store.searchHistory(query: "missing_orders", onlyFailed: true, minDurationMs: 200)
+        #expect(searched.count == 1)
+
+        let audit = WriteAuditEntry(
+            connectionID: profile.id,
+            connectionName: profile.name,
+            environment: .production,
+            database: "main",
+            sql: "UPDATE users SET active = 0 WHERE id = 1;",
+            affectedRows: 1,
+            succeeded: true
+        )
+        try await store.appendAuditEntry(audit)
+        let audits = await store.loadAuditEntries(searchQuery: "UPDATE")
+        #expect(audits.count == 1)
+        #expect(audits[0].environment == .production)
+
+        try await store.saveMaskingRules([DataMaskingRule(columnPattern: "*secret*", strategy: .hash)])
+        let loadedMask = try await store.loadMaskingRules()
+        #expect(loadedMask.count == 1)
+        #expect(loadedMask[0].strategy == .hash)
     }
 
     @Test("InMemorySecretStore supports set, get, and delete")

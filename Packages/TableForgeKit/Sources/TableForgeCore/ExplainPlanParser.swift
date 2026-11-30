@@ -80,6 +80,8 @@ public enum ExplainPlanParser {
                 return summary
             }
             return parseFallbackRows(result: result)
+        case .duckdb, .redis:
+            return parseFallbackRows(result: result)
         }
     }
 

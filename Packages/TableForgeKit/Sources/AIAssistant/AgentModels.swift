@@ -25,6 +25,8 @@ public struct AgentRuntimeContext: Sendable {
     public let isConnectionReadOnly: Bool
     public let isProduction: Bool
     public let activeTabSummary: String?
+    public let pinnedTables: [String]
+    public let pinnedSchemaText: String?
 
     public init(
         dialectKind: DatabaseKind,
@@ -33,7 +35,9 @@ public struct AgentRuntimeContext: Sendable {
         mode: AgentExecutionMode = .readOnlyExplore,
         isConnectionReadOnly: Bool = false,
         isProduction: Bool = false,
-        activeTabSummary: String? = nil
+        activeTabSummary: String? = nil,
+        pinnedTables: [String] = [],
+        pinnedSchemaText: String? = nil
     ) {
         self.dialectKind = dialectKind
         self.databaseName = databaseName
@@ -42,6 +46,8 @@ public struct AgentRuntimeContext: Sendable {
         self.isConnectionReadOnly = isConnectionReadOnly
         self.isProduction = isProduction
         self.activeTabSummary = activeTabSummary
+        self.pinnedTables = pinnedTables
+        self.pinnedSchemaText = pinnedSchemaText
     }
 }
 
@@ -89,6 +95,7 @@ public struct AgentMutationProposal: Identifiable, Sendable, Equatable, Codable 
     public let database: String?
     public let reason: String
     public let risk: SQLSafetyRisk
+    public let estimatedAffectedRows: Int64?
     public var status: AgentProposalStatus
 
     public var isDestructive: Bool {
@@ -113,6 +120,7 @@ public struct AgentMutationProposal: Identifiable, Sendable, Equatable, Codable 
         database: String? = nil,
         reason: String,
         risk: SQLSafetyRisk,
+        estimatedAffectedRows: Int64? = nil,
         status: AgentProposalStatus = .pending
     ) {
         self.id = id
@@ -120,6 +128,7 @@ public struct AgentMutationProposal: Identifiable, Sendable, Equatable, Codable 
         self.database = database
         self.reason = reason
         self.risk = risk
+        self.estimatedAffectedRows = estimatedAffectedRows
         self.status = status
     }
 }

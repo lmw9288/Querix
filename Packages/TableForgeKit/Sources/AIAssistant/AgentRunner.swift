@@ -400,6 +400,12 @@ public actor AgentRunner {
         if let tabSummary = context.activeTabSummary, !tabSummary.isEmpty {
             lines.append("Current Workspace Context:\n\(tabSummary)")
         }
+        if !context.pinnedTables.isEmpty {
+            lines.append("User-Pinned Tables (@focus): \(context.pinnedTables.joined(separator: ", "))")
+        }
+        if let pinnedSchemaText = context.pinnedSchemaText, !pinnedSchemaText.isEmpty {
+            lines.append("Pinned Table Columns:\n\(pinnedSchemaText)")
+        }
 
         lines.append("""
         Operating Rules:

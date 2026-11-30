@@ -465,4 +465,80 @@ struct TableForgeCoreTests {
         #expect(hosts[0].port == 2222)
         #expect(hosts[0].username == "deploy")
     }
+
+    @Test("SQLParameterEngine, DataMaskingEngine, MockDataGenerator, ImpactSQL, and XLSX/JSONL/UPSERT export")
+    func newEnginesWorkEndToEnd() throws {
+        // 1. Parameter extraction & binding (preserving ::cast and strings)
+        let rawParamSQL = "SELECT id::text, ':literal' FROM users WHERE org_id = :org_id AND start = {{start_date}} AND rank >= $1;"
+        let params = SQLParameterEngine.extractParameters(from: rawParamSQL)
+        #expect(params.map(\.rawToken) == [":org_id", "{{start_date}}", "$1"])
+        let bound = SQLParameterEngine.bind(
+            sql: rawParamSQL,
+            values: [":org_id": "42", "{{start_date}}": "2026-01-01", "$1": "5"],
+            dialect: TestDialect()
+        )
+        #expect(bound.contains("org_id = 42"))
+        #expect(bound.contains("start = '2026-01-01'"))
+        #expect(bound.contains("rank >= 5"))
+        #expect(bound.contains("id::text"))
+        #expect(bound.contains("':literal'"))
+
+        // 2. Masking rules
+        let sampleResult = QueryResult(
+            columns: [
+                ColumnMetadata(name: "id", isPrimaryKey: true),
+                ColumnMetadata(name: "user_email"),
+                ColumnMetadata(name: "api_secret")
+            ],
+            rows: [[.integer(7), .text("alice@example.com"), .text("topsecret")]],
+            primaryKeyColumns: ["id"]
+        )
+        let masked = DataMaskingEngine.mask(result: sampleResult, rules: DataMaskingEngine.defaultRules)
+        #expect(masked.rows[0][0] == .integer(7))
+        #expect(masked.rows[0][1] == .text("a***@example.com"))
+        #expect(masked.rows[0][2] == .text("••••••••"))
+
+        // 3. Mock data generation
+        let structMeta = TableStructure(
+            name: "users",
+            columns: [
+                ColumnMetadata(name: "id", declaredType: "INTEGER", isPrimaryKey: true),
+                ColumnMetadata(name: "email", declaredType: "TEXT"),
+                ColumnMetadata(name: "is_active", declaredType: "BOOLEAN")
+            ]
+        )
+        let mockSQL = MockDataGenerator.generateInsertStatements(
+            table: "users",
+            structure: structMeta,
+            strategies: [:],
+            count: 5,
+            dialect: TestDialect(),
+            batchSize: 3
+        )
+        #expect(mockSQL.count == 2)
+        #expect(mockSQL[0].contains("INSERT INTO \"users\""))
+
+        // 4. Impact count & single-table SELECT extraction
+        let impact = SQLSafetyAnalyzer.buildImpactCountSQL(for: "DELETE FROM users WHERE status = 'inactive';")
+        #expect(impact == "SELECT COUNT(*) AS estimated_affected_rows FROM users WHERE status = 'inactive';")
+        #expect(SQLSafetyAnalyzer.extractSingleSelectTargetTable(from: "SELECT id, name FROM \"orders\" WHERE id > 0;") == "orders")
+        #expect(SQLSafetyAnalyzer.extractSingleSelectTargetTable(from: "SELECT * FROM a JOIN b ON a.id = b.id;") == nil)
+
+        // 5. OOXML .xlsx, .jsonl, UPDATE, UPSERT export
+        let xlsx = ResultExporter.exportData(result: sampleResult, format: .xlsx, tableName: "users")
+        #expect(xlsx.prefix(2) == Data([0x50, 0x4B])) // ZIP PK header
+        let jsonl = ResultExporter.export(result: sampleResult, format: .jsonl)
+        #expect(jsonl.contains("\"user_email\":\"alice@example.com\""))
+        let upsertPG = ResultExporter.export(result: sampleResult, format: .sqlUpsert, tableName: "users", primaryKeys: ["id"], dialect: TestDialect(), kind: .postgresql)
+        #expect(upsertPG.contains("ON CONFLICT (\"id\") DO UPDATE SET"))
+        let upsertMySQL = ResultExporter.export(result: sampleResult, format: .sqlUpsert, tableName: "users", primaryKeys: ["id"], dialect: TestDialect(), kind: .mysql)
+        #expect(upsertMySQL.contains("ON DUPLICATE KEY UPDATE"))
+
+        // 6. URI parsing for redis & duckdb
+        let redisURI = ParsedConnectionURI.parse("rediss://user:pw@cache.local:6380/2")
+        #expect(redisURI?.kind == .redis)
+        #expect(redisURI?.useSSL == true)
+        #expect(redisURI?.port == 6380)
+        #expect(ParsedConnectionURI.parse("/tmp/events.parquet")?.kind == .duckdb)
+    }
 }

@@ -325,20 +325,41 @@ public struct DatabaseAgentToolbox: Sendable {
             let reason = stringArg(args["reason"]) ?? "Proposed database change"
             let db = stringArg(args["database"]) ?? context.databaseName
             let stmts = SQLStatementSplitter.split(sql)
-            let risk = SQLSafetyAnalyzer.highestRisk(in: stmts.isEmpty ? [sql] : stmts)
+            let effectiveStmts = stmts.isEmpty ? [sql] : stmts
+            let risk = SQLSafetyAnalyzer.highestRisk(in: effectiveStmts)
+
+            var estimatedAffectedRows: Int64?
+            if context.mode == .readOnlyExplore,
+               effectiveStmts.count == 1,
+               let countSQL = SQLSafetyAnalyzer.buildImpactCountSQL(for: effectiveStmts[0]),
+               let conn = await connectionResolver(db) {
+                if context.dialectKind == .mysql, let db, !db.isEmpty {
+                    _ = try? await conn.execute(sql: "USE \(conn.dialect.quoteIdentifier(db));")
+                }
+                if let countRes = try? await conn.execute(sql: countSQL),
+                   let countVal = countRes.rows.first?.first?.int64Value {
+                    estimatedAffectedRows = countVal
+                }
+            }
+
             let proposal = AgentMutationProposal(
                 sql: sql,
                 database: db,
                 reason: reason,
                 risk: risk,
+                estimatedAffectedRows: estimatedAffectedRows,
                 status: .pending
             )
-            let note = context.isConnectionReadOnly
+            var note = context.isConnectionReadOnly
                 ? "Proposal recorded (connection is currently Read-Only locked; user must unlock before executing)."
                 : "Proposal queued for user approval in UI. Do NOT treat it as executed yet."
+            if let est = estimatedAffectedRows {
+                note += " Impact preview: estimated \(est) row(s) will be affected."
+            }
+            let summarySuffix = estimatedAffectedRows.map { " • ~\($0) row(s)" } ?? ""
             return finish(
                 output: note,
-                outputSummary: "Proposed change (\(proposal.riskLabel))",
+                outputSummary: "Proposed change (\(proposal.riskLabel)\(summarySuffix))",
                 succeeded: true,
                 sqlExecuted: sql,
                 proposal: proposal,

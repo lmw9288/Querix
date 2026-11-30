@@ -108,16 +108,31 @@ struct ERDiagramView: View {
 
             Spacer()
 
-            Button {
-                copyMermaidER()
+            Menu {
+                Button(appState.t("复制 Mermaid Markdown", "Copy Mermaid Markdown")) {
+                    copyMermaidER()
+                }
+                Button(appState.t("导出 SVG 矢量图...", "Export SVG...")) {
+                    exportSVG()
+                }
+                Button(appState.t("导出 PNG 高清图...", "Export PNG...")) {
+                    exportPNG()
+                }
             } label: {
-                Label(appState.t("复制 Mermaid", "Copy Mermaid"), systemImage: "doc.on.doc")
+                Label(appState.t("导出", "Export"), systemImage: "square.and.arrow.up")
             }
             .disabled(visibleStructures.isEmpty)
-            .help(appState.t("以 Mermaid Markdown 格式复制 ER 图", "Copy ER diagram as Mermaid markdown"))
+            .help(appState.t("导出为 Mermaid、SVG 或 PNG", "Export as Mermaid, SVG, or PNG"))
 
-            Button(appState.t("自动布局", "Auto Layout")) {
-                resetLayout()
+            Menu {
+                Button(appState.t("分层拓扑自动布局（推荐）", "Hierarchical Layered Layout")) {
+                    applyHierarchicalLayout()
+                }
+                Button(appState.t("网格分组紧凑布局", "Compact Degree Grid")) {
+                    resetLayout()
+                }
+            } label: {
+                Label(appState.t("自动布局", "Auto Layout"), systemImage: "rectangle.3.group")
             }
 
             HStack(spacing: 4) {
@@ -341,11 +356,171 @@ struct ERDiagramView: View {
 
         structures = loaded
         if positions.isEmpty {
-            resetLayout()
+            applyHierarchicalLayout()
         } else {
             for (index, item) in loaded.enumerated() where positions[item.name] == nil {
                 positions[item.name] = defaultPosition(forIndex: index, total: loaded.count)
             }
+        }
+    }
+
+    /// Places root referenced parent tables in upper layers and referencing child tables below them cleanly.
+    private func applyHierarchicalLayout() {
+        var outDeps: [String: Set<String>] = [:] // parent -> children
+        var inDegree: [String: Int] = [:]
+        let visibleSet = Set(structures.map(\.name))
+
+        for t in structures {
+            inDegree[t.name] = 0
+        }
+        for t in structures {
+            for fk in t.foreignKeys where visibleSet.contains(fk.toTable) && fk.toTable != t.name {
+                if outDeps[fk.toTable, default: []].insert(t.name).inserted {
+                    inDegree[t.name, default: 0] += 1
+                }
+            }
+        }
+
+        var depth: [String: Int] = [:]
+        var queue = structures.map(\.name).filter { (inDegree[$0] ?? 0) == 0 }.sorted()
+        var visited = Set<String>()
+
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            visited.insert(current)
+            let curDepth = depth[current, default: 0]
+            for child in outDeps[current, default: []].sorted() {
+                depth[child] = max(depth[child, default: 0], curDepth + 1)
+                inDegree[child, default: 1] -= 1
+                if (inDegree[child] ?? 0) <= 0 && !visited.contains(child) {
+                    queue.append(child)
+                }
+            }
+        }
+
+        // Cycles or disconnected islands
+        for t in structures where depth[t.name] == nil {
+            depth[t.name] = t.foreignKeys.isEmpty ? 0 : 1
+        }
+
+        var layers: [Int: [TableStructure]] = [:]
+        for t in structures {
+            layers[depth[t.name] ?? 0, default: []].append(t)
+        }
+
+        var next: [String: CGPoint] = [:]
+        var currentY: CGFloat = 170
+        for layerIdx in layers.keys.sorted() {
+            let rowTables = (layers[layerIdx] ?? []).sorted { $0.name < $1.name }
+            // Wrap very wide layers into sub-rows of at most 5 cards.
+            let maxPerRow = 5
+            var subRowIndex = 0
+            while subRowIndex * maxPerRow < rowTables.count {
+                let start = subRowIndex * maxPerRow
+                let end = min(rowTables.count, start + maxPerRow)
+                let slice = Array(rowTables[start..<end])
+                for (colIdx, tbl) in slice.enumerated() {
+                    next[tbl.name] = CGPoint(
+                        x: 180 + CGFloat(colIdx) * 310,
+                        y: currentY
+                    )
+                }
+                let maxCols = slice.map { min(8, $0.columns.count) }.max() ?? 4
+                let rowHeight = CGFloat(90 + maxCols * 22)
+                currentY += max(260, rowHeight)
+                subRowIndex += 1
+            }
+        }
+        positions = next
+    }
+
+    private func exportSVG() {
+        let maxX = max(900, (positions.values.map(\.x).max() ?? 600) + 260)
+        let maxY = max(600, (positions.values.map(\.y).max() ?? 400) + 240)
+        let xmlEsc: (String) -> String = { s in
+            s.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+        }
+        var svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="\(Int(maxX))" height="\(Int(maxY))" viewBox="0 0 \(Int(maxX)) \(Int(maxY))">
+          <rect width="100%" height="100%" fill="#f7f8fa"/>
+          <style>
+            .card { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; rx: 8; }
+            .hdr { fill: #eff6ff; }
+            .title { font-family: -apple-system, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+            .col { font-family: ui-monospace, Menlo, monospace; font-size: 11px; fill: #334155; }
+            .type { font-family: ui-monospace, Menlo, monospace; font-size: 10px; fill: #64748b; }
+            .edge { fill: none; stroke: #2563eb; stroke-width: 1.6; opacity: 0.72; }
+            .elbl { font-family: ui-monospace, Menlo, monospace; font-size: 10px; fill: #475569; }
+          </style>
+        """
+        let visibleNames = Set(visibleStructures.map(\.name))
+        for table in visibleStructures {
+            guard let fromC = positions[table.name] else { continue }
+            for fk in table.foreignKeys {
+                guard visibleNames.contains(fk.toTable), let toC = positions[fk.toTable] else { continue }
+                let sx = fromC.x + (toC.x >= fromC.x ? cardWidth / 2 : -cardWidth / 2)
+                let ex = toC.x + (toC.x >= fromC.x ? -cardWidth / 2 : cardWidth / 2)
+                let dx = max(60, abs(ex - sx) * 0.45)
+                let c1x = sx + (toC.x >= fromC.x ? dx : -dx)
+                let c2x = ex + (toC.x >= fromC.x ? -dx : dx)
+                svg += "<path class=\"edge\" d=\"M \(Int(sx)) \(Int(fromC.y)) C \(Int(c1x)) \(Int(fromC.y)), \(Int(c2x)) \(Int(toC.y)), \(Int(ex)) \(Int(toC.y))\" />\n"
+                svg += "<circle cx=\"\(Int(ex))\" cy=\"\(Int(toC.y))\" r=\"4\" fill=\"#2563eb\"/>\n"
+                svg += "<text class=\"elbl\" x=\"\(Int((sx + ex) / 2))\" y=\"\(Int((fromC.y + toC.y) / 2 - 6))\" text-anchor=\"middle\">\(xmlEsc(fk.fromColumn)) -> \(xmlEsc(fk.toColumn))</text>\n"
+            }
+        }
+        for table in visibleStructures {
+            guard let center = positions[table.name] else { continue }
+            let colsShown = Array(table.columns.prefix(10))
+            let cardH = CGFloat(36 + colsShown.count * 20 + 8)
+            let x = center.x - cardWidth / 2
+            let y = center.y - cardH / 2
+            svg += "<rect class=\"card\" x=\"\(Int(x))\" y=\"\(Int(y))\" width=\"\(Int(cardWidth))\" height=\"\(Int(cardH))\" rx=\"8\"/>\n"
+            svg += "<rect class=\"hdr\" x=\"\(Int(x))\" y=\"\(Int(y))\" width=\"\(Int(cardWidth))\" height=\"30\" rx=\"8\"/>\n"
+            svg += "<text class=\"title\" x=\"\(Int(x + 12))\" y=\"\(Int(y + 20))\">\(xmlEsc(table.name))</text>\n"
+            for (idx, col) in colsShown.enumerated() {
+                let cy = y + 48 + CGFloat(idx * 20)
+                let prefix = col.isPrimaryKey ? "PK " : ""
+                svg += "<text class=\"col\" x=\"\(Int(x + 12))\" y=\"\(Int(cy))\">\(xmlEsc(prefix + col.name))</text>\n"
+                svg += "<text class=\"type\" x=\"\(Int(x + cardWidth - 12))\" y=\"\(Int(cy))\" text-anchor=\"end\">\(xmlEsc(col.declaredType))</text>\n"
+            }
+        }
+        svg += "</svg>"
+
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "er_diagram.svg"
+        if panel.runModal() == .OK, let url = panel.url {
+            try? svg.write(to: url, atomically: true, encoding: .utf8)
+            appState.statusMessage = appState.t("已导出 ER 矢量图 (SVG)", "Exported ER Diagram (SVG)")
+        }
+    }
+
+    @MainActor
+    private func exportPNG() {
+        let renderView = ZStack(alignment: .topLeading) {
+            Color(nsColor: .underPageBackgroundColor)
+            relationshipCanvas
+            ForEach(visibleStructures, id: \.name) { table in
+                tableCard(table)
+                    .position(positions[table.name] ?? CGPoint(x: 180, y: 180))
+            }
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+
+        let renderer = ImageRenderer(content: renderView)
+        renderer.scale = 2.0
+        guard let nsImage = renderer.nsImage,
+              let tiff = nsImage.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let pngData = bitmap.representation(using: .png, properties: [:]) else {
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "er_diagram.png"
+        if panel.runModal() == .OK, let url = panel.url {
+            try? pngData.write(to: url)
+            appState.statusMessage = appState.t("已导出 ER 高清图片 (PNG)", "Exported ER Diagram (PNG)")
         }
     }
 

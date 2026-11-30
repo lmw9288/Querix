@@ -93,7 +93,10 @@ struct AIAssistantTests {
         #expect(res.proposals[0].risk == .mutating(verb: "DELETE"))
         #expect(!res.proposals[0].isDestructive)
         #expect(res.proposals[0].status == .pending)
-        #expect(await conn.executedSQLs.count == 1) // Only the SELECT ran; DELETE was never executed.
+        #expect(res.proposals[0].estimatedAffectedRows == 42)
+        let ranSQLs = await conn.executedSQLs
+        #expect(ranSQLs.count == 2) // Original SELECT + impact SELECT COUNT(*); DELETE was never executed.
+        #expect(ranSQLs.allSatisfy { $0.uppercased().hasPrefix("SELECT") })
 
         // Test 2: run_readonly_query blocks mutating SQL directly
         let writeBlock = await toolbox.execute(

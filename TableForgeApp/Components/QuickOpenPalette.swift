@@ -24,6 +24,9 @@ struct QuickOpenPalette: View {
         case serverMonitor
         case appearanceSettings
         case connectionTransfer
+        case dataMasking
+        case auditLog
+        case databaseDump
     }
 
     private struct PaletteItem: Identifiable {
@@ -243,7 +246,35 @@ struct QuickOpenPalette: View {
                     target: .serverMonitor
                 )
             )
+            list.append(
+                PaletteItem(
+                    id: "cmd.database_dump",
+                    title: appState.t("数据库备份导出 (.sql) 与跨库迁移", "Backup Dump (.sql) & Cross-DB Migrate"),
+                    subtitle: appState.t("备份与迁移", "Backup & Migrate"),
+                    icon: "externaldrive.badge.timemachine",
+                    target: .databaseDump
+                )
+            )
         }
+
+        list.append(
+            PaletteItem(
+                id: "cmd.data_masking",
+                title: appState.t("敏感字段脱敏规则设置", "Sensitive Column Masking Rules"),
+                subtitle: appState.t("安全护栏", "Security"),
+                icon: "eye.slash",
+                target: .dataMasking
+            )
+        )
+        list.append(
+            PaletteItem(
+                id: "cmd.audit_log",
+                title: appState.t("查看写操作审计流水", "View Write Operation Audit Log"),
+                subtitle: appState.t("安全护栏", "Security"),
+                icon: "list.bullet.clipboard",
+                target: .auditLog
+            )
+        )
 
         list.append(
             PaletteItem(
@@ -321,6 +352,12 @@ struct QuickOpenPalette: View {
             appState.showAppearanceSheet = true
         case .connectionTransfer:
             appState.showConnectionTransferSheet = true
+        case .dataMasking:
+            appState.showDataMaskingSheet = true
+        case .auditLog:
+            appState.showAuditLogSheet = true
+        case .databaseDump:
+            appState.showDatabaseDumpSheet = true
         }
     }
 }

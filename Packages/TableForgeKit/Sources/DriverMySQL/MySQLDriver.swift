@@ -89,24 +89,29 @@ public struct MySQLDriver: DatabaseDriver, Sendable {
         password: String?
     ) async throws -> MySQLConnection {
         let address = try SocketAddress.makeAddressResolvingHost(connectHost, port: connectPort)
-        let tlsConfig: TLSConfiguration? = profile.useSSL ? .makeClientConfiguration() : nil
+        let tlsConfig = try TLSConfigBuilder.makeConfiguration(for: profile)
         let logger = Logger(label: "com.tableforge.mysql") { label in
             ForgeSwiftLogHandler(label: label, category: "MySQLNIO")
         }
         let eventLoop = MultiThreadedEventLoopGroup.singleton.any()
         let username = (profile.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-        AppLogger.shared.info("DriverMySQL", "Connecting to \(connectHost):\(connectPort) db=\(profile.databaseName ?? "<default>") ssl=\(profile.useSSL)")
-        return try await MySQLConnection.connect(
+        AppLogger.shared.info("DriverMySQL", "Connecting to \(connectHost):\(connectPort) db=\(profile.databaseName ?? "<default>") ssl=\(profile.effectiveSSLMode.rawValue)")
+        let conn = try await MySQLConnection.connect(
             to: address,
             username: username,
             database: profile.databaseName ?? "",
             password: password,
             tlsConfiguration: tlsConfig,
-            serverHostname: profile.useSSL ? tlsServerHostname : nil,
+            serverHostname: profile.effectiveSSLMode != .disable ? tlsServerHostname : nil,
             logger: logger,
             on: eventLoop
         ).get()
+        if profile.isReadOnly {
+            let cmd = SafeMySQLTextQueryCommand(sql: "SET SESSION TRANSACTION READ ONLY;")
+            _ = try? await conn.send(cmd, logger: logger).get()
+        }
+        return conn
     }
 }
 
@@ -196,7 +201,83 @@ public actor MySQLDriverConnection: DatabaseConnection {
                 )
             }
         }
+
+        let dbName = database ?? profile.databaseName
+        let trigFilter: String = {
+            if let dbName, !dbName.isEmpty {
+                return "TRIGGER_SCHEMA = \(dialect.formatLiteral(.text(dbName)))"
+            }
+            return "TRIGGER_SCHEMA = DATABASE()"
+        }()
+        let trigSQL = """
+        SELECT TRIGGER_SCHEMA, TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION
+        FROM information_schema.TRIGGERS
+        WHERE \(trigFilter)
+        ORDER BY TRIGGER_NAME;
+        """
+        if let trigRes = try? await executeInternal(sql: trigSQL) {
+            for row in trigRes.rows where row.count >= 5 {
+                let schema = row[0].displayText
+                let name = row[1].displayText
+                let detail = "\(row[2].displayText) (\(row[3].displayText) \(row[4].displayText))"
+                objects.append(DatabaseObjectSummary(schema: schema, name: name, kind: .trigger, detail: detail))
+            }
+        }
+
+        let routineFilter: String = {
+            if let dbName, !dbName.isEmpty {
+                return "ROUTINE_SCHEMA = \(dialect.formatLiteral(.text(dbName)))"
+            }
+            return "ROUTINE_SCHEMA = DATABASE()"
+        }()
+        let routineSQL = """
+        SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE
+        FROM information_schema.ROUTINES
+        WHERE \(routineFilter)
+        ORDER BY ROUTINE_TYPE, ROUTINE_NAME;
+        """
+        if let routineRes = try? await executeInternal(sql: routineSQL) {
+            for row in routineRes.rows where row.count >= 3 {
+                let schema = row[0].displayText
+                let name = row[1].displayText
+                let kind: TableObjectKind = row[2].displayText.uppercased() == "PROCEDURE" ? .procedure : .function
+                objects.append(DatabaseObjectSummary(schema: schema, name: name, kind: kind))
+            }
+        }
+
         return objects
+    }
+
+    public func fetchObjectDefinition(database: String?, object: DatabaseObjectSummary) async throws -> String {
+        let targetDB = object.schema ?? database ?? profile.databaseName
+        let qualified = dialect.qualifiedTableName(table: object.name, schema: targetDB)
+        switch object.kind {
+        case .table, .view:
+            let st = try await describeTable(database: targetDB, table: object.name)
+            return st.ddl ?? ""
+        case .trigger:
+            let res = try await executeInternal(sql: "SHOW CREATE TRIGGER \(qualified);")
+            if let row = res.rows.first, row.count >= 3, let ddl = row[2].nonEmptyString {
+                return ddl
+            }
+            return "-- TRIGGER \(object.name)"
+        case .function:
+            let res = try await executeInternal(sql: "SHOW CREATE FUNCTION \(qualified);")
+            if let row = res.rows.first, row.count >= 3, let ddl = row[2].nonEmptyString {
+                return ddl
+            }
+            return "-- FUNCTION \(object.name)"
+        case .procedure:
+            let res = try await executeInternal(sql: "SHOW CREATE PROCEDURE \(qualified);")
+            if let row = res.rows.first, row.count >= 3, let ddl = row[2].nonEmptyString {
+                return ddl
+            }
+            return "-- PROCEDURE \(object.name)"
+        case .index:
+            return "-- INDEX \(object.name)"
+        case .sequence, .enumType, .key:
+            return "-- \(object.kind.rawValue.uppercased()) \(object.name)"
+        }
     }
 
     public func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {

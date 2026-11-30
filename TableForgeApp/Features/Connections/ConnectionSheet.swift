@@ -21,6 +21,10 @@ struct ConnectionSheet: View {
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var useSSL: Bool = false
+    @State private var sslMode: SSLMode = .disable
+    @State private var sslRootCertPath: String = ""
+    @State private var sslClientCertPath: String = ""
+    @State private var sslClientKeyPath: String = ""
     @State private var useSSHTunnel: Bool = false
     @State private var sshHost: String = ""
     @State private var sshPort: String = "22"
@@ -53,6 +57,10 @@ struct ConnectionSheet: View {
             _selectedDatabases = State(initialValue: p.effectiveDatabases)
             _username = State(initialValue: p.username ?? "")
             _useSSL = State(initialValue: p.useSSL)
+            _sslMode = State(initialValue: p.effectiveSSLMode)
+            _sslRootCertPath = State(initialValue: p.sslRootCertPath ?? "")
+            _sslClientCertPath = State(initialValue: p.sslClientCertPath ?? "")
+            _sslClientKeyPath = State(initialValue: p.sslClientKeyPath ?? "")
             _useSSHTunnel = State(initialValue: p.sshTunnel?.isEnabled ?? false)
             _sshHost = State(initialValue: p.sshTunnel?.host ?? "")
             _sshPort = State(initialValue: p.sshTunnel.map { String($0.port) } ?? "22")
@@ -191,9 +199,15 @@ struct ConnectionSheet: View {
                 }
 
                 if kind.isFileBased {
-                    Section(appState.t("SQLite 文件", "SQLite File")) {
+                    Section(kind == .duckdb
+                            ? appState.t("DuckDB / Parquet / CSV 文件", "DuckDB / Parquet / CSV File")
+                            : appState.t("SQLite 文件", "SQLite File")) {
                         HStack {
-                            TextField(appState.t("文件路径", "File Path"), text: $filePath, prompt: Text("/path/to/database.sqlite"))
+                            TextField(
+                                appState.t("文件路径（DuckDB 可填 :memory:）", "File Path (:memory: for in-memory DuckDB)"),
+                                text: $filePath,
+                                prompt: Text(kind == .duckdb ? "/path/to/data.parquet or :memory:" : "/path/to/database.sqlite")
+                            )
                             Button(appState.t("选择...", "Open...")) { pickExistingSQLiteFile() }
                             Button(appState.t("新建...", "New...")) { pickNewSQLiteFile() }
                         }
@@ -202,9 +216,31 @@ struct ConnectionSheet: View {
                     Section(appState.t("服务器配置", "Server Configuration")) {
                         TextField(appState.t("主机地址", "Host"), text: $host)
                         TextField(appState.t("端口", "Port"), text: $port)
-                        TextField(appState.t("用户名", "Username"), text: $username)
+                        TextField(kind == .redis ? appState.t("用户名（可选 ACL）", "Username (Optional ACL)") : appState.t("用户名", "Username"), text: $username)
                         SecureField(appState.t("密码（加密保存）", "Password (Saved in Encrypted Vault)"), text: $password)
-                        Toggle(appState.t("启用 SSL/TLS 加密", "Require SSL/TLS"), isOn: $useSSL)
+                        Picker(appState.t("SSL/TLS 模式", "SSL/TLS Mode"), selection: $sslMode) {
+                            ForEach(SSLMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .onChange(of: sslMode) { _, next in
+                            useSSL = next != .disable
+                        }
+
+                        if sslMode == .verifyCA || sslMode == .verifyFull || sslMode == .require {
+                            HStack {
+                                TextField(appState.t("CA 根证书路径（可选 .pem）", "CA Root Cert (.pem, optional)"), text: $sslRootCertPath)
+                                Button("...") { pickFileInto($sslRootCertPath) }
+                            }
+                            HStack {
+                                TextField(appState.t("客户端证书（可选 .pem）", "Client Cert (.pem, optional)"), text: $sslClientCertPath)
+                                Button("...") { pickFileInto($sslClientCertPath) }
+                            }
+                            HStack {
+                                TextField(appState.t("客户端私钥（可选 .pem）", "Client Key (.pem, optional)"), text: $sslClientKeyPath)
+                                Button("...") { pickFileInto($sslClientKeyPath) }
+                            }
+                        }
                     }
 
                     Section(appState.t("数据库（可选 • 支持多选）", "Databases (Optional • Multi-Select)")) {
@@ -405,6 +441,7 @@ struct ConnectionSheet: View {
             username = parsed.username ?? ""
             password = parsed.password ?? ""
             useSSL = parsed.useSSL
+            sslMode = parsed.useSSL ? .require : .disable
             if let db = parsed.database, !db.isEmpty {
                 selectedDatabases = [db]
             }
@@ -421,7 +458,7 @@ struct ConnectionSheet: View {
             return !filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         let hasHost = !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasUser = !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasUser = kind == .redis || !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if useSSHTunnel {
             return hasHost && hasUser
                 && !sshHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -458,7 +495,11 @@ struct ConnectionSheet: View {
             databaseName: kind.isFileBased ? nil : selectedDatabases.first,
             selectedDatabases: kind.isFileBased ? [] : selectedDatabases,
             username: username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : username.trimmingCharacters(in: .whitespacesAndNewlines),
-            useSSL: useSSL,
+            useSSL: sslMode != .disable,
+            sslMode: sslMode,
+            sslRootCertPath: sslRootCertPath,
+            sslClientCertPath: sslClientCertPath,
+            sslClientKeyPath: sslClientKeyPath,
             sshTunnel: tunnelConfig,
             groupName: groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : groupName,
             tags: tags,
@@ -598,6 +639,17 @@ struct ConnectionSheet: View {
         panel.message = appState.t("选择 SSH 私钥文件", "Select an SSH private key file")
         if panel.runModal() == .OK, let url = panel.url {
             sshKeyPath = url.path
+        }
+    }
+
+    private func pickFileInto(_ binding: Binding<String>) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        if panel.runModal() == .OK, let url = panel.url {
+            binding.wrappedValue = url.path
         }
     }
 }

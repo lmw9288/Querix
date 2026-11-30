@@ -66,6 +66,10 @@ public enum TableCreateSQLBuilder {
                 case .postgresql:
                     let typeToken = rawType.uppercased().contains("BIG") ? "BIGSERIAL" : "SERIAL"
                     parts.append("\(typeToken) PRIMARY KEY")
+                case .duckdb:
+                    parts.append("\(rawType) PRIMARY KEY")
+                case .redis:
+                    parts.append(rawType)
                 }
             } else {
                 parts.append(rawType)
@@ -167,11 +171,13 @@ public enum TableAlterSQLBuilder {
                 switch kind {
                 case .mysql:
                     return "DROP INDEX \(dialect.quoteIdentifier(idxName)) ON \(qualified);"
-                case .sqlite, .postgresql:
+                case .sqlite, .postgresql, .duckdb:
                     let qualifiedIdx = (schema != nil && !(schema?.isEmpty ?? true) && kind == .postgresql)
                         ? dialect.qualifiedTableName(table: idxName, schema: schema)
                         : dialect.quoteIdentifier(idxName)
                     return "DROP INDEX IF EXISTS \(qualifiedIdx);"
+                case .redis:
+                    throw DatabaseError.unsupportedFeature("Unsupported on Redis.")
                 }
 
             case .addForeignKey(let constraintName, let column, let refTable, let refColumn, let onUpdate, let onDelete):
@@ -203,10 +209,10 @@ public enum TableAlterSQLBuilder {
                 switch kind {
                 case .mysql:
                     return "ALTER TABLE \(qualified) DROP FOREIGN KEY \(dialect.quoteIdentifier(cname));"
-                case .postgresql:
+                case .postgresql, .duckdb:
                     return "ALTER TABLE \(qualified) DROP CONSTRAINT \(dialect.quoteIdentifier(cname));"
-                case .sqlite:
-                    throw DatabaseError.unsupportedFeature("Unsupported on SQLite.")
+                case .sqlite, .redis:
+                    throw DatabaseError.unsupportedFeature("Unsupported on \(kind.displayName).")
                 }
             }
         }

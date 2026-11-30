@@ -12,6 +12,8 @@ struct SQLConsoleView: View {
     @State private var hasInitializedStarterSQL: Bool = false
     @State private var selectedText: String = ""
     @State private var cursorOffset: Int = 0
+    @State private var findTriggerToken: Int = 0
+
     @State private var results: [QueryResult] = []
     @State private var selectedResultIndex: Int = 0
     @State private var resultSearchText: String = ""
@@ -21,7 +23,13 @@ struct SQLConsoleView: View {
     @State private var isRunning: Bool = false
     @State private var errorMessage: String?
     @State private var statusBanner: String?
+
     @State private var showHistoryPopover: Bool = false
+    @State private var historySearchText: String = ""
+    @State private var historyOnlyFailed: Bool = false
+    @State private var historyOnlySlow: Bool = false
+    @State private var searchedHistory: [QueryHistoryItem] = []
+
     @State private var showSavedQueriesPopover: Bool = false
     @State private var showAIAssistant: Bool = false
     @State private var pinnedResults: [PinnedQueryResult] = []
@@ -31,6 +39,20 @@ struct SQLConsoleView: View {
     @State private var showVisualExplain: Bool = true
     @State private var showResultDiffSheet: Bool = false
     @State private var quickLookTarget: (row: Int, col: ColumnMetadata, val: CellValue)?
+
+    // Transaction controls & Bind variables & Inline editing
+    @State private var autoCommit: Bool = true
+    @State private var inManualTransaction: Bool = false
+    @State private var pendingParameterPrompt: ParameterRunRequest?
+    @State private var lastParameterValues: [String: String] = [:]
+    @State private var isInlineEditEnabled: Bool = false
+    @State private var inlinePendingChanges = PendingChangeSet(table: "", schema: nil)
+
+    private struct ParameterRunRequest: Identifiable {
+        let id = UUID()
+        let statements: [String]
+        let parameters: [SQLParameterDescriptor]
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,6 +68,7 @@ struct SQLConsoleView: View {
                         autocompleteIdentifiers: appState.allKnownIdentifiers,
                         columnsByTable: appState.cachedColumnsByTable,
                         fontSize: CGFloat(appState.editorFontSize),
+                        findTriggerToken: findTriggerToken,
                         onRunCurrent: {
                             triggerRunCurrentOrSelection()
                         },
@@ -85,6 +108,9 @@ struct SQLConsoleView: View {
                     errorMessage = saved.errorMessage
                     statusBanner = saved.statusBanner
                     pinnedResults = saved.pinnedResults
+                    autoCommit = saved.autoCommit
+                    inManualTransaction = saved.inManualTransaction
+                    lastParameterValues = saved.lastParameterValues
                     updateFilteredResultCache()
                 } else {
                     selectedDatabase = database ?? appState.activeDatabases.first
@@ -101,8 +127,22 @@ struct SQLConsoleView: View {
         .onChange(of: selectedDatabase) { _, _ in persistSession() }
         .onChange(of: resultSearchText) { _, _ in updateFilteredResultCache() }
         .onChange(of: selectedResultIndex) { _, _ in updateFilteredResultCache() }
+        .onChange(of: autoCommit) { _, _ in persistSession() }
+        .onChange(of: inManualTransaction) { _, _ in persistSession() }
         .sheet(isPresented: $showResultDiffSheet) {
             ResultDiffSheet(candidates: diffCandidates)
+        }
+        .sheet(item: $pendingParameterPrompt) { req in
+            ParameterPromptSheet(
+                statements: req.statements,
+                parameters: req.parameters,
+                initialValues: lastParameterValues,
+                dialect: appState.connection(for: activeDatabase)?.dialect
+            ) { enteredValues, boundStatements in
+                lastParameterValues = enteredValues
+                persistSession()
+                runCheckedStatements(boundStatements)
+            }
         }
         .sheet(item: Binding(
             get: { quickLookTarget.map { QuickLookWrapper(row: $0.row, col: $0.col, val: $0.val) } },
@@ -129,27 +169,37 @@ struct SQLConsoleView: View {
         switch kind {
         case .sqlite:
             return """
-            \(appState.t("-- 按 Cmd+Enter 执行当前语句", "-- Press Cmd+Enter to execute query"))
+            \(appState.t("-- 按 Cmd+Enter 执行当前语句，支持 :param / {{param}} 绑定参数", "-- Press Cmd+Enter to run current statement; supports :param / {{param}} variables"))
             SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;
             """
         case .mysql:
             return """
-            \(appState.t("-- 按 Cmd+Enter 执行当前语句", "-- Press Cmd+Enter to execute query"))
+            \(appState.t("-- 按 Cmd+Enter 执行当前语句", "-- Press Cmd+Enter to run current statement"))
             SHOW TABLES;
             """
         case .postgresql:
             return """
-            \(appState.t("-- 按 Cmd+Enter 执行当前语句", "-- Press Cmd+Enter to execute query"))
+            \(appState.t("-- 按 Cmd+Enter 执行当前语句", "-- Press Cmd+Enter to run current statement"))
             SELECT table_schema, table_name, table_type
             FROM information_schema.tables
             WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
             ORDER BY table_name;
             """
+        case .duckdb:
+            return """
+            \(appState.t("-- DuckDB 查询示例（可直接查询 Parquet/CSV 或内置表）", "-- DuckDB query (supports Parquet/CSV & native tables)"))
+            SELECT table_name, estimated_size, column_count FROM duckdb_tables() WHERE NOT internal;
+            """
+        case .redis:
+            return """
+            PING
+            INFO keyspace
+            """
         }
     }
 
     private var toolbar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if isRunning {
                 Button {
                     Task {
@@ -180,30 +230,82 @@ struct SQLConsoleView: View {
                 }
                 .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                Button {
-                    triggerExplain()
-                } label: {
-                    Label(appState.t("执行计划", "Explain"), systemImage: "gauge.with.dots.needle.33percent")
+                if appState.activeProfile?.kind != .redis {
+                    Button {
+                        triggerExplain()
+                    } label: {
+                        Label(appState.t("执行计划", "Explain"), systemImage: "gauge.with.dots.needle.33percent")
+                    }
+                    .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help(appState.t("查看当前语句执行计划 (EXPLAIN)", "Explain current query execution plan"))
                 }
-                .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .help(appState.t("查看当前语句执行计划 (EXPLAIN)", "Explain current query execution plan"))
             }
 
             Divider().frame(height: 18)
 
+            // Transaction Bar
+            if appState.activeProfile?.kind != .redis {
+                Toggle(isOn: $autoCommit) {
+                    Text(autoCommit ? "Auto-Commit" : appState.t("手动事务", "Manual Tx"))
+                        .font(.caption)
+                }
+                .toggleStyle(.button)
+                .controlSize(.small)
+                .tint(autoCommit ? .secondary : .orange)
+                .disabled(appState.isReadOnlyEffective)
+                .help(appState.t("切换自动提交或手动事务模式", "Toggle Auto-Commit vs Manual Transaction"))
+
+                if !autoCommit || inManualTransaction {
+                    HStack(spacing: 4) {
+                        if !inManualTransaction {
+                            Button("BEGIN") {
+                                Task { await handleBeginTransaction() }
+                            }
+                            .controlSize(.small)
+                        } else {
+                            Button("COMMIT") {
+                                Task { await handleCommitTransaction() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                            .controlSize(.small)
+
+                            Button("ROLLBACK") {
+                                Task { await handleRollbackTransaction() }
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.orange)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                Divider().frame(height: 18)
+            }
+
             Button {
                 sqlText = SQLFormatter.format(sqlText)
             } label: {
-                Label(appState.t("格式化", "Format"), systemImage: "text.alignleft")
+                Image(systemName: "text.alignleft")
             }
-            .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.activeProfile?.kind == .redis)
+            .help(appState.t("格式化 SQL", "Format SQL"))
+
+            Button {
+                findTriggerToken &+= 1
+            } label: {
+                Image(systemName: "magnifyingglass.circle")
+            }
+            .help(appState.t("查找与替换 (⌘F)", "Find & Replace (⌘F)"))
 
             Menu {
                 Button("SELECT ... WHERE ... LIMIT") {
-                    insertSnippet("SELECT *\nFROM table_name\nWHERE condition = 'value'\nORDER BY id DESC\nLIMIT 100;\n")
+                    insertSnippet("SELECT *\nFROM table_name\nWHERE condition = :value\nORDER BY id DESC\nLIMIT 100;\n")
                 }
                 Button(appState.t("GROUP BY 与计数", "GROUP BY & COUNT")) {
                     insertSnippet("SELECT column_name, COUNT(*) AS cnt\nFROM table_name\nGROUP BY column_name\nORDER BY cnt DESC\nLIMIT 50;\n")
+                }
+                Button(appState.t("CTE (WITH) 模板", "CTE (WITH) Template")) {
+                    insertSnippet("WITH recent_rows AS (\n  SELECT *\n  FROM table_name\n  WHERE created_at >= :start_date\n)\nSELECT * FROM recent_rows LIMIT 100;\n")
                 }
                 Button(appState.t("LEFT JOIN 模板", "LEFT JOIN Template")) {
                     insertSnippet("SELECT a.*, b.*\nFROM table_a a\nLEFT JOIN table_b b ON b.a_id = a.id\nLIMIT 100;\n")
@@ -221,18 +323,21 @@ struct SQLConsoleView: View {
                     case .mysql: insertSnippet("SHOW FULL PROCESSLIST;\n")
                     case .postgresql: insertSnippet("SELECT pid, state, usename, query_start, left(query, 120) AS query FROM pg_stat_activity WHERE state != 'idle';\n")
                     case .sqlite: insertSnippet("PRAGMA table_list;\n")
+                    case .duckdb: insertSnippet("SELECT * FROM duckdb_memory();\n")
+                    case .redis: insertSnippet("INFO clients\n")
                     }
                 }
             } label: {
-                Label(appState.t("代码片段", "Snippets"), systemImage: "text.badge.plus")
+                Image(systemName: "text.badge.plus")
             }
             .help(appState.t("插入 SQL 模板片段（⌘/ 切换注释）", "Insert SQL Snippet (⌘/ Toggle Comment)"))
 
             Button {
                 showSavedQueriesPopover.toggle()
             } label: {
-                Label(appState.t("收藏", "Saved"), systemImage: "star")
+                Image(systemName: "star")
             }
+            .help(appState.t("收藏查询库", "Saved Queries"))
             .popover(isPresented: $showSavedQueriesPopover, arrowEdge: .bottom) {
                 SavedQueriesPopover(
                     currentSQL: sqlText,
@@ -257,14 +362,19 @@ struct SQLConsoleView: View {
                     saveSQLFileToDisk()
                 }
             } label: {
-                Label(appState.t("脚本", "File"), systemImage: "doc")
+                Image(systemName: "doc")
             }
+            .help(appState.t("打开 / 保存 .sql 文件", "Open / Save .sql File"))
 
             Button {
                 showHistoryPopover.toggle()
+                if showHistoryPopover {
+                    Task { await reloadHistorySearch() }
+                }
             } label: {
-                Label(appState.t("历史记录", "History"), systemImage: "clock.arrow.circlepath")
+                Image(systemName: "clock.arrow.circlepath")
             }
+            .help(appState.t("全文检索历史记录 (SQLite FTS5)", "Full-Text History Search"))
             .popover(isPresented: $showHistoryPopover, arrowEdge: .bottom) {
                 historyListPopover
             }
@@ -275,16 +385,18 @@ struct SQLConsoleView: View {
                 selectedPinnedID = nil
                 visualExplainSummary = nil
                 selectedCell = nil
+                inlinePendingChanges.clear()
+                isInlineEditEnabled = false
                 resultSearchText = ""
                 errorMessage = nil
                 statusBanner = nil
                 persistSession()
             } label: {
-                Label(appState.t("清空", "Clear"), systemImage: "trash")
+                Image(systemName: "trash")
             }
+            .help(appState.t("清空", "Clear"))
 
             if appState.activeDatabases.count > 1 {
-                Divider().frame(height: 18)
                 Picker("DB", selection: Binding(
                     get: { selectedDatabase ?? appState.activeDatabases.first ?? "" },
                     set: { selectedDatabase = $0 }
@@ -294,7 +406,7 @@ struct SQLConsoleView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(maxWidth: 160)
+                .frame(maxWidth: 140)
                 .help(appState.t("当前 SQL 控制台目标数据库", "Target database for this SQL tab"))
             }
 
@@ -303,7 +415,7 @@ struct SQLConsoleView: View {
             Button {
                 showAIAssistant.toggle()
             } label: {
-                Label(appState.t("AI 助手", "AI Assistant"), systemImage: "sparkles")
+                Label(appState.t("AI 助手", "AI"), systemImage: "sparkles")
             }
             .tint(showAIAssistant ? .accentColor : .secondary)
 
@@ -326,16 +438,54 @@ struct SQLConsoleView: View {
     private var resultsPane: some View {
         VStack(spacing: 0) {
             if let errorMessage {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
                     Image(systemName: "xmark.octagon.fill")
                         .foregroundStyle(.red)
                     Text(errorMessage)
                         .font(.system(.callout, design: .monospaced))
                         .textSelection(.enabled)
                     Spacer()
+                    Button {
+                        appState.showAIAgentPanel = true
+                        appState.sendAgentMessage(
+                            appState.t(
+                                "以下 SQL 执行失败，请诊断原因并给出修复后的 SQL（请附带可执行的 ```sql 代码块）：\n```sql\n\(sqlText)\n```\n错误信息：\(errorMessage)",
+                                "This SQL failed. Please diagnose the root cause and provide a fixed ```sql block:\n```sql\n\(sqlText)\n```\nError: \(errorMessage)"
+                            ),
+                            includeTabContext: true
+                        )
+                    } label: {
+                        Label(appState.t("AI 一键修复", "AI Fix SQL"), systemImage: "wand.and.stars")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
-                .padding(12)
+                .padding(10)
                 .background(Color.red.opacity(0.08))
+                Divider()
+            }
+
+            if inManualTransaction {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(appState.t("当前处于未提交的手动事务中（记得执行 COMMIT 或 ROLLBACK）", "Manual transaction active — remember to COMMIT or ROLLBACK"))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("COMMIT") { Task { await handleCommitTransaction() } }
+                        .controlSize(.mini)
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                    Button("ROLLBACK") { Task { await handleRollbackTransaction() } }
+                        .controlSize(.mini)
+                        .buttonStyle(.bordered)
+                        .tint(.orange)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.orange.opacity(0.08))
                 Divider()
             }
 
@@ -350,6 +500,8 @@ struct SQLConsoleView: View {
                             Button(appState.t("结果 \(idx + 1)（\(results[idx].rows.count) 行）", "Set \(idx + 1) (\(results[idx].rows.count) rows)")) {
                                 selectedPinnedID = nil
                                 selectedResultIndex = idx
+                                inlinePendingChanges.clear()
+                                isInlineEditEnabled = false
                             }
                             .buttonStyle(.bordered)
                             .tint(isCurrent ? .accentColor : .secondary)
@@ -360,6 +512,7 @@ struct SQLConsoleView: View {
                             HStack(spacing: 3) {
                                 Button {
                                     selectedPinnedID = pinned.id
+                                    isInlineEditEnabled = false
                                 } label: {
                                     Label("\(pinned.title) (\(pinned.result.rows.count))", systemImage: "pin.fill")
                                 }
@@ -388,7 +541,8 @@ struct SQLConsoleView: View {
 
             if let displayedPair = activeResultPair {
                 let rawResult = displayedPair.raw
-                let activeResult = displayedPair.filtered
+                let filteredRaw = displayedPair.filtered
+                let activeResult = isInlineEditEnabled ? filteredRaw : appState.applyMaskingIfNeeded(filteredRaw)
                 if rawResult.columns.isEmpty {
                     VStack(spacing: 8) {
                         Spacer()
@@ -425,6 +579,43 @@ struct SQLConsoleView: View {
                             .buttonStyle(.borderless)
                         }
                         Spacer()
+
+                        if rawResult.isEditable && selectedPinnedID == nil && !appState.isReadOnlyEffective {
+                            if isInlineEditEnabled && !inlinePendingChanges.isEmpty {
+                                Button(appState.t("丢弃 (\(inlinePendingChanges.totalChangeCount))", "Discard (\(inlinePendingChanges.totalChangeCount))")) {
+                                    inlinePendingChanges.clear()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+
+                                Button(appState.t("提交修改 (\(inlinePendingChanges.totalChangeCount))", "Commit (\(inlinePendingChanges.totalChangeCount))")) {
+                                    Task { await commitInlineResultChanges(for: rawResult) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
+                                .controlSize(.mini)
+                            }
+
+                            Button {
+                                if isInlineEditEnabled {
+                                    inlinePendingChanges.clear()
+                                    isInlineEditEnabled = false
+                                } else {
+                                    let schema: String? = (appState.activeProfile?.kind == .mysql) ? activeDatabase : nil
+                                    inlinePendingChanges = PendingChangeSet(table: rawResult.sourceTable ?? "", schema: schema)
+                                    isInlineEditEnabled = true
+                                }
+                            } label: {
+                                Label(
+                                    isInlineEditEnabled ? appState.t("退出行内编辑", "Exit Inline Edit") : appState.t("行内编辑", "Edit Rows"),
+                                    systemImage: "pencil"
+                                )
+                                .font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(isInlineEditEnabled ? .orange : .secondary)
+                            .controlSize(.mini)
+                        }
 
                         if visualExplainSummary != nil && selectedPinnedID == nil {
                             Button {
@@ -488,14 +679,18 @@ struct SQLConsoleView: View {
                     } else {
                         FastDataGridView(
                             result: activeResult,
-                            pendingChanges: nil,
+                            pendingChanges: isInlineEditEnabled ? inlinePendingChanges : nil,
                             sortOrder: nil,
-                            isEditable: false,
+                            isEditable: isInlineEditEnabled && rawResult.isEditable && !appState.isReadOnlyEffective,
                             rowHeight: appState.gridDensity.rowHeight,
                             fontSize: CGFloat(appState.gridFontSize),
                             onSortColumn: nil,
-                            onEditCell: nil,
-                            onToggleDeleteRow: nil,
+                            onEditCell: isInlineEditEnabled ? { rowIdx, colName, newVal in
+                                stageInlineCellEdit(rowIdx: rowIdx, columnName: colName, newValue: newVal, result: activeResult)
+                            } : nil,
+                            onToggleDeleteRow: isInlineEditEnabled ? { rowIdx in
+                                inlinePendingChanges.toggleDelete(rowIndex: rowIdx, keyPairs: keyPairs(rowIdx: rowIdx, result: activeResult))
+                            } : nil,
                             onSelectCell: { rowIdx, columnName in
                                 selectedCell = (rowIdx, columnName)
                                 showCellTransformBar = true
@@ -556,6 +751,11 @@ struct SQLConsoleView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if appState.isMaskingEnabled {
+                    Label(appState.t("脱敏已开启", "Masking On"), systemImage: "eye.slash")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 if results.indices.contains(selectedResultIndex) {
                     let res = results[selectedResultIndex]
                     Text(appState.t("\(res.rows.count) 行 • \(String(format: "%.1f ms", res.executionTimeMs))", "\(res.rows.count) row(s) • \(String(format: "%.1f ms", res.executionTimeMs))"))
@@ -570,18 +770,74 @@ struct SQLConsoleView: View {
 
     private var historyListPopover: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(appState.t("最近查询历史", "Recent Query History"))
-                .font(.headline)
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
+            HStack {
+                Text(appState.t("查询历史 (FTS5 全文检索)", "Query History (FTS5 Search)"))
+                    .font(.headline)
+                Spacer()
+                Button {
+                    let slowItems = searchedHistory.filter { $0.durationMs >= 200 }.prefix(5)
+                    let targetItems = slowItems.isEmpty ? Array(searchedHistory.prefix(5)) : Array(slowItems)
+                    guard !targetItems.isEmpty else { return }
+                    let summary = targetItems.map { "- [\(String(format: "%.1fms", $0.durationMs))] `\($0.sql)`" }.joined(separator: "\n")
+                    showHistoryPopover = false
+                    appState.showAIAgentPanel = true
+                    appState.sendAgentMessage(
+                        appState.t(
+                            "请帮我对以下近期 SQL 做慢查询体检与复合索引推荐（可调用 explain_query 验证）：\n\(summary)",
+                            "Please audit these recent queries for slow performance and recommend composite indexes:\n\(summary)"
+                        ),
+                        includeTabContext: false
+                    )
+                } label: {
+                    Label(appState.t("慢查询 AI 体检", "AI Slow Audit"), systemImage: "stethoscope")
+                        .font(.caption2)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(searchedHistory.isEmpty)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField(appState.t("搜索 SQL 或错误...", "Search SQL or error..."), text: $historySearchText)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                Toggle(appState.t("仅失败", "Failed"), isOn: $historyOnlyFailed)
+                    .toggleStyle(.button)
+                    .controlSize(.mini)
+                    .tint(.red)
+
+                Toggle(appState.t("慢 >200ms", "Slow"), isOn: $historyOnlySlow)
+                    .toggleStyle(.button)
+                    .controlSize(.mini)
+                    .tint(.orange)
+            }
+            .padding(.horizontal, 12)
+            .onChange(of: historySearchText) { _, _ in Task { await reloadHistorySearch() } }
+            .onChange(of: historyOnlyFailed) { _, _ in Task { await reloadHistorySearch() } }
+            .onChange(of: historyOnlySlow) { _, _ in Task { await reloadHistorySearch() } }
+
             Divider()
-            if appState.history.isEmpty {
-                Text(appState.t("暂无查询历史记录。", "No query history yet."))
+
+            if searchedHistory.isEmpty {
+                Text(appState.t("未找到匹配的查询历史记录。", "No matching query history entries."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding()
+                Spacer()
             } else {
-                List(appState.history.prefix(30)) { item in
+                List(searchedHistory) { item in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Image(systemName: item.succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
@@ -589,7 +845,12 @@ struct SQLConsoleView: View {
                                 .font(.caption)
                             Text(String(format: "%.1f ms", item.durationMs))
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(item.durationMs >= 200 ? .orange : .secondary)
+                            if let rows = item.rowCount {
+                                Text("• \(rows) rows")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
                             Spacer()
                             Text(item.executedAt, style: .time)
                                 .font(.caption2)
@@ -598,6 +859,12 @@ struct SQLConsoleView: View {
                         Text(item.sql)
                             .font(.system(.caption, design: .monospaced))
                             .lineLimit(2)
+                        if let err = item.errorMessage, !err.isEmpty {
+                            Text(err)
+                                .font(.caption2)
+                                .foregroundStyle(.red)
+                                .lineLimit(1)
+                        }
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -608,7 +875,49 @@ struct SQLConsoleView: View {
                 .listStyle(.plain)
             }
         }
-        .frame(width: 420, height: 340)
+        .frame(width: 480, height: 380)
+    }
+
+    private func reloadHistorySearch() async {
+        searchedHistory = await appState.searchHistory(
+            query: historySearchText,
+            onlyFailed: historyOnlyFailed,
+            minDurationMs: historyOnlySlow ? 200.0 : nil
+        )
+    }
+
+    private func handleBeginTransaction() async {
+        guard let conn = appState.connection(for: activeDatabase) else { return }
+        do {
+            try await conn.beginTransaction()
+            inManualTransaction = true
+            autoCommit = false
+            statusBanner = appState.t("手动事务已开启 (BEGIN)", "Manual transaction started (BEGIN)")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func handleCommitTransaction() async {
+        guard let conn = appState.connection(for: activeDatabase) else { return }
+        do {
+            try await conn.commitTransaction()
+            inManualTransaction = false
+            statusBanner = appState.t("事务已提交 (COMMIT)", "Transaction committed (COMMIT)")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func handleRollbackTransaction() async {
+        guard let conn = appState.connection(for: activeDatabase) else { return }
+        do {
+            try await conn.rollbackTransaction()
+            inManualTransaction = false
+            statusBanner = appState.t("事务已回滚 (ROLLBACK)", "Transaction rolled back (ROLLBACK)")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func triggerRunCurrentOrSelection() {
@@ -617,8 +926,18 @@ struct SQLConsoleView: View {
             triggerRun(selectionOnly: true)
             return
         }
+        if appState.activeProfile?.kind == .redis {
+            let lines = sqlText
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("#") && !$0.hasPrefix("--") }
+            if !lines.isEmpty {
+                prepareAndExecute(statements: lines)
+            }
+            return
+        }
         if let current = SQLFormatter.statementAtCursor(in: sqlText, utf16Offset: cursorOffset) {
-            runCheckedStatements([current])
+            prepareAndExecute(statements: [current])
         }
     }
 
@@ -638,8 +957,10 @@ struct SQLConsoleView: View {
             explainSQL = "EXPLAIN QUERY PLAN \(stmt)"
         case .mysql:
             explainSQL = "EXPLAIN FORMAT=JSON \(stmt)"
-        case .postgresql:
+        case .postgresql, .duckdb:
             explainSQL = "EXPLAIN (FORMAT JSON) \(stmt)"
+        case .redis:
+            return
         }
         Task {
             await executeStatements([explainSQL])
@@ -652,9 +973,28 @@ struct SQLConsoleView: View {
 
     private func triggerRun(selectionOnly: Bool) {
         let source = selectionOnly ? selectedText : sqlText
-        let statements = SQLStatementSplitter.split(source)
+        let statements: [String]
+        if appState.activeProfile?.kind == .redis {
+            statements = source
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("#") && !$0.hasPrefix("--") }
+        } else {
+            statements = SQLStatementSplitter.split(source)
+        }
         guard !statements.isEmpty else { return }
         visualExplainSummary = nil
+        prepareAndExecute(statements: statements)
+    }
+
+    private func prepareAndExecute(statements: [String]) {
+        if appState.activeProfile?.kind != .redis {
+            let params = SQLParameterEngine.extractParameters(from: statements.joined(separator: ";\n"))
+            if !params.isEmpty {
+                pendingParameterPrompt = ParameterRunRequest(statements: statements, parameters: params)
+                return
+            }
+        }
         runCheckedStatements(statements)
     }
 
@@ -705,15 +1045,7 @@ struct SQLConsoleView: View {
     }
 
     private func runCheckedStatements(_ statements: [String]) {
-        let risk = SQLSafetyAnalyzer.highestRisk(in: statements)
-        if risk.requiresConfirmation, let warning = risk.warningMessage {
-            appState.dangerPrompt = PendingDangerPrompt(
-                statements: statements,
-                warning: warning
-            ) {
-                Task { await executeStatements(statements) }
-            }
-        } else {
+        appState.requestDangerConfirmationIfNeeded(for: statements) {
             Task { await executeStatements(statements) }
         }
     }
@@ -739,7 +1071,10 @@ struct SQLConsoleView: View {
             selectedResultIndex: selectedResultIndex,
             errorMessage: errorMessage,
             statusBanner: statusBanner,
-            pinnedResults: pinnedResults
+            pinnedResults: pinnedResults,
+            autoCommit: autoCommit,
+            inManualTransaction: inManualTransaction,
+            lastParameterValues: lastParameterValues
         )
     }
 
@@ -771,6 +1106,54 @@ struct SQLConsoleView: View {
         )
     }
 
+    private func keyPairs(rowIdx: Int, result: QueryResult) -> [KeyPair] {
+        guard rowIdx >= 0 && rowIdx < result.rows.count else { return [] }
+        let row = result.rows[rowIdx]
+        return result.primaryKeyColumns.compactMap { pk -> KeyPair? in
+            guard let colIdx = result.columns.firstIndex(where: { $0.name == pk }), colIdx < row.count else {
+                return nil
+            }
+            return KeyPair(column: pk, value: row[colIdx])
+        }
+    }
+
+    private func stageInlineCellEdit(rowIdx: Int, columnName: String, newValue: CellValue, result: QueryResult) {
+        guard let colIdx = result.columns.firstIndex(where: { $0.name == columnName }),
+              rowIdx >= 0, rowIdx < result.rows.count,
+              colIdx < result.rows[rowIdx].count else { return }
+        inlinePendingChanges.setCellUpdate(
+            rowIndex: rowIdx,
+            column: columnName,
+            newValue: newValue,
+            originalValue: result.rows[rowIdx][colIdx],
+            keyPairs: keyPairs(rowIdx: rowIdx, result: result)
+        )
+    }
+
+    private func commitInlineResultChanges(for rawResult: QueryResult) async {
+        guard let conn = appState.connection(for: activeDatabase) else { return }
+        do {
+            let statements = try inlinePendingChanges.buildSQLStatements(dialect: conn.dialect)
+            guard !statements.isEmpty else { return }
+            _ = try await conn.executeBatch(statements: statements, inTransaction: true)
+            await appState.recordHistory(
+                sql: statements.joined(separator: "\n"),
+                durationMs: 0,
+                succeeded: true,
+                errorMessage: nil,
+                rowCount: statements.count,
+                database: activeDatabase
+            )
+            inlinePendingChanges.clear()
+            isInlineEditEnabled = false
+            if !rawResult.executedSQL.isEmpty {
+                await executeStatements([rawResult.executedSQL])
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     private func executeStatements(_ statements: [String]) async {
         guard let conn = appState.connection(for: activeDatabase) else {
             errorMessage = appState.t("当前没有活动的数据库连接。", "No active database connection.")
@@ -780,11 +1163,23 @@ struct SQLConsoleView: View {
         isRunning = true
         errorMessage = nil
         selectedCell = nil
+        inlinePendingChanges.clear()
+        isInlineEditEnabled = false
         statusBanner = appState.t("正在执行 \(statements.count) 条语句...", "Executing \(statements.count) statement(s)...")
         defer { isRunning = false }
 
         if appState.activeProfile?.kind == .mysql, let db = activeDatabase, !db.isEmpty {
             _ = try? await conn.execute(sql: "USE \(conn.dialect.quoteIdentifier(db));")
+        }
+
+        if !autoCommit && !inManualTransaction && appState.activeProfile?.kind != .redis {
+            do {
+                try await conn.beginTransaction()
+                inManualTransaction = true
+            } catch {
+                errorMessage = error.localizedDescription
+                return
+            }
         }
 
         var collected: [QueryResult] = []
@@ -793,7 +1188,24 @@ struct SQLConsoleView: View {
 
         for stmt in statements {
             do {
-                let res = try await conn.execute(sql: stmt)
+                var res = try await conn.execute(sql: stmt)
+                // Enrich single-table SELECT with sourceTable & primaryKeyColumns for inline editing!
+                if appState.activeProfile?.kind != .redis,
+                   let targetTable = SQLSafetyAnalyzer.extractSingleSelectTargetTable(from: stmt) {
+                    let cols = await appState.loadColumnsIfNeeded(database: activeDatabase, table: targetTable)
+                    let pks = cols.filter(\.isPrimaryKey).map(\.name)
+                    if !pks.isEmpty, pks.allSatisfy({ pk in res.columns.contains(where: { $0.name == pk }) }) {
+                        res.sourceTable = targetTable
+                        res.primaryKeyColumns = pks
+                    }
+                }
+                let upper = stmt.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if upper == "COMMIT" || upper == "COMMIT;" || upper == "ROLLBACK" || upper == "ROLLBACK;" {
+                    inManualTransaction = false
+                } else if upper == "BEGIN" || upper == "BEGIN;" || upper.hasPrefix("START TRANSACTION") {
+                    inManualTransaction = true
+                }
+
                 collected.append(res)
                 totalMs += res.executionTimeMs
                 await appState.recordHistory(
@@ -801,9 +1213,9 @@ struct SQLConsoleView: View {
                     durationMs: res.executionTimeMs,
                     succeeded: true,
                     errorMessage: nil,
-                    rowCount: res.rows.count
+                    rowCount: res.rows.count,
+                    database: activeDatabase
                 )
-                let upper = stmt.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                 if upper.hasPrefix("CREATE ") || upper.hasPrefix("DROP ") || upper.hasPrefix("ALTER ") {
                     didMutateSchema = true
                 }
@@ -815,7 +1227,8 @@ struct SQLConsoleView: View {
                     durationMs: 0,
                     succeeded: false,
                     errorMessage: error.localizedDescription,
-                    rowCount: nil
+                    rowCount: nil,
+                    database: activeDatabase
                 )
                 break
             }
@@ -839,16 +1252,19 @@ struct SQLConsoleView: View {
     private func exportActiveResult(format: ExportFormat) {
         guard results.indices.contains(selectedResultIndex) else { return }
         let res = filteredResult(results[selectedResultIndex])
+        let conn = appState.connection(for: activeDatabase)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "query_result.\(format.fileExtension)"
         if panel.runModal() == .OK, let url = panel.url {
-            let content = ResultExporter.export(
+            let data = ResultExporter.exportData(
                 result: res,
                 format: format,
-                tableName: "query_result",
-                dialect: appState.connection(for: activeDatabase)?.dialect
+                tableName: res.sourceTable ?? "query_result",
+                primaryKeys: res.primaryKeyColumns,
+                dialect: conn?.dialect,
+                kind: appState.activeProfile?.kind ?? .sqlite
             )
-            try? content.write(to: url, atomically: true, encoding: .utf8)
+            try? data.write(to: url, options: .atomic)
         }
     }
 }

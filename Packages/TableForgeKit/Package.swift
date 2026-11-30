@@ -11,6 +11,8 @@ let package = Package(
         .library(name: "DriverSQLite", targets: ["DriverSQLite"]),
         .library(name: "DriverPostgres", targets: ["DriverPostgres"]),
         .library(name: "DriverMySQL", targets: ["DriverMySQL"]),
+        .library(name: "DriverRedis", targets: ["DriverRedis"]),
+        .library(name: "DriverDuckDB", targets: ["DriverDuckDB"]),
         .library(name: "SecurityStore", targets: ["SecurityStore"]),
         .library(name: "AIAssistant", targets: ["AIAssistant"])
     ],
@@ -30,6 +32,7 @@ let package = Package(
             name: "ForgeLogBridge",
             dependencies: [
                 "TableForgeCore",
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "Logging", package: "swift-log")
             ]
         ),
@@ -57,6 +60,24 @@ let package = Package(
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "Logging", package: "swift-log")
+            ]
+        ),
+        .target(
+            name: "DriverRedis",
+            dependencies: [
+                "TableForgeCore",
+                "ForgeLogBridge",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "Logging", package: "swift-log")
+            ]
+        ),
+        .target(
+            name: "DriverDuckDB",
+            dependencies: [
+                "TableForgeCore",
+                "ForgeLogBridge"
             ]
         ),
         .target(

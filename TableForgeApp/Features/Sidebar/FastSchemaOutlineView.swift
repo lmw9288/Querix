@@ -7,6 +7,7 @@ enum SidebarObjectKindFilter: String, CaseIterable, Identifiable {
     case table = "Tables"
     case view = "Views"
     case index = "Indexes"
+    case other = "Objects"
     var id: String { rawValue }
 
     func title(for lang: AppLanguage) -> String {
@@ -16,6 +17,7 @@ enum SidebarObjectKindFilter: String, CaseIterable, Identifiable {
         case .table: return "表"
         case .view: return "视图"
         case .index: return "索引"
+        case .other: return "对象"
         }
     }
 }
@@ -230,6 +232,7 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                     case .table: if obj.kind != .table { continue }
                     case .view: if obj.kind != .view { continue }
                     case .index: if obj.kind != .index { continue }
+                    case .other: if obj.kind == .table || obj.kind == .view || obj.kind == .index { continue }
                     }
 
                     let cachedCols = state.cachedColumns(database: db, table: obj.name)
@@ -371,6 +374,21 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                 case .index:
                     iconName = "bolt.horizontal"
                     iconTint = .systemPurple
+                case .trigger:
+                    iconName = "bolt.ring.closed"
+                    iconTint = .systemYellow
+                case .function, .procedure:
+                    iconName = "function"
+                    iconTint = .systemTeal
+                case .sequence:
+                    iconName = "number"
+                    iconTint = .systemIndigo
+                case .enumType:
+                    iconName = "list.bullet.indent"
+                    iconTint = .systemPink
+                case .key:
+                    iconName = "key.fill"
+                    iconTint = .systemOrange
                 }
                 let displayTitle = matchedColHint.map { "\(summary.name) (\($0))" } ?? summary.name
                 let trailing = rowEstimate.map(Self.compactCount)
@@ -429,8 +447,10 @@ struct FastSchemaOutlineView: NSViewRepresentable {
 
             switch node.kind {
             case .object(let db, let summary, _, _):
-                if summary.kind == .table || summary.kind == .view {
+                if summary.kind == .table || summary.kind == .view || summary.kind == .key {
                     parent.onOpenData(db, summary.name)
+                } else {
+                    parent.appState.objectDefinitionTarget = ObjectDefinitionTarget(database: db, object: summary)
                 }
             case .column(_, _, let meta, _):
                 parent.onCopyText(meta.name, "Copied column '\(meta.name)'")
@@ -488,10 +508,18 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                 }
 
             case .object(let db, let summary, _, _):
-                if summary.kind == .table || summary.kind == .view {
-                    addMenuItem(menu, title: lang.t("打开表数据", "Open Data"), action: #selector(ctxOpenData(_:)), object: (db, summary.name))
+                if summary.kind == .table || summary.kind == .view || summary.kind == .key {
+                    addMenuItem(menu, title: lang.t("打开数据", "Open Data"), action: #selector(ctxOpenData(_:)), object: (db, summary.name))
                     addMenuItem(menu, title: lang.t("查看结构与 DDL", "View Structure & DDL"), action: #selector(ctxOpenStructure(_:)), object: (db, summary.name))
-                    addMenuItem(menu, title: lang.t("新建 SELECT 查询", "New SELECT Query"), action: #selector(ctxNewSelect(_:)), object: (db, summary.name))
+                    if summary.kind != .key {
+                        addMenuItem(menu, title: lang.t("新建 SELECT 查询", "New SELECT Query"), action: #selector(ctxNewSelect(_:)), object: (db, summary.name))
+                    }
+                    if summary.kind == .table && !parent.appState.isReadOnlyEffective && parent.appState.activeProfile?.kind != .redis {
+                        addMenuItem(menu, title: lang.t("生成 Mock 测试数据...", "Generate Mock Rows..."), action: #selector(ctxOpenMockData(_:)), object: (db, summary.name))
+                    }
+                    menu.addItem(.separator())
+                } else {
+                    addMenuItem(menu, title: lang.t("查看定义源码...", "Inspect Definition..."), action: #selector(ctxOpenDefinition(_:)), object: (db, summary))
                     menu.addItem(.separator())
                 }
                 addMenuItem(menu, title: lang.t("复制名称", "Copy Name"), action: #selector(ctxCopyName(_:)), object: summary.name)
@@ -540,6 +568,18 @@ struct FastSchemaOutlineView: NSViewRepresentable {
 
         @objc private func ctxNewSelect(_ sender: NSMenuItem) {
             if let info = sender.representedObject as? (String, String) { parent.onOpenSelectQuery(info.0, info.1) }
+        }
+
+        @objc private func ctxOpenMockData(_ sender: NSMenuItem) {
+            if let info = sender.representedObject as? (String, String) {
+                parent.appState.mockDataTarget = MockDataTarget(database: info.0, tableName: info.1)
+            }
+        }
+
+        @objc private func ctxOpenDefinition(_ sender: NSMenuItem) {
+            if let info = sender.representedObject as? (String, DatabaseObjectSummary) {
+                parent.appState.objectDefinitionTarget = ObjectDefinitionTarget(database: info.0, object: info.1)
+            }
         }
 
         @objc private func ctxCopyName(_ sender: NSMenuItem) {

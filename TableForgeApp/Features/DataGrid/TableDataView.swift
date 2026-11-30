@@ -99,9 +99,10 @@ struct TableDataView: View {
 
             if let result {
                 let gridEditable = result.isEditable && !appState.isReadOnlyEffective
+                let displayedResult = pendingChanges.isEmpty ? appState.applyMaskingIfNeeded(result) : result
                 HSplitView {
                     FastDataGridView(
-                        result: result,
+                        result: displayedResult,
                         pendingChanges: pendingChanges,
                         sortOrder: sortOrders.first,
                         sortOrders: sortOrders,
@@ -357,7 +358,22 @@ struct TableDataView: View {
                 } label: {
                     Label(appState.t("新增行", "Add Row"), systemImage: "plus")
                 }
+
+                Button {
+                    appState.mockDataTarget = MockDataTarget(database: database, tableName: tableName)
+                } label: {
+                    Label(appState.t("Mock 数据", "Mock Rows"), systemImage: "die.face.5")
+                }
+                .help(appState.t("批量生成模拟测试数据", "Generate Mock Test Rows"))
             }
+
+            Button {
+                appState.setMaskingEnabled(!appState.isMaskingEnabled)
+            } label: {
+                Image(systemName: appState.isMaskingEnabled ? "eye.slash.fill" : "eye")
+            }
+            .tint(appState.isMaskingEnabled ? .orange : .secondary)
+            .help(appState.t("切换敏感字段本地脱敏（右键或菜单可配规则）", "Toggle Sensitive Column Masking"))
 
             Button {
                 showColumnManagerPopover.toggle()
@@ -987,11 +1003,11 @@ struct TableDataView: View {
         isExportingFull = true
         defer { isExportingFull = false }
         do {
-            let content = try await appState.exportFullTableData(database: database, tableName: tableName, format: format)
+            let data = try await appState.exportFullTableDataBytes(database: database, tableName: tableName, format: format)
             let panel = NSSavePanel()
             panel.nameFieldStringValue = "\(tableName)_full.\(format.fileExtension)"
             if panel.runModal() == .OK, let url = panel.url {
-                try content.write(to: url, atomically: true, encoding: .utf8)
+                try data.write(to: url, options: .atomic)
                 appState.statusMessage = appState.t("已导出整表 \(tableName)", "Exported full table \(tableName)")
             }
         } catch {
@@ -1043,9 +1059,40 @@ struct TableDataView: View {
         do {
             let statements = try pendingChanges.buildSQLStatements(dialect: conn.dialect)
             guard !statements.isEmpty else { return }
-            _ = try await conn.executeBatch(statements: statements, inTransaction: true)
-            pendingChanges.clear()
-            await loadData()
+            let runCommit = {
+                Task {
+                    do {
+                        let affected = try await conn.executeBatch(statements: statements, inTransaction: true)
+                        await appState.recordWriteAudit(
+                            database: database,
+                            sql: statements.joined(separator: "\n"),
+                            affectedRows: affected,
+                            succeeded: true,
+                            errorMessage: nil
+                        )
+                        pendingChanges.clear()
+                        await loadData()
+                    } catch {
+                        localError = error.localizedDescription
+                    }
+                }
+            }
+            if appState.activeProfile?.environment == .production {
+                appState.requestDangerConfirmationIfNeeded(for: statements) {
+                    runCommit()
+                }
+            } else {
+                let affected = try await conn.executeBatch(statements: statements, inTransaction: true)
+                await appState.recordWriteAudit(
+                    database: database,
+                    sql: statements.joined(separator: "\n"),
+                    affectedRows: affected,
+                    succeeded: true,
+                    errorMessage: nil
+                )
+                pendingChanges.clear()
+                await loadData()
+            }
         } catch {
             localError = error.localizedDescription
         }
@@ -1056,13 +1103,15 @@ struct TableDataView: View {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(tableName).\(format.fileExtension)"
         if panel.runModal() == .OK, let url = panel.url {
-            let content = ResultExporter.export(
+            let data = ResultExporter.exportData(
                 result: result,
                 format: format,
                 tableName: tableName,
-                dialect: conn.dialect
+                primaryKeys: result.primaryKeyColumns,
+                dialect: conn.dialect,
+                kind: conn.profile.kind
             )
-            try? content.write(to: url, atomically: true, encoding: .utf8)
+            try? data.write(to: url, options: .atomic)
         }
     }
 }

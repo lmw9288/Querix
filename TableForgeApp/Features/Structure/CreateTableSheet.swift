@@ -21,7 +21,8 @@ struct CreateTableSheet: View {
         switch kind {
         case .sqlite: return ["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC"]
         case .mysql: return ["BIGINT", "INT", "VARCHAR(255)", "TEXT", "DOUBLE", "DECIMAL(10,2)", "TINYINT(1)", "DATETIME", "JSON"]
-        case .postgresql: return ["BIGINT", "INTEGER", "TEXT", "VARCHAR(255)", "DOUBLE PRECISION", "NUMERIC(10,2)", "BOOLEAN", "TIMESTAMPTZ", "JSONB", "UUID"]
+        case .postgresql, .duckdb: return ["BIGINT", "INTEGER", "TEXT", "VARCHAR(255)", "DOUBLE PRECISION", "NUMERIC(10,2)", "BOOLEAN", "TIMESTAMPTZ", "JSONB", "UUID"]
+        case .redis: return ["TEXT", "INTEGER", "DOUBLE"]
         }
     }
 

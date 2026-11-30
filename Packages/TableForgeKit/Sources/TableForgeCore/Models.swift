@@ -4,6 +4,8 @@ public enum DatabaseKind: String, Codable, CaseIterable, Sendable, Hashable, Ide
     case sqlite
     case postgresql
     case mysql
+    case redis
+    case duckdb
 
     public var id: String { rawValue }
 
@@ -12,19 +14,46 @@ public enum DatabaseKind: String, Codable, CaseIterable, Sendable, Hashable, Ide
         case .sqlite: return "SQLite"
         case .postgresql: return "PostgreSQL"
         case .mysql: return "MySQL"
+        case .redis: return "Redis"
+        case .duckdb: return "DuckDB"
         }
     }
 
     public var defaultPort: Int? {
         switch self {
-        case .sqlite: return nil
+        case .sqlite, .duckdb: return nil
         case .postgresql: return 5432
         case .mysql: return 3306
+        case .redis: return 6379
         }
     }
 
     public var isFileBased: Bool {
-        self == .sqlite
+        self == .sqlite || self == .duckdb
+    }
+
+    public var isKeyValue: Bool {
+        self == .redis
+    }
+}
+
+public enum SSLMode: String, Codable, CaseIterable, Sendable, Hashable, Identifiable {
+    case disable
+    case prefer
+    case require
+    case verifyCA = "verify-ca"
+    case verifyFull = "verify-full"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .disable: return "Disable"
+        case .prefer: return "Prefer"
+        case .require: return "Require"
+        case .verifyCA: return "Verify CA"
+        case .verifyFull: return "Verify Full"
+        }
     }
 }
 
@@ -102,6 +131,10 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
     public var selectedDatabases: [String]
     public var username: String?
     public var useSSL: Bool
+    public var sslMode: SSLMode?
+    public var sslRootCertPath: String?
+    public var sslClientCertPath: String?
+    public var sslClientKeyPath: String?
     public var sshTunnel: SSHTunnelConfig?
     public var groupName: String?
     public var tags: [String]
@@ -121,6 +154,10 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         selectedDatabases: [String] = [],
         username: String? = nil,
         useSSL: Bool = false,
+        sslMode: SSLMode? = nil,
+        sslRootCertPath: String? = nil,
+        sslClientCertPath: String? = nil,
+        sslClientKeyPath: String? = nil,
         sshTunnel: SSHTunnelConfig? = nil,
         groupName: String? = nil,
         tags: [String] = [],
@@ -139,7 +176,12 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         self.selectedDatabases = normalizedSelected
         self.databaseName = databaseName ?? normalizedSelected.first
         self.username = username
-        self.useSSL = useSSL
+        let resolvedSSLMode = sslMode ?? (useSSL ? .require : .disable)
+        self.sslMode = resolvedSSLMode
+        self.useSSL = resolvedSSLMode != .disable
+        self.sslRootCertPath = Self.normalizeGroupName(sslRootCertPath)
+        self.sslClientCertPath = Self.normalizeGroupName(sslClientCertPath)
+        self.sslClientKeyPath = Self.normalizeGroupName(sslClientKeyPath)
         self.sshTunnel = sshTunnel
         self.groupName = Self.normalizeGroupName(groupName)
         self.tags = Self.normalizeTags(tags)
@@ -147,9 +189,16 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
         self.updatedAt = updatedAt
     }
 
+    public var effectiveSSLMode: SSLMode {
+        if let sslMode {
+            return sslMode
+        }
+        return useSSL ? .require : .disable
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, name, kind, environment, isReadOnly, filePath, host, port
-        case databaseName, selectedDatabases, username, useSSL, sshTunnel, groupName, tags, createdAt, updatedAt
+        case databaseName, selectedDatabases, username, useSSL, sslMode, sslRootCertPath, sslClientCertPath, sslClientKeyPath, sshTunnel, groupName, tags, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -170,7 +219,13 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
             selectedDatabases = decodedSelected
         }
         username = try c.decodeIfPresent(String.self, forKey: .username)
-        useSSL = try c.decodeIfPresent(Bool.self, forKey: .useSSL) ?? false
+        let decodedUseSSL = try c.decodeIfPresent(Bool.self, forKey: .useSSL) ?? false
+        let decodedSSLMode = try c.decodeIfPresent(SSLMode.self, forKey: .sslMode)
+        sslMode = decodedSSLMode ?? (decodedUseSSL ? .require : .disable)
+        useSSL = (sslMode != .disable) || decodedUseSSL
+        sslRootCertPath = Self.normalizeGroupName(try c.decodeIfPresent(String.self, forKey: .sslRootCertPath))
+        sslClientCertPath = Self.normalizeGroupName(try c.decodeIfPresent(String.self, forKey: .sslClientCertPath))
+        sslClientKeyPath = Self.normalizeGroupName(try c.decodeIfPresent(String.self, forKey: .sslClientKeyPath))
         sshTunnel = try c.decodeIfPresent(SSHTunnelConfig.self, forKey: .sshTunnel)
         groupName = Self.normalizeGroupName(try c.decodeIfPresent(String.self, forKey: .groupName))
         tags = Self.normalizeTags(try c.decodeIfPresent([String].self, forKey: .tags) ?? [])
@@ -238,6 +293,11 @@ public struct ParsedConnectionURI: Sendable, Equatable {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
+        if trimmed.hasSuffix(".duckdb") || trimmed.hasSuffix(".ddb") || trimmed.hasSuffix(".parquet") {
+            let expanded = (trimmed as NSString).expandingTildeInPath
+            return ParsedConnectionURI(kind: .duckdb, host: nil, port: nil, database: nil, username: nil, password: nil, filePath: expanded, useSSL: false)
+        }
+
         if trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") || trimmed.hasSuffix(".sqlite") || trimmed.hasSuffix(".sqlite3") || trimmed.hasSuffix(".db") {
             let expanded = (trimmed as NSString).expandingTildeInPath
             return ParsedConnectionURI(kind: .sqlite, host: nil, port: nil, database: nil, username: nil, password: nil, filePath: expanded, useSSL: false)
@@ -253,16 +313,33 @@ public struct ParsedConnectionURI: Sendable, Equatable {
             return ParsedConnectionURI(kind: .sqlite, host: nil, port: nil, database: nil, username: nil, password: nil, filePath: path, useSSL: false)
         }
 
+        if scheme == "duckdb" {
+            let path = comps.path.isEmpty ? nil : comps.path
+            return ParsedConnectionURI(kind: .duckdb, host: nil, port: nil, database: nil, username: nil, password: nil, filePath: path, useSSL: false)
+        }
+
         let dbKind: DatabaseKind
+        let defaultSSLFromScheme: Bool
         switch scheme {
-        case "mysql", "mysql2": dbKind = .mysql
-        case "postgres", "postgresql": dbKind = .postgresql
-        default: return nil
+        case "mysql", "mysql2":
+            dbKind = .mysql
+            defaultSSLFromScheme = false
+        case "postgres", "postgresql":
+            dbKind = .postgresql
+            defaultSSLFromScheme = false
+        case "redis":
+            dbKind = .redis
+            defaultSSLFromScheme = false
+        case "rediss":
+            dbKind = .redis
+            defaultSSLFromScheme = true
+        default:
+            return nil
         }
 
         let dbName = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let sslParam = comps.queryItems?.first(where: { $0.name.lowercased() == "sslmode" || $0.name.lowercased() == "ssl" })?.value?.lowercased()
-        let useSSL = sslParam == "require" || sslParam == "verify-full" || sslParam == "true" || sslParam == "1"
+        let useSSL = defaultSSLFromScheme || sslParam == "require" || sslParam == "verify-ca" || sslParam == "verify-full" || sslParam == "true" || sslParam == "1"
 
         return ParsedConnectionURI(
             kind: dbKind,
@@ -417,10 +494,16 @@ public struct ForeignKeyMetadata: Sendable, Hashable, Codable, Identifiable {
     }
 }
 
-public enum TableObjectKind: String, Sendable, Hashable, Codable {
+public enum TableObjectKind: String, Sendable, Hashable, Codable, CaseIterable {
     case table
     case view
     case index
+    case trigger
+    case function
+    case procedure
+    case sequence
+    case enumType
+    case key
 }
 
 public struct DatabaseObjectSummary: Sendable, Hashable, Codable, Identifiable {
@@ -429,12 +512,20 @@ public struct DatabaseObjectSummary: Sendable, Hashable, Codable, Identifiable {
     public var name: String
     public var kind: TableObjectKind
     public var rowCountEstimate: Int64?
+    public var detail: String?
 
-    public init(schema: String? = nil, name: String, kind: TableObjectKind, rowCountEstimate: Int64? = nil) {
+    public init(
+        schema: String? = nil,
+        name: String,
+        kind: TableObjectKind,
+        rowCountEstimate: Int64? = nil,
+        detail: String? = nil
+    ) {
         self.schema = schema
         self.name = name
         self.kind = kind
         self.rowCountEstimate = rowCountEstimate
+        self.detail = detail
     }
 }
 
@@ -899,5 +990,67 @@ public struct SQLiteMaintenanceInfo: Sendable, Hashable {
         self.freelistCount = freelistCount
         self.journalMode = journalMode
         self.integrityCheck = integrityCheck
+    }
+}
+
+public enum MaskingStrategy: String, Codable, CaseIterable, Sendable, Hashable {
+    case partial
+    case redact
+    case hash
+}
+
+public struct DataMaskingRule: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var columnPattern: String
+    public var strategy: MaskingStrategy
+    public var isEnabled: Bool
+
+    public init(
+        id: UUID = UUID(),
+        columnPattern: String,
+        strategy: MaskingStrategy = .partial,
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.columnPattern = columnPattern
+        self.strategy = strategy
+        self.isEnabled = isEnabled
+    }
+}
+
+public struct WriteAuditEntry: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var timestamp: Date
+    public var connectionID: UUID
+    public var connectionName: String
+    public var environment: ConnectionEnvironment
+    public var database: String?
+    public var sql: String
+    public var affectedRows: Int?
+    public var succeeded: Bool
+    public var errorMessage: String?
+
+    public init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        connectionID: UUID,
+        connectionName: String,
+        environment: ConnectionEnvironment,
+        database: String? = nil,
+        sql: String,
+        affectedRows: Int? = nil,
+        succeeded: Bool,
+        errorMessage: String? = nil
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.connectionID = connectionID
+        self.connectionName = connectionName
+        self.environment = environment
+        self.database = database
+        self.sql = sql
+        self.affectedRows = affectedRows
+        self.succeeded = succeeded
+        self.errorMessage = errorMessage
     }
 }

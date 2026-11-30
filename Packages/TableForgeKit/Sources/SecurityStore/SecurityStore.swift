@@ -232,8 +232,11 @@ public actor ProfileStore {
     private let historyFileURL: URL
     private let savedQueriesFileURL: URL
     private let sessionsFileURL: URL
+    private let maskingRulesFileURL: URL
+    private let historyDB: HistorySQLiteStore
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    private var didMigrateLegacyHistory = false
 
     public init(baseDirectory: URL? = nil) {
         let resolvedDir: URL
@@ -249,6 +252,8 @@ public actor ProfileStore {
         self.historyFileURL = resolvedDir.appendingPathComponent("query_history.json")
         self.savedQueriesFileURL = resolvedDir.appendingPathComponent("saved_queries.json")
         self.sessionsFileURL = resolvedDir.appendingPathComponent("workspace_sessions.json")
+        self.maskingRulesFileURL = resolvedDir.appendingPathComponent("masking_rules.json")
+        self.historyDB = HistorySQLiteStore(databaseURL: resolvedDir.appendingPathComponent("history.sqlite"))
 
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -274,23 +279,69 @@ public actor ProfileStore {
         try data.write(to: profilesFileURL, options: .atomic)
     }
 
-    public func loadHistory() throws -> [QueryHistoryItem] {
-        guard FileManager.default.fileExists(atPath: historyFileURL.path) else {
-            return []
+    private func migrateLegacyJSONHistoryIfNeeded() {
+        guard !didMigrateLegacyHistory else { return }
+        didMigrateLegacyHistory = true
+        guard FileManager.default.fileExists(atPath: historyFileURL.path),
+              historyDB.historyCount() == 0,
+              let data = try? Data(contentsOf: historyFileURL),
+              let legacyItems = try? decoder.decode([QueryHistoryItem].self, from: data) else {
+            return
         }
-        let data = try Data(contentsOf: historyFileURL)
-        return try decoder.decode([QueryHistoryItem].self, from: data)
+        for item in legacyItems.reversed() {
+            historyDB.insertHistory(item, maxEntries: 50_000)
+        }
     }
 
-    public func appendHistory(_ item: QueryHistoryItem, maxEntries: Int = 200) throws {
-        var existing = (try? loadHistory()) ?? []
-        existing.insert(item, at: 0)
-        if existing.count > maxEntries {
-            existing = Array(existing.prefix(maxEntries))
-        }
+    public func loadHistory() throws -> [QueryHistoryItem] {
+        migrateLegacyJSONHistoryIfNeeded()
+        return historyDB.fetchHistory(limit: 1000)
+    }
+
+    public func searchHistory(
+        query: String? = nil,
+        connectionID: UUID? = nil,
+        onlyFailed: Bool = false,
+        minDurationMs: Double? = nil,
+        limit: Int = 500
+    ) -> [QueryHistoryItem] {
+        migrateLegacyJSONHistoryIfNeeded()
+        return historyDB.fetchHistory(
+            searchQuery: query,
+            connectionID: connectionID,
+            onlyFailed: onlyFailed,
+            minDurationMs: minDurationMs,
+            limit: limit
+        )
+    }
+
+    public func appendHistory(_ item: QueryHistoryItem, maxEntries: Int = 50_000) throws {
         try ensureDirectoryExists()
-        let data = try encoder.encode(existing)
-        try data.write(to: historyFileURL, options: .atomic)
+        migrateLegacyJSONHistoryIfNeeded()
+        historyDB.insertHistory(item, maxEntries: maxEntries)
+    }
+
+    public func appendAuditEntry(_ entry: WriteAuditEntry) throws {
+        try ensureDirectoryExists()
+        historyDB.insertAuditEntry(entry)
+    }
+
+    public func loadAuditEntries(searchQuery: String? = nil, limit: Int = 500) -> [WriteAuditEntry] {
+        historyDB.fetchAuditEntries(searchQuery: searchQuery, limit: limit)
+    }
+
+    public func loadMaskingRules() throws -> [DataMaskingRule] {
+        guard FileManager.default.fileExists(atPath: maskingRulesFileURL.path) else {
+            return DataMaskingEngine.defaultRules
+        }
+        let data = try Data(contentsOf: maskingRulesFileURL)
+        return try decoder.decode([DataMaskingRule].self, from: data)
+    }
+
+    public func saveMaskingRules(_ rules: [DataMaskingRule]) throws {
+        try ensureDirectoryExists()
+        let data = try encoder.encode(rules)
+        try data.write(to: maskingRulesFileURL, options: .atomic)
     }
 
     public func loadSavedQueries() throws -> [SavedQuery] {

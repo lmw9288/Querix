@@ -210,6 +210,99 @@ public enum SQLSafetyAnalyzer {
         return worst
     }
 
+    public static func requiresStrictConfirmation(in statements: [String], environment: ConnectionEnvironment) -> Bool {
+        guard environment == .production else { return false }
+        let risk = highestRisk(in: statements)
+        return risk.requiresConfirmation
+    }
+
+    /// Attempts to derive a `SELECT COUNT(*)` SQL statement to estimate affected rows before running UPDATE/DELETE.
+    public static func buildImpactCountSQL(for statement: String) -> String? {
+        let stripped = stripCommentsAndLiteralsPreserveIdentifiers(statement).trimmingCharacters(in: .whitespacesAndNewlines)
+        let upper = stripped.uppercased()
+
+        if upper.hasPrefix("DELETE ") {
+            if let fromRange = upper.range(of: "\\bFROM\\b", options: .regularExpression) {
+                let tail = String(stripped[fromRange.lowerBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "; \n\r\t"))
+                return "SELECT COUNT(*) AS estimated_affected_rows \(tail);"
+            }
+        } else if upper.hasPrefix("UPDATE ") {
+            guard let setRange = upper.range(of: "\\bSET\\b", options: .regularExpression) else { return nil }
+            let afterUpdate = String(stripped[stripped.index(stripped.startIndex, offsetBy: 6)..<setRange.lowerBound])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !afterUpdate.isEmpty else { return nil }
+            if let whereRange = upper.range(of: "\\bWHERE\\b", options: .regularExpression) {
+                let whereClause = String(stripped[whereRange.lowerBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "; \n\r\t"))
+                return "SELECT COUNT(*) AS estimated_affected_rows FROM \(afterUpdate) \(whereClause);"
+            }
+            return "SELECT COUNT(*) AS estimated_affected_rows FROM \(afterUpdate);"
+        }
+        return nil
+    }
+
+    /// Best-effort extraction of single target table for inline editing of SELECT result sets.
+    public static func extractSingleSelectTargetTable(from statement: String) -> String? {
+        let trimmed = statement.trimmingCharacters(in: CharacterSet(charactersIn: "; \n\r\t"))
+        let upper = trimmed.uppercased()
+        guard upper.hasPrefix("SELECT ") else { return nil }
+        let disallowed = [" JOIN ", " UNION ", " INTERSECT ", " EXCEPT ", " GROUP BY ", " HAVING ", " DISTINCT "]
+        for kw in disallowed where upper.contains(kw) {
+            return nil
+        }
+        guard let fromRange = trimmed.range(of: "\\bFROM\\b", options: [.regularExpression, .caseInsensitive]) else {
+            return nil
+        }
+        let afterFrom = String(trimmed[fromRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !afterFrom.hasPrefix("(") else { return nil }
+        let stopTokens = [" WHERE ", " ORDER BY ", " LIMIT ", " OFFSET ", " FOR ", " LOCK ", ";"]
+        var tableClause = afterFrom
+        for tok in stopTokens {
+            if let r = tableClause.range(of: tok, options: .caseInsensitive) {
+                tableClause = String(tableClause[..<r.lowerBound])
+            }
+        }
+        let cleaned = tableClause.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.contains(",") else { return nil }
+        // Handle optional alias and schema qualifier (`schema.table alias`)
+        let firstPart = cleaned.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+        let unquoted = firstPart
+            .split(separator: ".")
+            .last
+            .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "\"`[]")) }
+        return (unquoted?.isEmpty == false) ? unquoted : nil
+    }
+
+    private static func stripCommentsAndLiteralsPreserveIdentifiers(_ sql: String) -> String {
+        var output = ""
+        let chars = Array(sql)
+        var i = 0
+        enum State { case normal, singleQuote, lineComment, blockComment }
+        var state: State = .normal
+        while i < chars.count {
+            let c = chars[i]
+            let next: Character? = (i + 1 < chars.count) ? chars[i + 1] : nil
+            switch state {
+            case .normal:
+                if c == "-" && next == "-" { state = .lineComment; i += 2; continue }
+                else if c == "/" && next == "*" { state = .blockComment; i += 2; continue }
+                else if c == "'" { state = .singleQuote; output.append(c) }
+                else { output.append(c) }
+            case .singleQuote:
+                output.append(c)
+                if c == "'" {
+                    if next == "'" { output.append("'"); i += 2; continue }
+                    state = .normal
+                }
+            case .lineComment:
+                if c == "\n" || c == "\r" { state = .normal; output.append(" ") }
+            case .blockComment:
+                if c == "*" && next == "/" { state = .normal; output.append(" "); i += 2; continue }
+            }
+            i += 1
+        }
+        return output
+    }
+
     private static func stripCommentsAndLiterals(_ sql: String) -> String {
         var output = ""
         let chars = Array(sql)

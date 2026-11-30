@@ -91,6 +91,9 @@ public actor SQLiteConnection: DatabaseConnection {
         sqlite3_busy_timeout(opened, 3000)
         // Enable foreign keys by default for standard relational behavior.
         sqlite3_exec(opened, "PRAGMA foreign_keys = ON;", nil, nil, nil)
+        if profile.isReadOnly {
+            sqlite3_exec(opened, "PRAGMA query_only = ON;", nil, nil, nil)
+        }
     }
 
     public func testConnection() async throws {
@@ -108,11 +111,11 @@ public actor SQLiteConnection: DatabaseConnection {
 
     public func listObjects(database: String?) async throws -> [DatabaseObjectSummary] {
         let sql = """
-        SELECT name, type
+        SELECT name, type, tbl_name
         FROM sqlite_master
-        WHERE type IN ('table', 'view', 'index')
+        WHERE type IN ('table', 'view', 'index', 'trigger')
           AND name NOT LIKE 'sqlite_%'
-        ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 1 ELSE 2 END, name ASC;
+        ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 1 WHEN 'trigger' THEN 2 ELSE 3 END, name ASC;
         """
         let result = try executeInternal(sql: sql)
         return result.rows.compactMap { row in
@@ -123,10 +126,25 @@ public actor SQLiteConnection: DatabaseConnection {
             switch typeStr.lowercased() {
             case "table": kind = .table
             case "view": kind = .view
+            case "trigger": kind = .trigger
             default: kind = .index
             }
-            return DatabaseObjectSummary(schema: database ?? "main", name: name, kind: kind)
+            let detail: String? = row.count >= 3 ? row[2].nonEmptyString : nil
+            return DatabaseObjectSummary(schema: database ?? "main", name: name, kind: kind, detail: detail)
         }
+    }
+
+    public func fetchObjectDefinition(database: String?, object: DatabaseObjectSummary) async throws -> String {
+        if object.kind == .table || object.kind == .view {
+            let st = try await describeTable(database: database, table: object.name)
+            if let ddl = st.ddl, !ddl.isEmpty { return ddl }
+        }
+        let sql = "SELECT sql FROM sqlite_master WHERE name = \(dialect.formatLiteral(.text(object.name))) LIMIT 1;"
+        let res = try executeInternal(sql: sql)
+        if let ddl = res.rows.first?.first?.nonEmptyString {
+            return ddl
+        }
+        return "-- \(object.kind.rawValue.uppercased()) \(object.name)"
     }
 
     public func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {

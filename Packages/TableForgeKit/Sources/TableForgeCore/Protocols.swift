@@ -194,6 +194,11 @@ public protocol DatabaseConnection: Sendable {
     ) async throws -> QueryResult
     func execute(sql: String) async throws -> QueryResult
     func executeBatch(statements: [String], inTransaction: Bool) async throws -> Int
+    func beginTransaction() async throws
+    func commitTransaction() async throws
+    func rollbackTransaction() async throws
+    func fetchObjectDefinition(database: String?, object: DatabaseObjectSummary) async throws -> String
+    func setTriggerEnabled(database: String?, triggerName: String, tableName: String?, enabled: Bool) async throws
     func cancelCurrentQuery() async
     func close() async
 }
@@ -278,6 +283,47 @@ public extension DatabaseConnection {
             }
         }
         return result
+    }
+
+    func beginTransaction() async throws {
+        switch profile.kind {
+        case .mysql:
+            _ = try await execute(sql: "START TRANSACTION;")
+        case .sqlite, .postgresql, .duckdb:
+            _ = try await execute(sql: "BEGIN;")
+        case .redis:
+            _ = try await execute(sql: "MULTI")
+        }
+    }
+
+    func commitTransaction() async throws {
+        switch profile.kind {
+        case .redis:
+            _ = try await execute(sql: "EXEC")
+        default:
+            _ = try await execute(sql: "COMMIT;")
+        }
+    }
+
+    func rollbackTransaction() async throws {
+        switch profile.kind {
+        case .redis:
+            _ = try await execute(sql: "DISCARD")
+        default:
+            _ = try await execute(sql: "ROLLBACK;")
+        }
+    }
+
+    func fetchObjectDefinition(database: String?, object: DatabaseObjectSummary) async throws -> String {
+        if object.kind == .table || object.kind == .view {
+            let structure = try await describeTable(database: database, table: object.name)
+            return structure.ddl ?? ""
+        }
+        return "-- \(object.kind.rawValue.uppercased()) \(object.name)"
+    }
+
+    func setTriggerEnabled(database: String?, triggerName: String, tableName: String?, enabled: Bool) async throws {
+        throw DatabaseError.unsupportedFeature("Trigger toggle is not supported on this engine.")
     }
 }
 

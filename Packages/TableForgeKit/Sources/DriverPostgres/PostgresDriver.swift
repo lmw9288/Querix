@@ -56,9 +56,13 @@ public struct PostgresDriver: DatabaseDriver, Sendable {
 
         do {
             let tlsMode: PostgresConnection.Configuration.TLS
-            if profile.useSSL {
-                let sslContext = try NIOSSLContext(configuration: .makeClientConfiguration())
-                tlsMode = .require(sslContext)
+            if let tlsConfig = try TLSConfigBuilder.makeConfiguration(for: profile) {
+                let sslContext = try NIOSSLContext(configuration: tlsConfig)
+                if profile.effectiveSSLMode == .prefer {
+                    tlsMode = .prefer(sslContext)
+                } else {
+                    tlsMode = .require(sslContext)
+                }
             } else {
                 tlsMode = .disable
             }
@@ -71,26 +75,30 @@ public struct PostgresDriver: DatabaseDriver, Sendable {
                 database: profile.databaseName,
                 tls: tlsMode
             )
-            if profile.useSSL {
+            if profile.effectiveSSLMode != .disable {
                 config.options.tlsServerName = host
             }
 
             let logger = Logger(label: "com.tableforge.postgres") { label in
                 ForgeSwiftLogHandler(label: label, category: "PostgresNIO")
             }
-            AppLogger.shared.info("DriverPostgres", "Connecting to \(connectHost):\(connectPort) db=\(profile.databaseName ?? "<default>") ssl=\(profile.useSSL)")
+            AppLogger.shared.info("DriverPostgres", "Connecting to \(connectHost):\(connectPort) db=\(profile.databaseName ?? "<default>") ssl=\(profile.effectiveSSLMode.rawValue)")
             let conn = try await PostgresConnection.connect(
                 configuration: config,
                 id: Int.random(in: 1...Int.max),
                 logger: logger
             )
             AppLogger.shared.info("DriverPostgres", "Connected to \(profile.name)")
-            return PostgresDriverConnection(
+            let driverConn = PostgresDriverConnection(
                 profile: profile,
                 connection: conn,
                 tunnel: tunnel,
                 logger: logger
             )
+            if profile.isReadOnly {
+                _ = try? await driverConn.execute(sql: "SET default_transaction_read_only = ON;")
+            }
+            return driverConn
         } catch {
             AppLogger.shared.error("DriverPostgres", "Connection failed: \(error.localizedDescription)")
             if let tunnel {
@@ -169,7 +177,182 @@ public actor PostgresDriverConnection: DatabaseConnection {
                 results.append(DatabaseObjectSummary(schema: schema, name: displayName, kind: .index))
             }
         }
+
+        let triggersSQL = """
+        SELECT n.nspname, t.tgname, c.relname, t.tgenabled
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE NOT t.tgisinternal
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        ORDER BY n.nspname, t.tgname;
+        """
+        if let trigRes = try? await executeInternal(sql: triggersSQL) {
+            for row in trigRes.rows where row.count >= 4 {
+                guard let schema = row[0].nonEmptyString,
+                      let tgName = row[1].nonEmptyString,
+                      let tblName = row[2].nonEmptyString else { continue }
+                let enabledState = row[3].displayText == "D" ? "DISABLED" : "ENABLED"
+                let displayName = (schema == "public") ? tgName : "\(schema).\(tgName)"
+                results.append(DatabaseObjectSummary(schema: schema, name: displayName, kind: .trigger, detail: "\(tblName) (\(enabledState))"))
+            }
+        }
+
+        let routinesSQL = """
+        SELECT n.nspname, p.proname, p.prokind::text
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND p.prokind IN ('f', 'p')
+        ORDER BY n.nspname, p.proname
+        LIMIT 300;
+        """
+        if let routRes = try? await executeInternal(sql: routinesSQL) {
+            for row in routRes.rows where row.count >= 3 {
+                guard let schema = row[0].nonEmptyString,
+                      let name = row[1].nonEmptyString else { continue }
+                let isProc = row[2].displayText == "p"
+                let displayName = (schema == "public") ? name : "\(schema).\(name)"
+                results.append(DatabaseObjectSummary(schema: schema, name: displayName, kind: isProc ? .procedure : .function))
+            }
+        }
+
+        let seqSQL = """
+        SELECT n.nspname, c.relname
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind = 'S'
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        ORDER BY n.nspname, c.relname;
+        """
+        if let seqRes = try? await executeInternal(sql: seqSQL) {
+            for row in seqRes.rows where row.count >= 2 {
+                guard let schema = row[0].nonEmptyString, let name = row[1].nonEmptyString else { continue }
+                let displayName = (schema == "public") ? name : "\(schema).\(name)"
+                results.append(DatabaseObjectSummary(schema: schema, name: displayName, kind: .sequence))
+            }
+        }
+
+        let enumSQL = """
+        SELECT n.nspname, t.typname
+        FROM pg_type t
+        JOIN pg_namespace n ON n.oid = t.typnamespace
+        WHERE t.typtype = 'e'
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        ORDER BY n.nspname, t.typname;
+        """
+        if let enumRes = try? await executeInternal(sql: enumSQL) {
+            for row in enumRes.rows where row.count >= 2 {
+                guard let schema = row[0].nonEmptyString, let name = row[1].nonEmptyString else { continue }
+                let displayName = (schema == "public") ? name : "\(schema).\(name)"
+                results.append(DatabaseObjectSummary(schema: schema, name: displayName, kind: .enumType))
+            }
+        }
         return results
+    }
+
+    public func fetchObjectDefinition(database: String?, object: DatabaseObjectSummary) async throws -> String {
+        let (schema, rawName) = splitSchemaAndName(object.name, fallbackSchema: object.schema ?? "public")
+        switch object.kind {
+        case .table, .view:
+            let st = try await describeTable(database: database, table: object.name)
+            return st.ddl ?? ""
+        case .index:
+            let sql = """
+            SELECT indexdef FROM pg_indexes
+            WHERE schemaname = \(dialect.formatLiteral(.text(schema)))
+              AND indexname = \(dialect.formatLiteral(.text(rawName)))
+            LIMIT 1;
+            """
+            let res = try await executeInternal(sql: sql)
+            return res.rows.first?.first?.nonEmptyString ?? "-- INDEX \(object.name)"
+        case .trigger:
+            let sql = """
+            SELECT pg_get_triggerdef(t.oid, true)
+            FROM pg_trigger t
+            JOIN pg_class c ON c.oid = t.tgrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = \(dialect.formatLiteral(.text(schema)))
+              AND t.tgname = \(dialect.formatLiteral(.text(rawName)))
+            LIMIT 1;
+            """
+            let res = try await executeInternal(sql: sql)
+            return res.rows.first?.first?.nonEmptyString ?? "-- TRIGGER \(object.name)"
+        case .function, .procedure:
+            let sql = """
+            SELECT pg_get_functiondef(p.oid)
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = \(dialect.formatLiteral(.text(schema)))
+              AND p.proname = \(dialect.formatLiteral(.text(rawName)))
+            LIMIT 1;
+            """
+            let res = try await executeInternal(sql: sql)
+            return res.rows.first?.first?.nonEmptyString ?? "-- \(object.kind.rawValue.uppercased()) \(object.name)"
+        case .sequence:
+            let sql = """
+            SELECT 'CREATE SEQUENCE ' || quote_ident(schemaname) || '.' || quote_ident(sequencename)
+                || ' START ' || start_value
+                || ' INCREMENT BY ' || increment_by
+                || ' MINVALUE ' || min_value
+                || ' MAXVALUE ' || max_value
+                || CASE WHEN cycle THEN ' CYCLE;' ELSE ' NO CYCLE;' END
+            FROM pg_sequences
+            WHERE schemaname = \(dialect.formatLiteral(.text(schema)))
+              AND sequencename = \(dialect.formatLiteral(.text(rawName)))
+            LIMIT 1;
+            """
+            let res = try await executeInternal(sql: sql)
+            return res.rows.first?.first?.nonEmptyString ?? "-- SEQUENCE \(object.name)"
+        case .enumType:
+            let sql = """
+            SELECT e.enumlabel
+            FROM pg_type t
+            JOIN pg_enum e ON e.enumtypid = t.oid
+            JOIN pg_namespace n ON n.oid = t.typnamespace
+            WHERE n.nspname = \(dialect.formatLiteral(.text(schema)))
+              AND t.typname = \(dialect.formatLiteral(.text(rawName)))
+            ORDER BY e.enumsortorder;
+            """
+            let res = try await executeInternal(sql: sql)
+            let labels = res.rows.compactMap { $0.first?.nonEmptyString }.map { dialect.formatLiteral(.text($0)) }
+            return "CREATE TYPE \(dialect.qualifiedTableName(table: rawName, schema: schema)) AS ENUM (\(labels.joined(separator: ", ")));"
+        case .key:
+            return "-- KEY \(object.name)"
+        }
+    }
+
+    public func setTriggerEnabled(database: String?, triggerName: String, tableName: String?, enabled: Bool) async throws {
+        if profile.isReadOnly { throw DatabaseError.readOnlyConnection }
+        let (schema, rawTrig) = splitSchemaAndName(triggerName, fallbackSchema: "public")
+        let resolvedTable: String
+        if let tableName, !tableName.isEmpty {
+            resolvedTable = tableName
+        } else {
+            let lookupSQL = """
+            SELECT c.relname FROM pg_trigger t
+            JOIN pg_class c ON c.oid = t.tgrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = \(dialect.formatLiteral(.text(schema))) AND t.tgname = \(dialect.formatLiteral(.text(rawTrig)))
+            LIMIT 1;
+            """
+            let res = try await executeInternal(sql: lookupSQL)
+            guard let found = res.rows.first?.first?.nonEmptyString else {
+                throw DatabaseError.queryFailed("Could not locate parent table for trigger \(triggerName).")
+            }
+            resolvedTable = found
+        }
+        let action = enabled ? "ENABLE" : "DISABLE"
+        let qualifiedTable = dialect.qualifiedTableName(table: resolvedTable, schema: schema)
+        _ = try await executeInternal(sql: "ALTER TABLE \(qualifiedTable) \(action) TRIGGER \(dialect.quoteIdentifier(rawTrig));")
+    }
+
+    private func splitSchemaAndName(_ raw: String, fallbackSchema: String) -> (String, String) {
+        let parts = raw.split(separator: ".", maxSplits: 1).map(String.init)
+        if parts.count == 2 {
+            return (parts[0], parts[1])
+        }
+        return (fallbackSchema, raw)
     }
 
     public func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {

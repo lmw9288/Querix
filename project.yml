@@ -25,6 +25,10 @@ targets:
       - package: TableForgeKit
         product: DriverMySQL
       - package: TableForgeKit
+        product: DriverRedis
+      - package: TableForgeKit
+        product: DriverDuckDB
+      - package: TableForgeKit
         product: SecurityStore
       - package: TableForgeKit
         product: AIAssistant

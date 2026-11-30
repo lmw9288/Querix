@@ -458,6 +458,15 @@ struct AIAgentView: View {
                     .foregroundStyle(proposal.isDestructive ? .red : .orange)
                 Text(appState.t("待审批写操作 SQL", "Proposed Write SQL"))
                     .font(.caption.weight(.bold))
+                if let est = proposal.estimatedAffectedRows {
+                    Text(appState.t("预计影响 ~\(est) 行", "Est. ~\(est) row(s)"))
+                        .font(.system(size: 9, weight: .semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.blue.opacity(0.14))
+                        .foregroundStyle(.blue)
+                        .clipShape(Capsule())
+                }
                 Spacer()
                 Text(proposal.riskLabel)
                     .font(.system(size: 9, weight: .bold))
@@ -499,12 +508,26 @@ struct AIAgentView: View {
                 HStack(spacing: 8) {
                     Button(appState.t("批准并执行", "Approve & Execute")) {
                         let sql = editingProposalSQL[proposal.id] ?? proposal.sql
-                        Task {
-                            await appState.approveMutationProposal(
-                                messageID: messageID,
-                                proposalID: proposal.id,
-                                editedSQL: sql
-                            )
+                        let stmts = SQLStatementSplitter.split(sql)
+                        let effective = stmts.isEmpty ? [sql] : stmts
+                        if appState.activeProfile?.environment == .production && SQLSafetyAnalyzer.highestRisk(in: effective).requiresConfirmation {
+                            appState.requestDangerConfirmationIfNeeded(for: effective) {
+                                Task {
+                                    await appState.approveMutationProposal(
+                                        messageID: messageID,
+                                        proposalID: proposal.id,
+                                        editedSQL: sql
+                                    )
+                                }
+                            }
+                        } else {
+                            Task {
+                                await appState.approveMutationProposal(
+                                    messageID: messageID,
+                                    proposalID: proposal.id,
+                                    editedSQL: sql
+                                )
+                            }
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -579,18 +602,68 @@ struct AIAgentView: View {
     }
 
     private var composerBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let tableNames = Array(Set(appState.objects.filter { $0.kind == .table || $0.kind == .view }.map(\.name))).sorted()
+        return VStack(alignment: .leading, spacing: 6) {
+            if !appState.agentPinnedTables.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(appState.agentPinnedTables, id: \.self) { tbl in
+                            HStack(spacing: 4) {
+                                Text("@\(tbl)")
+                                    .font(.system(size: 10, design: .monospaced))
+                                Button {
+                                    appState.toggleAgentPinnedTable(tbl)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8, weight: .bold))
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.14))
+                            .foregroundStyle(Color.accentColor)
+                            .clipShape(Capsule())
+                        }
+                    }
+                }
+            }
+
             HStack(spacing: 8) {
                 Toggle(isOn: $includeTabContext) {
-                    Label(appState.t("附带当前标签页上下文", "Attach Active Tab Context"), systemImage: "paperclip")
+                    Label(appState.t("附带当前标签页", "Tab Context"), systemImage: "paperclip")
                         .font(.caption2)
                 }
                 .toggleStyle(.checkbox)
+
+                Menu {
+                    if tableNames.isEmpty {
+                        Text(appState.t("暂无可用表", "No tables loaded"))
+                    } else {
+                        ForEach(tableNames.prefix(40), id: \.self) { tbl in
+                            let pinned = appState.agentPinnedTables.contains(tbl)
+                            Button {
+                                appState.toggleAgentPinnedTable(tbl)
+                            } label: {
+                                HStack {
+                                    Text("@\(tbl)")
+                                    if pinned { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label(appState.t("@ 指定表", "@ Pin Table"), systemImage: "at")
+                        .font(.caption2)
+                }
+                .menuStyle(.borderlessButton)
+                .help(appState.t("将指定表的列定义直接注入上下文，也可直接在问题中写 @表名", "Pin table schema context (or type @table in prompt)"))
+
                 Spacer()
             }
 
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(appState.t("向 AI Agent 提问，例如查看结构、查询、诊断或生成 SQL...", "Ask AI Agent to inspect schema, query, diagnose, or propose SQL..."), text: $inputText, axis: .vertical)
+                TextField(appState.t("向 AI Agent 提问（支持 @表名），例如查询、诊断或生成 SQL...", "Ask AI Agent (supports @table), inspect schema, query, or propose SQL..."), text: $inputText, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(2...5)
                     .onSubmit {

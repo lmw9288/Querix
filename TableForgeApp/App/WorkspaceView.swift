@@ -113,6 +113,18 @@ struct WorkspaceView: View {
                     Button(appState.t("外观与排版设置...", "Appearance & Typography...")) {
                         appState.showAppearanceSheet = true
                     }
+                    Divider()
+                    Button(appState.t("敏感字段脱敏规则...", "Data Masking Rules...")) {
+                        appState.showDataMaskingSheet = true
+                    }
+                    Button(appState.t("写操作审计流水...", "Write Audit Log...")) {
+                        appState.showAuditLogSheet = true
+                    }
+                    if appState.activeConnection != nil {
+                        Button(appState.t("备份导出与跨库迁移...", "Backup Dump & Migrate...")) {
+                            appState.showDatabaseDumpSheet = true
+                        }
+                    }
                 } label: {
                     Label(appState.language == .zhHans ? "中文" : "EN", systemImage: "globe")
                 }
@@ -213,6 +225,21 @@ struct WorkspaceView: View {
         .sheet(isPresented: $state.showAppearanceSheet) {
             AppearanceSettingsSheet()
         }
+        .sheet(isPresented: $state.showDataMaskingSheet) {
+            DataMaskingSheet()
+        }
+        .sheet(isPresented: $state.showAuditLogSheet) {
+            AuditLogSheet()
+        }
+        .sheet(isPresented: $state.showDatabaseDumpSheet) {
+            DatabaseDumpSheet()
+        }
+        .sheet(item: $state.mockDataTarget) { target in
+            MockDataGeneratorSheet(database: target.database, tableName: target.tableName)
+        }
+        .sheet(item: $state.objectDefinitionTarget) { target in
+            ObjectDefinitionSheet(target: target)
+        }
         .preferredColorScheme(resolvedColorScheme)
         .sheet(isPresented: $state.showLogViewerSheet) {
             LogViewerSheet()
@@ -220,24 +247,10 @@ struct WorkspaceView: View {
         .sheet(isPresented: $state.showQuickOpenPalette) {
             QuickOpenPalette()
         }
-        .alert(
-            appState.t("确认执行高风险 SQL", "Confirm Dangerous SQL"),
-            isPresented: Binding(
-                get: { appState.dangerPrompt != nil },
-                set: { if !$0 { appState.dangerPrompt = nil } }
-            ),
-            presenting: appState.dangerPrompt
-        ) { prompt in
-            Button(appState.t("取消", "Cancel"), role: .cancel) {
+        .sheet(item: $state.dangerPrompt) { prompt in
+            DangerConfirmationSheet(prompt: prompt) {
                 appState.dangerPrompt = nil
             }
-            Button(appState.t("仍然执行", "Execute Anyway"), role: .destructive) {
-                let action = prompt.onConfirm
-                appState.dangerPrompt = nil
-                action()
-            }
-        } message: { prompt in
-            Text(prompt.warning)
         }
     }
 

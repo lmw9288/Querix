@@ -1,19 +1,23 @@
 import Foundation
 
 public enum SQLFormatter {
-    private static let majorClauses: [String] = [
-        "SELECT", "FROM", "WHERE", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "OUTER JOIN", "JOIN",
-        "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET", "UNION ALL", "UNION", "VALUES", "SET"
+    private static let majorClauses: Set<String> = [
+        "WITH", "SELECT", "FROM", "WHERE",
+        "LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "FULL JOIN", "CROSS JOIN", "OUTER JOIN", "JOIN",
+        "ON", "GROUP BY", "HAVING", "ORDER BY", "LIMIT", "OFFSET",
+        "UNION ALL", "UNION", "INTERSECT", "EXCEPT",
+        "INSERT INTO", "VALUES", "UPDATE", "SET", "DELETE FROM", "RETURNING"
     ]
 
     private static let keywords: Set<String> = [
         "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE",
-        "CREATE", "TABLE", "INDEX", "VIEW", "DROP", "ALTER", "ADD", "COLUMN", "RENAME", "TO",
-        "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "ON", "GROUP", "BY", "ORDER", "ASC", "DESC",
-        "HAVING", "LIMIT", "OFFSET", "AS", "AND", "OR", "NOT", "NULL", "IS", "IN", "EXISTS",
-        "DISTINCT", "COUNT", "SUM", "AVG", "MIN", "MAX", "BEGIN", "COMMIT", "ROLLBACK",
-        "TRANSACTION", "PRIMARY", "KEY", "REFERENCES", "EXPLAIN", "QUERY", "PLAN", "PRAGMA",
-        "WITH", "UNION", "ALL", "CASE", "WHEN", "THEN", "ELSE", "END", "SHOW", "TABLES", "DATABASES"
+        "CREATE", "TABLE", "INDEX", "VIEW", "TRIGGER", "FUNCTION", "PROCEDURE", "DROP", "ALTER", "ADD", "COLUMN", "RENAME", "TO",
+        "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "ON", "GROUP", "BY", "ORDER", "ASC", "DESC",
+        "HAVING", "LIMIT", "OFFSET", "AS", "AND", "OR", "NOT", "NULL", "IS", "IN", "EXISTS", "BETWEEN", "LIKE", "ILIKE",
+        "DISTINCT", "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "CAST",
+        "BEGIN", "COMMIT", "ROLLBACK", "TRANSACTION", "PRIMARY", "KEY", "REFERENCES", "FOREIGN", "CONSTRAINT",
+        "EXPLAIN", "QUERY", "PLAN", "PRAGMA", "WITH", "RECURSIVE", "UNION", "INTERSECT", "EXCEPT", "ALL",
+        "CASE", "WHEN", "THEN", "ELSE", "END", "SHOW", "TABLES", "DATABASES", "DESCRIBE", "RETURNING"
     ]
 
     /// Extracts the individual statement containing the UTF-16 cursor offset, or nil if empty.
@@ -28,6 +32,28 @@ public enum SQLFormatter {
         return statements.last?.text
     }
 
+    /// Returns the trimmed UTF-16 NSRange of the SQL statement under the cursor, useful for editor highlighting.
+    public static func statementRangeAtCursor(in sql: String, utf16Offset: Int) -> NSRange? {
+        let statements = splitWithRanges(sql)
+        guard !statements.isEmpty else { return nil }
+        let chosen: (text: String, range: NSRange)? = statements.first(where: {
+            utf16Offset >= $0.range.location && utf16Offset <= $0.range.location + $0.range.length
+        }) ?? statements.last
+        guard let item = chosen else { return nil }
+        let nsSQL = sql as NSString
+        guard item.range.location + item.range.length <= nsSQL.length else { return item.range }
+        let raw = nsSQL.substring(with: item.range)
+        let leadingWS = raw.utf16.prefix(while: {
+            CharacterSet.whitespacesAndNewlines.contains(UnicodeScalar($0) ?? " ")
+        }).count
+        let trailingWS = raw.utf16.reversed().prefix(while: {
+            CharacterSet.whitespacesAndNewlines.contains(UnicodeScalar($0) ?? " ")
+        }).count
+        let newLoc = item.range.location + leadingWS
+        let newLen = max(0, item.range.length - leadingWS - trailingWS)
+        return newLen > 0 ? NSRange(location: newLoc, length: newLen) : nil
+    }
+
     public static func format(_ sql: String) -> String {
         let trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -38,10 +64,10 @@ public enum SQLFormatter {
     }
 
     private static func formatSingleStatement(_ statement: String) -> String {
-        // Tokenize preserving string literals, quoted identifiers, and comments verbatim.
         enum Token {
             case word(String)
             case protected(String)
+            case comment(String)
             case symbol(String)
         }
 
@@ -62,7 +88,7 @@ public enum SQLFormatter {
                     buf.append(chars[i])
                     i += 1
                 }
-                tokens.append(.protected(buf))
+                tokens.append(.comment(buf))
                 continue
             } else if c == "/" && next == "*" {
                 var buf = "/*"
@@ -76,7 +102,7 @@ public enum SQLFormatter {
                     }
                     i += 1
                 }
-                tokens.append(.protected(buf))
+                tokens.append(.comment(buf))
                 continue
             } else if c == "'" || c == "\"" || c == "`" {
                 let quote = c
@@ -91,6 +117,29 @@ public enum SQLFormatter {
                             continue
                         }
                         i += 1
+                        break
+                    }
+                    i += 1
+                }
+                tokens.append(.protected(buf))
+                continue
+            } else if (c == ":" || c == "$") && next != nil && (next!.isLetter || next!.isNumber || next == "_") {
+                var buf = String(c)
+                i += 1
+                while i < chars.count && (chars[i].isLetter || chars[i].isNumber || chars[i] == "_") {
+                    buf.append(chars[i])
+                    i += 1
+                }
+                tokens.append(.protected(buf))
+                continue
+            } else if c == "{" && next == "{" {
+                var buf = "{{"
+                i += 2
+                while i < chars.count {
+                    buf.append(chars[i])
+                    if chars[i] == "}" && (i + 1 < chars.count) && chars[i + 1] == "}" {
+                        buf.append("}")
+                        i += 2
                         break
                     }
                     i += 1
@@ -115,6 +164,15 @@ public enum SQLFormatter {
                 tokens.append(.protected(buf))
                 continue
             } else {
+                // Keep multi-character SQL operators intact.
+                if let next {
+                    let pair = String([c, next])
+                    if ["!=", "<>", "<=", ">=", "::", "||", "->>", "->"].contains(pair) {
+                        tokens.append(.symbol(pair))
+                        i += 2
+                        continue
+                    }
+                }
                 tokens.append(.symbol(String(c)))
                 i += 1
             }
@@ -122,54 +180,100 @@ public enum SQLFormatter {
 
         var lines: [String] = []
         var currentLine = ""
+        var parenDepth = 0
+
+        func flushLine() {
+            if !currentLine.isEmpty {
+                lines.append(currentLine)
+                currentLine = ""
+            }
+        }
 
         var idx = 0
         while idx < tokens.count {
-            if case .word(let w1) = tokens[idx] {
-                let twoWord: String? = {
-                    if idx + 1 < tokens.count, case .word(let w2) = tokens[idx + 1] {
-                        return "\(w1) \(w2)"
+            switch tokens[idx] {
+            case .comment(let commentText):
+                if commentText.hasPrefix("--") {
+                    if currentLine.isEmpty {
+                        lines.append(commentText)
+                    } else {
+                        currentLine += " " + commentText
+                        flushLine()
                     }
-                    return nil
-                }()
-
-                if let twoWord, majorClauses.contains(twoWord) {
-                    if !currentLine.isEmpty {
-                        lines.append(currentLine)
+                } else {
+                    if currentLine.isEmpty {
+                        lines.append(commentText)
+                    } else {
+                        currentLine += " " + commentText
                     }
-                    currentLine = twoWord
-                    idx += 2
-                    continue
-                } else if majorClauses.contains(w1) {
-                    if !currentLine.isEmpty {
-                        lines.append(currentLine)
-                    }
-                    currentLine = w1
-                    idx += 1
-                    continue
                 }
+                idx += 1
+                continue
+
+            case .word(let w1):
+                if parenDepth == 0 {
+                    let twoWord: String? = {
+                        if idx + 1 < tokens.count, case .word(let w2) = tokens[idx + 1] {
+                            return "\(w1) \(w2)"
+                        }
+                        return nil
+                    }()
+                    if let twoWord, majorClauses.contains(twoWord) {
+                        flushLine()
+                        currentLine = twoWord.hasSuffix("JOIN") || twoWord == "ON" ? "  \(twoWord)" : twoWord
+                        idx += 2
+                        continue
+                    } else if majorClauses.contains(w1) {
+                        flushLine()
+                        if w1 == "JOIN" || w1 == "ON" {
+                            currentLine = "  \(w1)"
+                        } else {
+                            currentLine = w1
+                        }
+                        idx += 1
+                        continue
+                    } else if (w1 == "AND" || w1 == "OR") && !currentLine.isEmpty {
+                        flushLine()
+                        currentLine = "  \(w1)"
+                        idx += 1
+                        continue
+                    } else if w1 == "WHEN" || w1 == "ELSE" {
+                        flushLine()
+                        currentLine = "    \(w1)"
+                        idx += 1
+                        continue
+                    }
+                }
+
+            default:
+                break
             }
 
             let text: String
             switch tokens[idx] {
-            case .word(let s), .protected(let s), .symbol(let s):
+            case .word(let s), .protected(let s), .comment(let s), .symbol(let s):
                 text = s
             }
 
+            if text == "(" { parenDepth += 1 }
+            if text == ")" { parenDepth = max(0, parenDepth - 1) }
+
+            let noSpaceBefore = [",", ")", ".", "::", "[", "]"].contains(text)
+            let noSpaceAfterPrev = currentLine.hasSuffix("(") || currentLine.hasSuffix(".") || currentLine.hasSuffix("::") || currentLine.hasSuffix("[")
             if currentLine.isEmpty {
                 currentLine = text
-            } else if text == "," || text == ")" || text == "." || currentLine.hasSuffix("(") || currentLine.hasSuffix(".") {
+            } else if noSpaceBefore || noSpaceAfterPrev {
                 currentLine += text
             } else if text == "(" {
-                currentLine += " ("
+                let lastWord = currentLine.split(separator: " ").last.map(String.init)?.uppercased() ?? ""
+                let isFunctionCall = ["COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "CAST", "LOWER", "UPPER", "TRIM", "LENGTH", "DATE", "SUBSTR", "IFNULL"].contains(lastWord)
+                currentLine += isFunctionCall ? "(" : " ("
             } else {
                 currentLine += " " + text
             }
             idx += 1
         }
-        if !currentLine.isEmpty {
-            lines.append(currentLine)
-        }
+        flushLine()
         return lines.joined(separator: "\n")
     }
 
@@ -177,7 +281,6 @@ public enum SQLFormatter {
         let nsSQL = sql as NSString
         var results: [(String, NSRange)] = []
         var startUTF16 = 0
-        var currentUTF16 = 0
 
         enum State {
             case normal, singleQuote, doubleQuote, backtick, lineComment, blockComment
@@ -191,17 +294,17 @@ public enum SQLFormatter {
             let next: UInt16? = (i + 1 < units.count) ? units[i + 1] : nil
             switch state {
             case .normal:
-                if c == 45 && next == 45 { // --
+                if c == 45 && next == 45 {
                     state = .lineComment; i += 2; continue
-                } else if c == 47 && next == 42 { // /*
+                } else if c == 47 && next == 42 {
                     state = .blockComment; i += 2; continue
-                } else if c == 39 { // '
+                } else if c == 39 {
                     state = .singleQuote
-                } else if c == 34 { // "
+                } else if c == 34 {
                     state = .doubleQuote
-                } else if c == 96 { // `
+                } else if c == 96 {
                     state = .backtick
-                } else if c == 59 { // ;
+                } else if c == 59 {
                     let range = NSRange(location: startUTF16, length: i - startUTF16)
                     let text = nsSQL.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
                     if !text.isEmpty {
@@ -227,9 +330,7 @@ public enum SQLFormatter {
                 if c == 42 && next == 47 { state = .normal; i += 2; continue }
             }
             i += 1
-            currentUTF16 = i
         }
-        _ = currentUTF16
         if startUTF16 < units.count {
             let range = NSRange(location: startUTF16, length: units.count - startUTF16)
             let text = nsSQL.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
