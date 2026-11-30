@@ -182,6 +182,59 @@ public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
     }
 }
 
+public struct ParsedConnectionURI: Sendable, Equatable {
+    public var kind: DatabaseKind
+    public var host: String?
+    public var port: Int?
+    public var database: String?
+    public var username: String?
+    public var password: String?
+    public var filePath: String?
+    public var useSSL: Bool
+
+    public static func parse(_ raw: String) -> ParsedConnectionURI? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") || trimmed.hasSuffix(".sqlite") || trimmed.hasSuffix(".sqlite3") || trimmed.hasSuffix(".db") {
+            let expanded = (trimmed as NSString).expandingTildeInPath
+            return ParsedConnectionURI(kind: .sqlite, host: nil, port: nil, database: nil, username: nil, password: nil, filePath: expanded, useSSL: false)
+        }
+
+        guard let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased() else {
+            return nil
+        }
+
+        if scheme == "sqlite" || scheme == "file" {
+            let path = comps.path.isEmpty ? nil : comps.path
+            return ParsedConnectionURI(kind: .sqlite, host: nil, port: nil, database: nil, username: nil, password: nil, filePath: path, useSSL: false)
+        }
+
+        let dbKind: DatabaseKind
+        switch scheme {
+        case "mysql", "mysql2": dbKind = .mysql
+        case "postgres", "postgresql": dbKind = .postgresql
+        default: return nil
+        }
+
+        let dbName = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let sslParam = comps.queryItems?.first(where: { $0.name.lowercased() == "sslmode" || $0.name.lowercased() == "ssl" })?.value?.lowercased()
+        let useSSL = sslParam == "require" || sslParam == "verify-full" || sslParam == "true" || sslParam == "1"
+
+        return ParsedConnectionURI(
+            kind: dbKind,
+            host: comps.host ?? "localhost",
+            port: comps.port ?? dbKind.defaultPort,
+            database: dbName.isEmpty ? nil : dbName,
+            username: comps.user?.removingPercentEncoding,
+            password: comps.password?.removingPercentEncoding,
+            filePath: nil,
+            useSSL: useSSL
+        )
+    }
+}
+
 public enum CellValue: Sendable, Hashable, Codable {
     case null
     case integer(Int64)

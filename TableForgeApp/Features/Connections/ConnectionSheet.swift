@@ -26,6 +26,7 @@ struct ConnectionSheet: View {
     @State private var sshUsername: String = ""
     @State private var sshKeyPath: String = ""
     @State private var groupName: String = ""
+    @State private var connectionURIInput: String = ""
 
     @State private var testResultMessage: String?
     @State private var testSucceeded: Bool = false
@@ -69,6 +70,20 @@ struct ConnectionSheet: View {
             Divider()
 
             Form {
+                if existingProfile == nil {
+                    Section("Quick Import (Optional)") {
+                        HStack(spacing: 8) {
+                            TextField("mysql://user:pass@host:3306/db or postgresql://...", text: $connectionURIInput)
+                                .font(.system(.callout, design: .monospaced))
+                                .onSubmit { applyConnectionURI() }
+                            Button("Parse URI") {
+                                applyConnectionURI()
+                            }
+                            .disabled(connectionURIInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+
                 Section("General") {
                     TextField("Connection Name", text: $name, prompt: Text("Local SQLite"))
                     Picker("Database Type", selection: $kind) {
@@ -252,6 +267,35 @@ struct ConnectionSheet: View {
                 password = appState.savedPassword(for: existingProfile) ?? ""
             }
         }
+    }
+
+    private func applyConnectionURI() {
+        guard let parsed = ParsedConnectionURI.parse(connectionURIInput) else {
+            testSucceeded = false
+            testResultMessage = "Unrecognized URI. Expected mysql://, postgresql://, or sqlite path."
+            return
+        }
+        kind = parsed.kind
+        if parsed.kind.isFileBased {
+            filePath = parsed.filePath ?? ""
+            if name.isEmpty, let f = parsed.filePath {
+                name = URL(fileURLWithPath: f).lastPathComponent
+            }
+        } else {
+            host = parsed.host ?? "localhost"
+            port = (parsed.port ?? parsed.kind.defaultPort).map(String.init) ?? ""
+            username = parsed.username ?? ""
+            password = parsed.password ?? ""
+            useSSL = parsed.useSSL
+            if let db = parsed.database, !db.isEmpty {
+                selectedDatabases = [db]
+            }
+            if name.isEmpty {
+                name = "\(parsed.kind.displayName) (\(host))"
+            }
+        }
+        testSucceeded = true
+        testResultMessage = "Imported fields from connection URI."
     }
 
     private var canSubmit: Bool {

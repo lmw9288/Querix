@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import TableForgeCore
 
 struct ERDiagramView: View {
@@ -8,6 +9,8 @@ struct ERDiagramView: View {
     @State private var structures: [TableStructure] = []
     @State private var positions: [String: CGPoint] = [:]
     @State private var dragStartPositions: [String: CGPoint] = [:]
+    @State private var selectedTableName: String?
+    @State private var searchText: String = ""
     @State private var zoom: CGFloat = 1.0
     @State private var isLoading = false
     @State private var errorMessage: String?
@@ -34,51 +37,90 @@ struct ERDiagramView: View {
                 Spacer()
                 ProgressView("Building ER diagram...")
                 Spacer()
-            } else if structures.isEmpty {
+            } else if visibleStructures.isEmpty {
                 ContentUnavailableView(
-                    "No Tables Found",
+                    structures.isEmpty ? "No Tables Found" : "No Matching Tables",
                     systemImage: "point.3.connected.trianglepath.dotted",
-                    description: Text("Connect to a database with tables to visualize foreign-key relationships.")
+                    description: Text(structures.isEmpty ? "Connect to a database with tables to visualize foreign-key relationships." : "Clear the table filter to view all tables.")
                 )
             } else {
                 ScrollView([.horizontal, .vertical]) {
                     ZStack(alignment: .topLeading) {
                         relationshipCanvas
-                        ForEach(structures, id: \.name) { table in
+                        ForEach(visibleStructures, id: \.name) { table in
                             tableCard(table)
                                 .position(positions[table.name] ?? CGPoint(x: 180, y: 180))
                                 .gesture(dragGesture(for: table.name))
+                                .onTapGesture {
+                                    selectedTableName = (selectedTableName == table.name) ? nil : table.name
+                                }
                         }
                     }
                     .frame(width: canvasSize.width, height: canvasSize.height)
                     .scaleEffect(zoom, anchor: .topLeading)
+                    .frame(width: canvasSize.width * zoom, height: canvasSize.height * zoom, alignment: .topLeading)
                 }
                 .background(Color(nsColor: .underPageBackgroundColor))
+                .onTapGesture {
+                    selectedTableName = nil
+                }
             }
         }
-        .task {
+        .task(id: database) {
             await loadDiagram()
         }
     }
 
     private var toolbar: some View {
         HStack(spacing: 10) {
-            Label("ER Relationship Diagram", systemImage: "point.3.connected.trianglepath.dotted")
+            Label("ER Diagram", systemImage: "point.3.connected.trianglepath.dotted")
                 .font(.headline)
 
-            Text("\(structures.count) table(s), \(totalFKCount) relationship(s)")
+            Text("\(visibleStructures.count) tables · \(totalFKCount) FKs")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("Filter tables...", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.caption)
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .frame(maxWidth: 190)
+
             Spacer()
 
-            Button("Reset Layout") {
+            Button {
+                copyMermaidER()
+            } label: {
+                Label("Copy Mermaid", systemImage: "doc.on.doc")
+            }
+            .disabled(visibleStructures.isEmpty)
+            .help("Copy ER diagram as Mermaid markdown")
+
+            Button("Auto Layout") {
                 resetLayout()
             }
 
             HStack(spacing: 4) {
                 Button {
-                    zoom = max(0.5, zoom - 0.1)
+                    zoom = max(0.4, zoom - 0.1)
                 } label: {
                     Image(systemName: "minus.magnifyingglass")
                 }
@@ -103,12 +145,35 @@ struct ERDiagramView: View {
         .padding(.vertical, 8)
     }
 
+    private var visibleStructures: [TableStructure] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return structures }
+        return structures.filter { $0.name.lowercased().contains(q) }
+    }
+
+    private var connectedNeighbors: Set<String> {
+        guard let selected = selectedTableName else { return [] }
+        var set: Set<String> = [selected]
+        for t in structures {
+            for fk in t.foreignKeys {
+                if t.name == selected { set.insert(fk.toTable) }
+                if fk.toTable == selected { set.insert(t.name) }
+            }
+        }
+        return set
+    }
+
     private var relationshipCanvas: some View {
-        Canvas { context, _ in
-            for table in structures {
+        let visibleNames = Set(visibleStructures.map(\.name))
+        return Canvas { context, _ in
+            for table in visibleStructures {
                 guard let fromCenter = positions[table.name] else { continue }
                 for fk in table.foreignKeys {
-                    guard let toCenter = positions[fk.toTable] else { continue }
+                    guard visibleNames.contains(fk.toTable),
+                          let toCenter = positions[fk.toTable] else { continue }
+
+                    let isHighlighted = selectedTableName == nil || table.name == selectedTableName || fk.toTable == selectedTableName
+                    let edgeColor = isHighlighted ? Color.accentColor : Color.secondary.opacity(0.25)
 
                     let startX = fromCenter.x + (toCenter.x >= fromCenter.x ? cardWidth / 2 : -cardWidth / 2)
                     let endX = toCenter.x + (toCenter.x >= fromCenter.x ? -cardWidth / 2 : cardWidth / 2)
@@ -123,18 +188,18 @@ struct ERDiagramView: View {
                     path.move(to: start)
                     path.addCurve(to: end, control1: c1, control2: c2)
 
-                    context.stroke(path, with: .color(.accentColor.opacity(0.65)), lineWidth: 1.75)
+                    context.stroke(path, with: .color(edgeColor.opacity(isHighlighted ? 0.78 : 0.35)), lineWidth: isHighlighted ? 2.0 : 1.0)
 
-                    // Draw small target dot
                     let dotRect = CGRect(x: end.x - 4, y: end.y - 4, width: 8, height: 8)
-                    context.fill(Path(ellipseIn: dotRect), with: .color(.accentColor))
+                    context.fill(Path(ellipseIn: dotRect), with: .color(edgeColor))
 
-                    // Draw edge label at midpoint
-                    let mid = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 - 8)
-                    let label = Text("\(fk.fromColumn) → \(fk.toColumn)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                    context.draw(label, at: mid)
+                    if isHighlighted {
+                        let mid = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 - 9)
+                        let label = Text("\(fk.fromColumn) → \(fk.toColumn)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        context.draw(label, at: mid)
+                    }
                 }
             }
         }
@@ -142,6 +207,9 @@ struct ERDiagramView: View {
 
     private func tableCard(_ table: TableStructure) -> some View {
         let fkColumns = Set(table.foreignKeys.map(\.fromColumn))
+        let isSelected = selectedTableName == table.name
+        let isDimmed = selectedTableName != nil && !connectedNeighbors.contains(table.name)
+
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "tablecells")
@@ -164,10 +232,10 @@ struct ERDiagramView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(Color.accentColor)
+            .background(isSelected ? Color.orange : Color.accentColor)
 
             VStack(alignment: .leading, spacing: 3) {
-                ForEach(table.columns.prefix(14)) { col in
+                ForEach(table.columns.prefix(12)) { col in
                     HStack(spacing: 6) {
                         if col.isPrimaryKey {
                             Image(systemName: "key.fill")
@@ -190,8 +258,8 @@ struct ERDiagramView: View {
                             .lineLimit(1)
                     }
                 }
-                if table.columns.count > 14 {
-                    Text("+ \(table.columns.count - 14) more columns...")
+                if table.columns.count > 12 {
+                    Text("+ \(table.columns.count - 12) more columns...")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .padding(.top, 2)
@@ -204,9 +272,10 @@ struct ERDiagramView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.secondary.opacity(0.28), lineWidth: 1)
+                .stroke(isSelected ? Color.orange : Color.secondary.opacity(0.28), lineWidth: isSelected ? 2 : 1)
         )
-        .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
+        .shadow(color: .black.opacity(isSelected ? 0.16 : 0.08), radius: isSelected ? 8 : 4, y: 2)
+        .opacity(isDimmed ? 0.38 : 1.0)
     }
 
     private func dragGesture(for tableName: String) -> some Gesture {
@@ -216,9 +285,10 @@ struct ERDiagramView: View {
                     dragStartPositions[tableName] = positions[tableName] ?? CGPoint(x: 180, y: 180)
                 }
                 let origin = dragStartPositions[tableName] ?? .zero
+                let invZoom = 1.0 / max(0.25, zoom)
                 positions[tableName] = CGPoint(
-                    x: max(140, origin.x + value.translation.width),
-                    y: max(100, origin.y + value.translation.height)
+                    x: max(140, origin.x + value.translation.width * invZoom),
+                    y: max(100, origin.y + value.translation.height * invZoom)
                 )
             }
             .onEnded { _ in
@@ -227,7 +297,7 @@ struct ERDiagramView: View {
     }
 
     private var totalFKCount: Int {
-        structures.reduce(0) { $0 + $1.foreignKeys.count }
+        visibleStructures.reduce(0) { $0 + $1.foreignKeys.count }
     }
 
     private var canvasSize: CGSize {
@@ -242,41 +312,97 @@ struct ERDiagramView: View {
         errorMessage = nil
         defer { isLoading = false }
 
-        do {
-            let sourceObjects = database.flatMap { appState.objectsByDatabase[$0] } ?? appState.objects
-            let tableObjects = sourceObjects.filter { $0.kind == .table }
-            var loaded: [TableStructure] = []
-            for obj in tableObjects.prefix(30) {
-                if let desc = try? await conn.describeTable(database: database, table: obj.name) {
-                    loaded.append(desc)
-                }
+        let sourceObjects = database.flatMap { appState.objectsByDatabase[$0] } ?? appState.objects
+        let tableObjects = Array(sourceObjects.filter { $0.kind == .table }.prefix(80))
+
+        // Fast 2-query batch load across the entire database.
+        let allCols = (try? await conn.listAllColumns(database: database)) ?? [:]
+        let allFKs = (try? await conn.listAllForeignKeys(database: database)) ?? [:]
+
+        var loaded: [TableStructure] = []
+        loaded.reserveCapacity(tableObjects.count)
+        for obj in tableObjects {
+            if let cols = allCols[obj.name] ?? appState.cachedColumns(database: database, table: obj.name) {
+                loaded.append(
+                    TableStructure(
+                        schema: database,
+                        name: obj.name,
+                        columns: cols,
+                        indexes: [],
+                        foreignKeys: allFKs[obj.name] ?? []
+                    )
+                )
+            } else if let desc = try? await conn.describeTable(database: database, table: obj.name) {
+                loaded.append(desc)
             }
-            structures = loaded
-            if positions.isEmpty {
-                resetLayout()
-            } else {
-                for (index, item) in loaded.enumerated() where positions[item.name] == nil {
-                    positions[item.name] = defaultPosition(forIndex: index)
-                }
+        }
+
+        structures = loaded
+        if positions.isEmpty {
+            resetLayout()
+        } else {
+            for (index, item) in loaded.enumerated() where positions[item.name] == nil {
+                positions[item.name] = defaultPosition(forIndex: index, total: loaded.count)
             }
         }
     }
 
     private func resetLayout() {
+        // Place tables with the most relationships first so connected hubs group cleanly near the top-left.
+        var degree: [String: Int] = [:]
+        for t in structures {
+            degree[t.name, default: 0] += t.foreignKeys.count
+            for fk in t.foreignKeys {
+                degree[fk.toTable, default: 0] += 1
+            }
+        }
+        let sorted = structures.sorted {
+            let d0 = degree[$0.name, default: 0]
+            let d1 = degree[$1.name, default: 0]
+            return d0 != d1 ? d0 > d1 : $0.name < $1.name
+        }
         var next: [String: CGPoint] = [:]
-        for (idx, table) in structures.enumerated() {
-            next[table.name] = defaultPosition(forIndex: idx)
+        for (idx, table) in sorted.enumerated() {
+            next[table.name] = defaultPosition(forIndex: idx, total: sorted.count)
         }
         positions = next
     }
 
-    private func defaultPosition(forIndex index: Int) -> CGPoint {
-        let columnsCount = 3
+    private func defaultPosition(forIndex index: Int, total: Int) -> CGPoint {
+        let columnsCount = total > 12 ? 4 : 3
         let col = index % columnsCount
         let row = index / columnsCount
         return CGPoint(
             x: 180 + CGFloat(col) * 320,
-            y: 160 + CGFloat(row) * 280
+            y: 160 + CGFloat(row) * 290
         )
+    }
+
+    private func copyMermaidER() {
+        var lines = ["erDiagram"]
+        for t in visibleStructures {
+            lines.append("    \(sanitizeMermaid(t.name)) {")
+            for col in t.columns {
+                let typeToken = sanitizeMermaid(col.declaredType.isEmpty ? "any" : col.declaredType)
+                let pkTag = col.isPrimaryKey ? " PK" : ""
+                lines.append("        \(typeToken) \(sanitizeMermaid(col.name))\(pkTag)")
+            }
+            lines.append("    }")
+        }
+        for t in visibleStructures {
+            for fk in t.foreignKeys {
+                lines.append("    \(sanitizeMermaid(fk.toTable)) ||--o{ \(sanitizeMermaid(t.name)) : \"\(fk.fromColumn)\"")
+            }
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+        appState.statusMessage = "Copied Mermaid ER diagram (\(visibleStructures.count) tables)"
+    }
+
+    private func sanitizeMermaid(_ raw: String) -> String {
+        raw.replacingOccurrences(of: " ", with: "_")
+            .replacingOccurrences(of: "(", with: "_")
+            .replacingOccurrences(of: ")", with: "")
+            .replacingOccurrences(of: ",", with: "_")
     }
 }

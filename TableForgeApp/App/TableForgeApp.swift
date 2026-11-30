@@ -36,18 +36,6 @@ struct TableForgeApp: App {
                 .keyboardShortcut("w", modifiers: .command)
                 .disabled(appState.tabs.isEmpty)
 
-                Button("Previous Tab") {
-                    appState.selectAdjacentTab(offset: -1)
-                }
-                .keyboardShortcut("[", modifiers: [.command, .shift])
-                .disabled(appState.tabs.count < 2)
-
-                Button("Next Tab") {
-                    appState.selectAdjacentTab(offset: 1)
-                }
-                .keyboardShortcut("]", modifiers: [.command, .shift])
-                .disabled(appState.tabs.count < 2)
-
                 Button("Tables Metadata Overview") {
                     appState.openTableMetadataList()
                 }
@@ -72,6 +60,30 @@ struct TableForgeApp: App {
                     appState.showLogViewerSheet = true
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("Tabs") {
+                Button("Previous Tab") {
+                    appState.selectAdjacentTab(offset: -1)
+                }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+                .disabled(appState.tabs.count < 2)
+
+                Button("Next Tab") {
+                    appState.selectAdjacentTab(offset: 1)
+                }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+                .disabled(appState.tabs.count < 2)
+
+                Divider()
+
+                ForEach(1...9, id: \.self) { index in
+                    Button("Tab \(index)") {
+                        appState.selectTab(at: index)
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+                    .disabled(appState.tabs.count < index)
+                }
             }
         }
     }

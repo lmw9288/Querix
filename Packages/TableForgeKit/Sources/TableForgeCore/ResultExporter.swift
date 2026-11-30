@@ -4,12 +4,14 @@ public enum ExportFormat: String, CaseIterable, Sendable {
     case csv = "CSV"
     case json = "JSON"
     case sqlInsert = "SQL INSERT"
+    case markdown = "Markdown Table"
 
     public var fileExtension: String {
         switch self {
         case .csv: return "csv"
         case .json: return "json"
         case .sqlInsert: return "sql"
+        case .markdown: return "md"
         }
     }
 }
@@ -32,7 +34,30 @@ public enum ResultExporter {
                 tableName: tableName ?? result.sourceTable ?? "exported_table",
                 dialect: dialect
             )
+        case .markdown:
+            return exportMarkdown(result: result)
         }
+    }
+
+    public static func exportMarkdown(result: QueryResult) -> String {
+        guard !result.columns.isEmpty else { return "" }
+        let escapeMD: (String) -> String = { raw in
+            raw
+                .replacingOccurrences(of: "|", with: "\\|")
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+        }
+        let header = "| " + result.columns.map { escapeMD($0.name) }.joined(separator: " | ") + " |"
+        let sep = "| " + result.columns.map { _ in "---" }.joined(separator: " | ") + " |"
+        var lines = [header, sep]
+        for row in result.rows {
+            let cells = (0..<result.columns.count).map { idx -> String in
+                guard idx < row.count else { return "" }
+                return escapeMD(row[idx].displayText)
+            }
+            lines.append("| " + cells.joined(separator: " | ") + " |")
+        }
+        return lines.joined(separator: "\n")
     }
 
     public static func exportCSV(result: QueryResult) -> String {

@@ -46,6 +46,9 @@ struct FastDataGridView: NSViewRepresentable {
         tableView.onCellClicked = { [weak coordinator = context.coordinator] row, col in
             coordinator?.handleCellClick(row: row, tableColumnIndex: col)
         }
+        tableView.onCopyRequested = { [weak coordinator = context.coordinator] in
+            coordinator?.copyHighlightedCellOrRow() ?? false
+        }
 
         let menu = NSMenu()
         menu.delegate = context.coordinator
@@ -450,6 +453,16 @@ struct FastDataGridView: NSViewRepresentable {
             copyInsert.tag = clickedRow
             menu.addItem(copyInsert)
 
+            let copyMD = NSMenuItem(title: "Copy Row as Markdown", action: #selector(copyRowMarkdown(_:)), keyEquivalent: "")
+            copyMD.target = self
+            copyMD.tag = clickedRow
+            menu.addItem(copyMD)
+
+            menu.addItem(.separator())
+            let fitCols = NSMenuItem(title: "Auto-Fit Column Widths", action: #selector(autoFitColumns(_:)), keyEquivalent: "")
+            fitCols.target = self
+            menu.addItem(fitCols)
+
             if parent.isEditable {
                 menu.addItem(.separator())
                 if parent.onDuplicateRow != nil {
@@ -525,6 +538,49 @@ struct FastDataGridView: NSViewRepresentable {
             NSPasteboard.general.setString(sql, forType: .string)
         }
 
+        @objc private func copyRowMarkdown(_ sender: NSMenuItem) {
+            let row = sender.tag
+            guard row >= 0, row < parent.result.rows.count else { return }
+            let single = QueryResult(columns: parent.result.columns, rows: [parent.result.rows[row]])
+            let md = ResultExporter.exportMarkdown(result: single)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(md, forType: .string)
+        }
+
+        @objc private func autoFitColumns(_ sender: NSMenuItem) {
+            guard let tableView else { return }
+            for tableCol in tableView.tableColumns where tableCol.identifier.rawValue != "__row_num__" {
+                let colName = tableCol.identifier.rawValue
+                if let colIdx = columnIndexByName[colName], colIdx < parent.result.columns.count {
+                    tableCol.width = estimatedColumnWidth(for: colIdx, column: parent.result.columns[colIdx], result: parent.result)
+                }
+            }
+        }
+
+        func copyHighlightedCellOrRow() -> Bool {
+            if let cell = highlightedCell,
+               cell.row >= 0, cell.row < parent.result.rows.count,
+               let colIdx = columnIndexByName[cell.colID],
+               colIdx < parent.result.rows[cell.row].count {
+                let val = parent.pendingChanges?.effectiveValue(
+                    rowIndex: cell.row,
+                    column: cell.colID,
+                    original: parent.result.rows[cell.row][colIdx]
+                ) ?? parent.result.rows[cell.row][colIdx]
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(val.displayText, forType: .string)
+                return true
+            }
+            if let tableView, tableView.selectedRow >= 0, tableView.selectedRow < parent.result.rows.count {
+                let single = QueryResult(columns: parent.result.columns, rows: [parent.result.rows[tableView.selectedRow]])
+                let csv = ResultExporter.exportCSV(result: single)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(csv, forType: .string)
+                return true
+            }
+            return false
+        }
+
         @objc private func filterByClickedValue(_ sender: NSMenuItem) {
             guard let info = sender.representedObject as? (String, CellValue) else { return }
             parent.onFilterByValue?(info.0, info.1)
@@ -562,6 +618,7 @@ struct FastDataGridView: NSViewRepresentable {
 
 private final class DataGridTableView: NSTableView {
     var onCellClicked: ((_ row: Int, _ column: Int) -> Void)?
+    var onCopyRequested: (() -> Bool)?
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
@@ -571,5 +628,16 @@ private final class DataGridTableView: NSTableView {
         if clickedRow >= 0 && clickedCol >= 0 {
             onCellClicked?(clickedRow, clickedCol)
         }
+    }
+
+    @objc func copy(_ sender: Any?) {
+        _ = onCopyRequested?()
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(copy(_:)) {
+            return selectedRow >= 0
+        }
+        return super.validateUserInterfaceItem(item)
     }
 }

@@ -184,6 +184,31 @@ public actor SQLiteConnection: DatabaseConnection {
         }
     }
 
+    public func listAllForeignKeys(database: String?) async throws -> [String: [ForeignKeyMetadata]] {
+        let sql = """
+        SELECT m.name, fk."from", fk."table", fk."to", fk.on_update, fk.on_delete
+        FROM sqlite_master m
+        JOIN pragma_foreign_key_list(m.name) fk
+        WHERE m.type = 'table'
+          AND m.name NOT LIKE 'sqlite_%'
+        ORDER BY m.name;
+        """
+        let res = (try? executeInternal(sql: sql)) ?? QueryResult(columns: [], rows: [])
+        var map: [String: [ForeignKeyMetadata]] = [:]
+        for row in res.rows where row.count >= 6 {
+            let table = row[0].displayText
+            let fk = ForeignKeyMetadata(
+                fromColumn: row[1].displayText,
+                toTable: row[2].displayText,
+                toColumn: row[3].displayText,
+                onUpdate: row[4].displayText,
+                onDelete: row[5].displayText
+            )
+            map[table, default: []].append(fk)
+        }
+        return map
+    }
+
     public func describeTable(database: String?, table: String) async throws -> TableStructure {
         let quoted = dialect.quoteIdentifier(table)
         let columnsResult = try executeInternal(sql: "PRAGMA table_info(\(quoted));")

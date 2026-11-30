@@ -8,6 +8,7 @@ struct LogViewerSheet: View {
     @State private var entries: [LogEntry] = []
     @State private var minimumLevel: LogLevel = .debug
     @State private var searchText: String = ""
+    @State private var isLiveTail: Bool = true
 
     private let dateFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -59,8 +60,15 @@ struct LogViewerSheet: View {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
 
+                Toggle("Live Tail", isOn: $isLiveTail)
+                    .toggleStyle(.checkbox)
+
                 Button("Copy All") {
                     copyDisplayedLogs()
+                }
+
+                Button("Save...") {
+                    exportLogsToFile()
                 }
 
                 Button("Clear", role: .destructive) {
@@ -115,6 +123,15 @@ struct LogViewerSheet: View {
         .onAppear {
             reload()
         }
+        .task(id: isLiveTail) {
+            guard isLiveTail else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if !Task.isCancelled {
+                    reload()
+                }
+            }
+        }
     }
 
     private var filteredEntries: [LogEntry] {
@@ -136,6 +153,17 @@ struct LogViewerSheet: View {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } else {
             NSWorkspace.shared.open(url.deletingLastPathComponent())
+        }
+    }
+
+    private func exportLogsToFile() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "tableforge-logs.log"
+        if panel.runModal() == .OK, let url = panel.url {
+            let text = filteredEntries.map { entry in
+                "[\(dateFormatter.string(from: entry.timestamp))] [\(entry.level.rawValue)] [\(entry.category)] \(entry.message)"
+            }.joined(separator: "\n")
+            try? text.write(to: url, atomically: true, encoding: .utf8)
         }
     }
 

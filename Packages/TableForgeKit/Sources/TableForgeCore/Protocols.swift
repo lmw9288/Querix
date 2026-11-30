@@ -113,6 +113,7 @@ public protocol DatabaseConnection: Sendable {
     func listObjects(database: String?) async throws -> [DatabaseObjectSummary]
     func listTableMetadata(database: String?) async throws -> [TableMetadataSummary]
     func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]]
+    func listAllForeignKeys(database: String?) async throws -> [String: [ForeignKeyMetadata]]
     func describeTable(database: String?, table: String) async throws -> TableStructure
     func fetchTableData(
         database: String?,
@@ -141,6 +142,10 @@ public extension DatabaseConnection {
                     rowCountEstimate: obj.rowCountEstimate
                 )
             }
+    }
+
+    func listAllForeignKeys(database: String?) async throws -> [String: [ForeignKeyMetadata]] {
+        [:]
     }
 
     func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]] {

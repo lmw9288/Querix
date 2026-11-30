@@ -60,6 +60,9 @@ struct DriverSQLiteTests {
         #expect(viewMeta?.kind == .view)
         #expect(viewMeta?.columnCount == 2)
 
+        let batchFKs = try await conn.listAllForeignKeys(database: nil)
+        #expect(batchFKs["employees"]?.first?.toTable == "departments")
+
         let structure = try await conn.describeTable(database: nil, table: "employees")
         #expect(structure.columns.count == 5)
         #expect(structure.columns.first(where: { $0.name == "id" })?.isPrimaryKey == true)

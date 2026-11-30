@@ -247,6 +247,48 @@ public actor PostgresDriverConnection: DatabaseConnection {
         return map
     }
 
+    public func listAllForeignKeys(database: String?) async throws -> [String: [ForeignKeyMetadata]] {
+        let sql = """
+        SELECT
+            tc.table_schema,
+            tc.table_name,
+            kcu.column_name,
+            ccu.table_name AS foreign_table_name,
+            ccu.column_name AS foreign_column_name,
+            rc.update_rule,
+            rc.delete_rule
+        FROM information_schema.table_constraints AS tc
+        JOIN information_schema.key_column_usage AS kcu
+          ON tc.constraint_name = kcu.constraint_name
+         AND tc.table_schema = kcu.table_schema
+        JOIN information_schema.constraint_column_usage AS ccu
+          ON ccu.constraint_name = tc.constraint_name
+         AND ccu.table_schema = tc.table_schema
+        JOIN information_schema.referential_constraints AS rc
+          ON rc.constraint_name = tc.constraint_name
+         AND rc.constraint_schema = tc.table_schema
+        WHERE tc.constraint_type = 'FOREIGN KEY'
+          AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
+        ORDER BY tc.table_schema, tc.table_name;
+        """
+        let res = try await executeInternal(sql: sql)
+        var map: [String: [ForeignKeyMetadata]] = [:]
+        for row in res.rows where row.count >= 7 {
+            let schema = row[0].displayText
+            let rawTable = row[1].displayText
+            let key = (schema == "public") ? rawTable : "\(schema).\(rawTable)"
+            let fk = ForeignKeyMetadata(
+                fromColumn: row[2].displayText,
+                toTable: row[3].displayText,
+                toColumn: row[4].displayText,
+                onUpdate: row[5].displayText,
+                onDelete: row[6].displayText
+            )
+            map[key, default: []].append(fk)
+        }
+        return map
+    }
+
     private func fetchColumnMetadata(schema: String, rawTable: String, forceRefresh: Bool = false) async throws -> [ColumnMetadata] {
         let cacheKey = "\(schema).\(rawTable)"
         if !forceRefresh,

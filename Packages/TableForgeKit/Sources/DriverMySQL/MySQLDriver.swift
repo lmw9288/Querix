@@ -302,6 +302,46 @@ public actor MySQLDriverConnection: DatabaseConnection {
         return map
     }
 
+    public func listAllForeignKeys(database: String?) async throws -> [String: [ForeignKeyMetadata]] {
+        let targetDB = database ?? profile.databaseName
+        let dbClause: String = {
+            if let targetDB, !targetDB.isEmpty {
+                return "kcu.TABLE_SCHEMA = \(dialect.formatLiteral(.text(targetDB)))"
+            }
+            return "kcu.TABLE_SCHEMA = DATABASE()"
+        }()
+        let sql = """
+        SELECT
+            kcu.TABLE_NAME,
+            kcu.COLUMN_NAME,
+            kcu.REFERENCED_TABLE_NAME,
+            kcu.REFERENCED_COLUMN_NAME,
+            rc.UPDATE_RULE,
+            rc.DELETE_RULE
+        FROM information_schema.KEY_COLUMN_USAGE kcu
+        JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+          ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
+         AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
+        WHERE \(dbClause)
+          AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+        ORDER BY kcu.TABLE_NAME, kcu.ORDINAL_POSITION;
+        """
+        let res = try await executeInternal(sql: sql)
+        var map: [String: [ForeignKeyMetadata]] = [:]
+        for row in res.rows where row.count >= 6 {
+            let table = row[0].displayText
+            let fk = ForeignKeyMetadata(
+                fromColumn: row[1].displayText,
+                toTable: row[2].displayText,
+                toColumn: row[3].displayText,
+                onUpdate: row[4].displayText,
+                onDelete: row[5].displayText
+            )
+            map[table, default: []].append(fk)
+        }
+        return map
+    }
+
     private func fetchColumnMetadata(database: String?, table: String, forceRefresh: Bool = false) async throws -> [ColumnMetadata] {
         let targetDB = database ?? profile.databaseName
         let cacheKey = "\(targetDB ?? "").\(table)"

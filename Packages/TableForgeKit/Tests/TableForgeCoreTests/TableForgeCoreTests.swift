@@ -131,6 +131,10 @@ struct TableForgeCoreTests {
 
         let json = ResultExporter.export(result: result, format: .json)
         #expect(json.contains("\"id\" : 1"))
+
+        let md = ResultExporter.export(result: result, format: .markdown)
+        #expect(md.contains("| id | note |"))
+        #expect(md.contains("| 2 | NULL |"))
     }
 
     @Test("Builds ALTER TABLE statements and enforces SQLite NOT NULL DEFAULT rule")
@@ -268,5 +272,26 @@ struct TableForgeCoreTests {
         let nullAnalysis = CellDataTransformer.analyze(.null)
         #expect(nullAnalysis.primaryKind == .nullValue)
         #expect(nullAnalysis.targets.contains { $0.id == "gen.uuid" })
+    }
+
+    @Test("ParsedConnectionURI parses MySQL, PostgreSQL, and SQLite connection strings")
+    func connectionURIParser() {
+        let pg = ParsedConnectionURI.parse("postgresql://alice:s%40cret@db.example.com:5433/prod_db?sslmode=require")
+        #expect(pg?.kind == .postgresql)
+        #expect(pg?.host == "db.example.com")
+        #expect(pg?.port == 5433)
+        #expect(pg?.username == "alice")
+        #expect(pg?.password == "s@cret")
+        #expect(pg?.database == "prod_db")
+        #expect(pg?.useSSL == true)
+
+        let mysql = ParsedConnectionURI.parse("mysql://root@127.0.0.1/app")
+        #expect(mysql?.kind == .mysql)
+        #expect(mysql?.port == 3306)
+        #expect(mysql?.database == "app")
+
+        let sqlite = ParsedConnectionURI.parse("/tmp/local_test.sqlite")
+        #expect(sqlite?.kind == .sqlite)
+        #expect(sqlite?.filePath == "/tmp/local_test.sqlite")
     }
 }
