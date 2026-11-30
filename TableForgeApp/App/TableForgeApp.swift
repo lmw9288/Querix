@@ -1,0 +1,30 @@
+import SwiftUI
+
+@main
+struct TableForgeApp: App {
+    @State private var appState = AppState()
+
+    var body: some Scene {
+        WindowGroup("TableForge") {
+            WorkspaceView()
+                .environment(appState)
+                .frame(minWidth: 960, minHeight: 620)
+        }
+        .defaultSize(width: 1240, height: 780)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Connection...") {
+                    appState.editingProfile = nil
+                    appState.showConnectionSheet = true
+                }
+                .keyboardShortcut("n", modifiers: .command)
+
+                Button("New SQL Tab") {
+                    appState.openNewSQLConsole()
+                }
+                .keyboardShortcut("t", modifiers: .command)
+                .disabled(appState.activeConnection == nil)
+            }
+        }
+    }
+}

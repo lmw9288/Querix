@@ -1,0 +1,512 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+import TableForgeCore
+
+struct TableDataView: View {
+    @Environment(AppState.self) private var appState
+    let tableName: String
+
+    @State private var result: QueryResult?
+    @State private var structure: TableStructure?
+    @State private var pendingChanges: PendingChangeSet
+    @State private var sortOrder: TableSortOrder?
+    @State private var pageIndex: Int = 0
+    @State private var pageSize: Int = 500
+
+    @State private var filterColumn: String = ""
+    @State private var filterOperator: FilterOperator = .contains
+    @State private var filterValue: String = ""
+    @State private var activeFilter: TableFilter?
+
+    @State private var isLoading: Bool = false
+    @State private var localError: String?
+    @State private var showSQLPreviewSheet: Bool = false
+    @State private var previewSQLText: String = ""
+    @State private var showAddRowSheet: Bool = false
+
+    init(tableName: String) {
+        self.tableName = tableName
+        _pendingChanges = State(initialValue: PendingChangeSet(table: tableName))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            filterAndActionBar
+            Divider()
+
+            if let localError {
+                HStack {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    Text(localError).font(.callout)
+                    Spacer()
+                    Button("Dismiss") { self.localError = nil }
+                        .buttonStyle(.borderless)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.red.opacity(0.08))
+                Divider()
+            }
+
+            if let result {
+                let gridEditable = result.isEditable && !appState.isReadOnlyEffective
+                FastDataGridView(
+                    result: result,
+                    pendingChanges: pendingChanges,
+                    sortOrder: sortOrder,
+                    isEditable: gridEditable,
+                    onSortColumn: { column in
+                        toggleSort(column)
+                    },
+                    onEditCell: { rowIndex, columnName, newValue in
+                        stageCellEdit(rowIndex: rowIndex, columnName: columnName, newValue: newValue)
+                    },
+                    onToggleDeleteRow: { rowIndex in
+                        stageToggleDelete(rowIndex: rowIndex)
+                    }
+                )
+            } else if isLoading {
+                Spacer()
+                ProgressView("Loading \(tableName)...")
+                Spacer()
+            } else {
+                Spacer()
+                Text("No data loaded.")
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+
+            if !pendingChanges.isEmpty {
+                Divider()
+                pendingChangesBar
+            }
+
+            Divider()
+            paginationBar
+        }
+        .task(id: tableName) {
+            await loadData()
+        }
+        .sheet(isPresented: $showSQLPreviewSheet) {
+            SQLPreviewSheet(sql: previewSQLText) {
+                await commitPendingChanges()
+            }
+        }
+        .sheet(isPresented: $showAddRowSheet) {
+            if let structure {
+                AddRowSheet(tableName: tableName, columns: structure.columns) { values in
+                    _ = pendingChanges.addInsert(defaults: values)
+                }
+            }
+        }
+    }
+
+    private var filterAndActionBar: some View {
+        HStack(spacing: 8) {
+            if let columns = structure?.columns, !columns.isEmpty {
+                Picker("Column", selection: $filterColumn) {
+                    ForEach(columns) { col in
+                        Text(col.name).tag(col.name)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 140)
+
+                Picker("Operator", selection: $filterOperator) {
+                    ForEach(FilterOperator.allCases, id: \.self) { op in
+                        Text(op.rawValue).tag(op)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 115)
+
+                if filterOperator.requiresValue {
+                    TextField("Filter value...", text: $filterValue)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 220)
+                        .onSubmit {
+                            applyFilter()
+                        }
+                }
+
+                Button("Filter") { applyFilter() }
+                if activeFilter != nil {
+                    Button("Clear") { clearFilter() }
+                        .buttonStyle(.borderless)
+                }
+            }
+
+            Spacer()
+
+            if (result?.isEditable ?? false) && !appState.isReadOnlyEffective {
+                Button {
+                    showAddRowSheet = true
+                } label: {
+                    Label("Add Row", systemImage: "plus")
+                }
+            }
+
+            Button {
+                appState.openTableStructure(tableName)
+            } label: {
+                Label("Structure", systemImage: "list.bullet.rectangle")
+            }
+
+            Menu {
+                ForEach(ExportFormat.allCases, id: \.self) { fmt in
+                    Button("Export as \(fmt.rawValue)...") {
+                        exportResult(format: fmt)
+                    }
+                }
+            } label: {
+                Label("Export", systemImage: "square.and.arrow.up")
+            }
+            .disabled(result == nil)
+
+            Button {
+                Task { await loadData() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .help("Refresh Data")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var pendingChangesBar: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "pencil.circle.fill")
+                .foregroundStyle(.orange)
+            Text("\(pendingChanges.totalChangeCount) pending change(s)")
+                .font(.callout.weight(.medium))
+
+            Spacer()
+
+            Button("Discard") {
+                pendingChanges.clear()
+            }
+
+            Button("Preview SQL") {
+                preparePreviewSQL()
+            }
+
+            Button("Commit") {
+                Task { await commitPendingChanges() }
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut("s", modifiers: .command)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.08))
+    }
+
+    private var paginationBar: some View {
+        HStack(spacing: 12) {
+            if let result {
+                let start = pageIndex * pageSize + (result.rows.isEmpty ? 0 : 1)
+                let end = pageIndex * pageSize + result.rows.count
+                let totalText = result.totalRowCount.map { " of \($0)" } ?? ""
+                Text("Rows \(start)–\(end)\(totalText)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Text(String(format: "%.1f ms", result.executionTimeMs))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+
+                if !result.isEditable {
+                    Text("Read-only grid (no primary key)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if appState.isReadOnlyEffective {
+                    Text("Connection locked read-only")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            Spacer()
+
+            Picker("Page Size", selection: $pageSize) {
+                Text("100 / page").tag(100)
+                Text("500 / page").tag(500)
+                Text("1000 / page").tag(1000)
+            }
+            .labelsHidden()
+            .frame(width: 110)
+            .onChange(of: pageSize) { _, _ in
+                pageIndex = 0
+                Task { await loadData() }
+            }
+
+            Button {
+                pageIndex = max(0, pageIndex - 1)
+                Task { await loadData() }
+            } label: {
+                Image(systemName: "chevron.left")
+            }
+            .disabled(pageIndex == 0 || isLoading)
+
+            Text("Page \(pageIndex + 1)")
+                .font(.caption.monospacedDigit())
+
+            Button {
+                pageIndex += 1
+                Task { await loadData() }
+            } label: {
+                Image(systemName: "chevron.right")
+            }
+            .disabled(isLoading || !hasNextPage)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private var hasNextPage: Bool {
+        guard let result else { return false }
+        if let total = result.totalRowCount {
+            return Int64((pageIndex + 1) * pageSize) < total
+        }
+        return result.rows.count == pageSize
+    }
+
+    private func loadData() async {
+        guard let conn = appState.activeConnection else { return }
+        isLoading = true
+        localError = nil
+        defer { isLoading = false }
+
+        do {
+            let desc = try await conn.describeTable(database: appState.activeProfile?.databaseName, table: tableName)
+            structure = desc
+            if filterColumn.isEmpty, let first = desc.columns.first?.name {
+                filterColumn = first
+            }
+
+            let fetched = try await conn.fetchTableData(
+                database: appState.activeProfile?.databaseName,
+                table: tableName,
+                page: PageRequest(offset: pageIndex * pageSize, limit: pageSize),
+                sort: sortOrder,
+                filter: activeFilter
+            )
+            result = fetched
+        } catch {
+            localError = error.localizedDescription
+        }
+    }
+
+    private func toggleSort(_ column: String) {
+        if let current = sortOrder, current.column == column {
+            if current.ascending {
+                sortOrder = SortOrderToggle.descending(column)
+            } else {
+                sortOrder = nil
+            }
+        } else {
+            sortOrder = TableSortOrder(column: column, ascending: true)
+        }
+        pageIndex = 0
+        Task { await loadData() }
+    }
+
+    private func applyFilter() {
+        guard !filterColumn.isEmpty else { return }
+        if filterOperator.requiresValue && filterValue.isEmpty {
+            activeFilter = nil
+        } else {
+            activeFilter = TableFilter(column: filterColumn, op: filterOperator, value: filterValue)
+        }
+        pageIndex = 0
+        Task { await loadData() }
+    }
+
+    private func clearFilter() {
+        filterValue = ""
+        activeFilter = nil
+        pageIndex = 0
+        Task { await loadData() }
+    }
+
+    private func keyPairsForRow(_ rowIndex: Int) -> [KeyPair] {
+        guard let result, rowIndex < result.rows.count else { return [] }
+        return result.primaryKeyColumns.compactMap { pkCol in
+            guard let colIdx = result.columns.firstIndex(where: { $0.name == pkCol }),
+                  colIdx < result.rows[rowIndex].count else { return nil }
+            return KeyPair(column: pkCol, value: result.rows[rowIndex][colIdx])
+        }
+    }
+
+    private func stageCellEdit(rowIndex: Int, columnName: String, newValue: CellValue) {
+        guard let result,
+              rowIndex < result.rows.count,
+              let colIdx = result.columns.firstIndex(where: { $0.name == columnName }),
+              colIdx < result.rows[rowIndex].count else { return }
+        let original = result.rows[rowIndex][colIdx]
+        pendingChanges.setCellUpdate(
+            rowIndex: rowIndex,
+            column: columnName,
+            newValue: newValue,
+            originalValue: original,
+            keyPairs: keyPairsForRow(rowIndex)
+        )
+    }
+
+    private func stageToggleDelete(rowIndex: Int) {
+        pendingChanges.toggleDelete(rowIndex: rowIndex, keyPairs: keyPairsForRow(rowIndex))
+    }
+
+    private func preparePreviewSQL() {
+        guard let conn = appState.activeConnection else { return }
+        do {
+            let statements = try pendingChanges.buildSQLStatements(dialect: conn.dialect)
+            previewSQLText = (["BEGIN TRANSACTION;"] + statements + ["COMMIT;"]).joined(separator: "\n")
+            showSQLPreviewSheet = true
+        } catch {
+            localError = error.localizedDescription
+        }
+    }
+
+    private func commitPendingChanges() async {
+        guard let conn = appState.activeConnection else { return }
+        do {
+            let statements = try pendingChanges.buildSQLStatements(dialect: conn.dialect)
+            guard !statements.isEmpty else { return }
+            _ = try await conn.executeBatch(statements: statements, inTransaction: true)
+            pendingChanges.clear()
+            await loadData()
+        } catch {
+            localError = error.localizedDescription
+        }
+    }
+
+    private func exportResult(format: ExportFormat) {
+        guard let result, let conn = appState.activeConnection else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(tableName).\(format.fileExtension)"
+        if panel.runModal() == .OK, let url = panel.url {
+            let content = ResultExporter.export(
+                result: result,
+                format: format,
+                tableName: tableName,
+                dialect: conn.dialect
+            )
+            try? content.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+}
+
+private enum SortOrderToggle {
+    static func descending(_ column: String) -> TableSortOrder {
+        TableSortOrder(column: column, ascending: false)
+    }
+}
+
+private struct SQLPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let sql: String
+    let onCommit: () async -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("SQL Change Preview")
+                .font(.headline)
+
+            ScrollView {
+                Text(sql)
+                    .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+
+            HStack {
+                Button("Copy SQL") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(sql, forType: .string)
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Execute & Commit") {
+                    Task {
+                        await onCommit()
+                        dismiss()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding()
+        .frame(width: 560, height: 360)
+    }
+}
+
+private struct AddRowSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let tableName: String
+    let columns: [ColumnMetadata]
+    let onStageInsert: ([String: CellValue]) -> Void
+
+    @State private var inputs: [String: String] = [:]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Insert Row into \(tableName)")
+                .font(.headline)
+
+            ScrollView {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                    ForEach(columns) { col in
+                        GridRow {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(col.name)
+                                    .font(.callout.weight(.medium))
+                                Text(col.declaredType.isEmpty ? "ANY" : col.declaredType)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(width: 160, alignment: .leading)
+
+                            TextField(
+                                col.defaultValue.map { "Default: \($0)" } ?? (col.isNullable ? "NULL" : "Required"),
+                                text: Binding(
+                                    get: { inputs[col.name] ?? "" },
+                                    set: { inputs[col.name] = $0 }
+                                )
+                            )
+                            .textFieldStyle(.roundedBorder)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            HStack {
+                Text("Leave blank to omit column (uses DEFAULT / AUTOINCREMENT).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Stage Insert") {
+                    var values: [String: CellValue] = [:]
+                    for col in columns {
+                        if let raw = inputs[col.name], !raw.isEmpty {
+                            values[col.name] = CellValue.fromUserInput(raw, hintType: col.declaredType)
+                        }
+                    }
+                    onStageInsert(values)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding()
+        .frame(width: 520, height: 420)
+    }
+}

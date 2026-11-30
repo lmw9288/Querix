@@ -1,0 +1,230 @@
+import SwiftUI
+import AppKit
+import TableForgeCore
+
+struct ConnectionSheet: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+
+    let existingProfile: ConnectionProfile?
+
+    @State private var name: String = ""
+    @State private var kind: DatabaseKind = .sqlite
+    @State private var environment: ConnectionEnvironment = .development
+    @State private var isReadOnly: Bool = false
+    @State private var filePath: String = ""
+    @State private var host: String = "localhost"
+    @State private var port: String = "5432"
+    @State private var databaseName: String = ""
+    @State private var username: String = ""
+    @State private var password: String = ""
+    @State private var useSSL: Bool = false
+    @State private var groupName: String = ""
+
+    @State private var testResultMessage: String?
+    @State private var testSucceeded: Bool = false
+    @State private var isTesting: Bool = false
+
+    init(existingProfile: ConnectionProfile? = nil) {
+        self.existingProfile = existingProfile
+        if let p = existingProfile {
+            _name = State(initialValue: p.name)
+            _kind = State(initialValue: p.kind)
+            _environment = State(initialValue: p.environment)
+            _isReadOnly = State(initialValue: p.isReadOnly)
+            _filePath = State(initialValue: p.filePath ?? "")
+            _host = State(initialValue: p.host ?? "localhost")
+            _port = State(initialValue: p.port.map(String.init) ?? "")
+            _databaseName = State(initialValue: p.databaseName ?? "")
+            _username = State(initialValue: p.username ?? "")
+            _useSSL = State(initialValue: p.useSSL)
+            _groupName = State(initialValue: p.groupName ?? "")
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(existingProfile == nil ? "New Connection" : "Edit Connection")
+                    .font(.headline)
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding()
+
+            Divider()
+
+            Form {
+                Section("General") {
+                    TextField("Connection Name", text: $name, prompt: Text("Local SQLite"))
+                    Picker("Database Type", selection: $kind) {
+                        ForEach(DatabaseKind.allCases) { dbKind in
+                            Text(dbKind == .sqlite ? dbKind.displayName : "\(dbKind.displayName) (Milestone 3)")
+                                .tag(dbKind)
+                        }
+                    }
+                    .onChange(of: kind) { _, newValue in
+                        if let defaultPort = newValue.defaultPort {
+                            port = String(defaultPort)
+                        }
+                        testResultMessage = nil
+                    }
+
+                    Picker("Environment", selection: $environment) {
+                        ForEach(ConnectionEnvironment.allCases, id: \.self) { env in
+                            Text(env.displayName).tag(env)
+                        }
+                    }
+
+                    Toggle("Read-Only Mode (Blocks INSERT/UPDATE/DELETE/DDL)", isOn: $isReadOnly)
+                    TextField("Group (Optional)", text: $groupName, prompt: Text("Work / Local"))
+                }
+
+                if kind.isFileBased {
+                    Section("SQLite File") {
+                        HStack {
+                            TextField("File Path", text: $filePath, prompt: Text("/path/to/database.sqlite"))
+                            Button("Open...") { pickExistingSQLiteFile() }
+                            Button("New...") { pickNewSQLiteFile() }
+                        }
+                    }
+                } else {
+                    Section("Server Configuration") {
+                        TextField("Host", text: $host)
+                        TextField("Port", text: $port)
+                        TextField("Database", text: $databaseName)
+                        TextField("Username", text: $username)
+                        SecureField("Password (Saved in Keychain)", text: $password)
+                        Toggle("Use SSL/TLS", isOn: $useSSL)
+                        Text("PostgreSQL and MySQL network drivers will be enabled in Milestone 3.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let testResultMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: testSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(testSucceeded ? .green : .red)
+                        Text(testResultMessage)
+                            .font(.callout)
+                            .foregroundStyle(testSucceeded ? Color.primary : Color.red)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+
+            HStack {
+                Button {
+                    Task { await runTest() }
+                } label: {
+                    if isTesting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("Test Connection")
+                    }
+                }
+                .disabled(isTesting || !canSubmit)
+
+                Spacer()
+
+                Button("Save") {
+                    Task {
+                        let profile = buildProfile()
+                        await appState.saveProfile(profile, password: password.isEmpty ? nil : password)
+                        dismiss()
+                    }
+                }
+                .disabled(!canSubmit)
+
+                Button("Save & Connect") {
+                    Task {
+                        let profile = buildProfile()
+                        await appState.saveProfile(profile, password: password.isEmpty ? nil : password)
+                        dismiss()
+                        await appState.connect(to: profile)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canSubmit || !kind.isFileBased)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+        .frame(width: 540, height: 540)
+    }
+
+    private var canSubmit: Bool {
+        if kind.isFileBased {
+            return !filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func buildProfile() -> ConnectionProfile {
+        let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (kind.isFileBased ? URL(fileURLWithPath: filePath).lastPathComponent : host)
+            : name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return ConnectionProfile(
+            id: existingProfile?.id ?? UUID(),
+            name: resolvedName,
+            kind: kind,
+            environment: environment,
+            isReadOnly: isReadOnly,
+            filePath: kind.isFileBased ? filePath.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            host: kind.isFileBased ? nil : host,
+            port: Int(port),
+            databaseName: databaseName.isEmpty ? nil : databaseName,
+            username: username.isEmpty ? nil : username,
+            useSSL: useSSL,
+            groupName: groupName.isEmpty ? nil : groupName,
+            createdAt: existingProfile?.createdAt ?? Date(),
+            updatedAt: Date()
+        )
+    }
+
+    private func runTest() async {
+        isTesting = true
+        defer { isTesting = false }
+        let profile = buildProfile()
+        let result = await appState.testConnection(profile: profile, password: password.isEmpty ? nil : password)
+        switch result {
+        case .success:
+            testSucceeded = true
+            testResultMessage = "Connection succeeded."
+        case .failure(let error):
+            testSucceeded = false
+            testResultMessage = error.localizedDescription
+        }
+    }
+
+    private func pickExistingSQLiteFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Select an existing SQLite database file"
+        if panel.runModal() == .OK, let url = panel.url {
+            filePath = url.path
+            if name.isEmpty {
+                name = url.deletingPathExtension().lastPathComponent
+            }
+        }
+    }
+
+    private func pickNewSQLiteFile() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "database.sqlite"
+        panel.message = "Choose where to create a new SQLite database"
+        if panel.runModal() == .OK, let url = panel.url {
+            filePath = url.path
+            if name.isEmpty {
+                name = url.deletingPathExtension().lastPathComponent
+            }
+        }
+    }
+}

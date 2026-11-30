@@ -1,0 +1,253 @@
+import SwiftUI
+import TableForgeCore
+
+struct WorkspaceView: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        @Bindable var state = appState
+
+        NavigationSplitView {
+            SchemaSidebarView()
+        } detail: {
+            VStack(spacing: 0) {
+                if let profile = appState.activeProfile, profile.environment == .production {
+                    HStack(spacing: 8) {
+                        Image(systemName: "shield.lefthalf.filled")
+                        Text("PRODUCTION ENVIRONMENT — \(profile.name)")
+                            .font(.caption.weight(.bold))
+                        Spacer()
+                        Text(profile.isReadOnly ? "Read-Only Locked" : "Read-Write Active")
+                            .font(.caption)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.red.opacity(0.16))
+                    .foregroundStyle(.red)
+                    Divider()
+                }
+
+                if let errorMessage = appState.errorMessage {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(errorMessage)
+                            .font(.callout)
+                        Spacer()
+                        Button("Dismiss") {
+                            appState.errorMessage = nil
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.red.opacity(0.08))
+                    Divider()
+                }
+
+                if appState.activeConnection == nil {
+                    welcomeView
+                } else {
+                    tabBar
+                    Divider()
+                    activeTabContent
+                }
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                Button {
+                    appState.editingProfile = nil
+                    appState.showConnectionSheet = true
+                } label: {
+                    Label("New Connection", systemImage: "plus.circle")
+                }
+                .help("New Connection")
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                if let profile = appState.activeProfile {
+                    Button {
+                        Task { await appState.toggleReadOnlyForActiveConnection() }
+                    } label: {
+                        Label(
+                            profile.isReadOnly ? "Read-Only" : "Read-Write",
+                            systemImage: profile.isReadOnly ? "lock.fill" : "lock.open"
+                        )
+                    }
+                    .tint(profile.isReadOnly ? .orange : .secondary)
+                    .help("Toggle Read-Only Lock")
+
+                    Button {
+                        appState.openNewSQLConsole()
+                    } label: {
+                        Label("New SQL Tab", systemImage: "terminal")
+                    }
+                    .keyboardShortcut("t", modifiers: .command)
+
+                    Button {
+                        Task { await appState.disconnect() }
+                    } label: {
+                        Label("Disconnect", systemImage: "eject")
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $state.showConnectionSheet) {
+            ConnectionSheet(existingProfile: appState.editingProfile)
+        }
+        .alert(
+            "Confirm Dangerous SQL",
+            isPresented: Binding(
+                get: { appState.dangerPrompt != nil },
+                set: { if !$0 { appState.dangerPrompt = nil } }
+            ),
+            presenting: appState.dangerPrompt
+        ) { prompt in
+            Button("Cancel", role: .cancel) {
+                appState.dangerPrompt = nil
+            }
+            Button("Execute Anyway", role: .destructive) {
+                let action = prompt.onConfirm
+                appState.dangerPrompt = nil
+                action()
+            }
+        } message: { prompt in
+            Text(prompt.warning)
+        }
+    }
+
+    private var tabBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(appState.tabs) { tab in
+                    let isSelected = appState.selectedTabID == tab.id
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.iconName)
+                            .font(.caption)
+                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                        Text(tab.title)
+                            .font(.callout)
+                            .lineLimit(1)
+                        Button {
+                            appState.closeTab(tab.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        appState.selectedTabID = tab.id
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private var activeTabContent: some View {
+        if let selectedID = appState.selectedTabID,
+           let tab = appState.tabs.first(where: { $0.id == selectedID }) {
+            switch tab {
+            case .tableData(_, let tableName):
+                TableDataView(tableName: tableName)
+                    .id(tab.id)
+            case .tableStructure(_, let tableName):
+                TableStructureView(tableName: tableName)
+                    .id(tab.id)
+            case .sqlConsole(let id, _):
+                SQLConsoleView(consoleID: id)
+                    .id(tab.id)
+            }
+        } else {
+            ContentUnavailableView {
+                Label("Select a Table or Open a Query Console", systemImage: "cylinder.split.1x2")
+            } actions: {
+                Button("New SQL Console") {
+                    appState.openNewSQLConsole()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    private var welcomeView: some View {
+        VStack(spacing: 20) {
+            Spacer()
+            Image(systemName: "cylinder.split.1x2.fill")
+                .font(.system(size: 52))
+                .foregroundStyle(.tint)
+
+            VStack(spacing: 6) {
+                Text("TableForge")
+                    .font(.largeTitle.weight(.bold))
+                Text("Fast, native database workspace for macOS")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    appState.editingProfile = nil
+                    appState.showConnectionSheet = true
+                } label: {
+                    Label("New Connection", systemImage: "plus")
+                        .frame(minWidth: 140)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Button {
+                    Task { await appState.createAndConnectSampleDatabase() }
+                } label: {
+                    Label("Open Sample Database", systemImage: "sparkles")
+                        .frame(minWidth: 160)
+                }
+                .controlSize(.large)
+            }
+
+            if !appState.profiles.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Saved Connections")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(appState.profiles) { profile in
+                        Button {
+                            Task { await appState.connect(to: profile) }
+                        } label: {
+                            HStack {
+                                EnvironmentBadge(environment: profile.environment)
+                                Text(profile.name).fontWeight(.medium)
+                                Spacer()
+                                Text(profile.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color(nsColor: .controlBackgroundColor))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .frame(maxWidth: 460)
+                .padding(.top, 8)
+            }
+            Spacer()
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}

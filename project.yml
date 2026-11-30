@@ -1,0 +1,37 @@
+name: TableForge
+options:
+  bundleIdPrefix: com.tableforge
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+
+packages:
+  TableForgeKit:
+    path: Packages/TableForgeKit
+
+targets:
+  TableForge:
+    type: application
+    platform: macOS
+    sources:
+      - path: TableForgeApp
+    dependencies:
+      - package: TableForgeKit
+        product: TableForgeCore
+      - package: TableForgeKit
+        product: DriverSQLite
+      - package: TableForgeKit
+        product: SecurityStore
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.tableforge.app
+        PRODUCT_NAME: TableForge
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: TableForge
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ENABLE_HARDENED_RUNTIME: NO

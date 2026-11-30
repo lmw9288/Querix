@@ -1,0 +1,341 @@
+import SwiftUI
+import AppKit
+import TableForgeCore
+
+struct SQLConsoleView: View {
+    @Environment(AppState.self) private var appState
+    let consoleID: UUID
+
+    @State private var sqlText: String = """
+    -- Press Cmd+Enter to execute query
+    SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;
+    """
+    @State private var selectedText: String = ""
+    @State private var results: [QueryResult] = []
+    @State private var selectedResultIndex: Int = 0
+    @State private var isRunning: Bool = false
+    @State private var errorMessage: String?
+    @State private var statusBanner: String?
+    @State private var showHistoryPopover: Bool = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            Divider()
+
+            VSplitView {
+                SQLEditorTextView(
+                    text: $sqlText,
+                    selectedText: $selectedText,
+                    autocompleteIdentifiers: appState.allKnownIdentifiers,
+                    onRunShortcut: {
+                        triggerRun(selectionOnly: !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                )
+                .frame(minHeight: 150)
+
+                resultsPane
+                    .frame(minHeight: 180)
+            }
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 10) {
+            if isRunning {
+                Button {
+                    Task {
+                        await appState.activeConnection?.cancelCurrentQuery()
+                    }
+                } label: {
+                    Label("Cancel", systemImage: "stop.fill")
+                }
+                .tint(.red)
+            } else {
+                Button {
+                    triggerRun(selectionOnly: false)
+                } label: {
+                    Label("Run All (⌘↩)", systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                if !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        triggerRun(selectionOnly: true)
+                    } label: {
+                        Label("Run Selection", systemImage: "play")
+                    }
+                }
+            }
+
+            Divider().frame(height: 18)
+
+            Button {
+                showHistoryPopover.toggle()
+            } label: {
+                Label("History", systemImage: "clock.arrow.circlepath")
+            }
+            .popover(isPresented: $showHistoryPopover, arrowEdge: .bottom) {
+                historyListPopover
+            }
+
+            Button {
+                sqlText = ""
+                results = []
+                errorMessage = nil
+                statusBanner = nil
+            } label: {
+                Label("Clear", systemImage: "trash")
+            }
+
+            Spacer()
+
+            if results.indices.contains(selectedResultIndex) {
+                Menu {
+                    ForEach(ExportFormat.allCases, id: \.self) { fmt in
+                        Button("Export Result as \(fmt.rawValue)...") {
+                            exportActiveResult(format: fmt)
+                        }
+                    }
+                } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var resultsPane: some View {
+        VStack(spacing: 0) {
+            if let errorMessage {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "xmark.octagon.fill")
+                        .foregroundStyle(.red)
+                    Text(errorMessage)
+                        .font(.system(.callout, design: .monospaced))
+                        .textSelection(.enabled)
+                    Spacer()
+                }
+                .padding(12)
+                .background(Color.red.opacity(0.08))
+                Divider()
+            }
+
+            if results.count > 1 {
+                HStack(spacing: 6) {
+                    Text("Results:")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(results.indices, id: \.self) { idx in
+                        Button("Set \(idx + 1) (\(results[idx].rows.count) rows)") {
+                            selectedResultIndex = idx
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(selectedResultIndex == idx ? .accentColor : .secondary)
+                        .controlSize(.small)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                Divider()
+            }
+
+            if results.indices.contains(selectedResultIndex) {
+                let activeResult = results[selectedResultIndex]
+                if activeResult.columns.isEmpty {
+                    VStack(spacing: 8) {
+                        Spacer()
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.green)
+                        Text("Statement executed successfully. Affected rows: \(activeResult.affectedRows)")
+                            .font(.callout)
+                        Text(String(format: "%.2f ms", activeResult.executionTimeMs))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    FastDataGridView(
+                        result: activeResult,
+                        pendingChanges: nil,
+                        sortOrder: nil,
+                        isEditable: false,
+                        onSortColumn: nil,
+                        onEditCell: nil,
+                        onToggleDeleteRow: nil
+                    )
+                }
+            } else if isRunning {
+                Spacer()
+                ProgressView("Executing query...")
+                Spacer()
+            } else {
+                Spacer()
+                Text("Run a query to inspect results.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+
+            Divider()
+
+            HStack {
+                if let statusBanner {
+                    Text(statusBanner)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Ready")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if results.indices.contains(selectedResultIndex) {
+                    let res = results[selectedResultIndex]
+                    Text("\(res.rows.count) row(s) • \(String(format: "%.1f ms", res.executionTimeMs))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+        }
+    }
+
+    private var historyListPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Recent Query History")
+                .font(.headline)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+            Divider()
+            if appState.history.isEmpty {
+                Text("No query history yet.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding()
+            } else {
+                List(appState.history.prefix(30)) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Image(systemName: item.succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                .foregroundStyle(item.succeeded ? .green : .red)
+                                .font(.caption)
+                            Text(String(format: "%.1f ms", item.durationMs))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(item.executedAt, style: .time)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(item.sql)
+                            .font(.system(.caption, design: .monospaced))
+                            .lineLimit(2)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        sqlText = item.sql
+                        showHistoryPopover = false
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .frame(width: 420, height: 340)
+    }
+
+    private func triggerRun(selectionOnly: Bool) {
+        let source = selectionOnly ? selectedText : sqlText
+        let statements = SQLStatementSplitter.split(source)
+        guard !statements.isEmpty else { return }
+
+        let risk = SQLSafetyAnalyzer.highestRisk(in: statements)
+        if risk.requiresConfirmation, let warning = risk.warningMessage {
+            appState.dangerPrompt = PendingDangerPrompt(
+                statements: statements,
+                warning: warning
+            ) {
+                Task { await executeStatements(statements) }
+            }
+        } else {
+            Task { await executeStatements(statements) }
+        }
+    }
+
+    private func executeStatements(_ statements: [String]) async {
+        guard let conn = appState.activeConnection else {
+            errorMessage = "No active database connection."
+            return
+        }
+
+        isRunning = true
+        errorMessage = nil
+        statusBanner = "Executing \(statements.count) statement(s)..."
+        defer { isRunning = false }
+
+        var collected: [QueryResult] = []
+        var totalMs: Double = 0
+        var didMutateSchema = false
+
+        for stmt in statements {
+            do {
+                let res = try await conn.execute(sql: stmt)
+                collected.append(res)
+                totalMs += res.executionTimeMs
+                await appState.recordHistory(
+                    sql: stmt,
+                    durationMs: res.executionTimeMs,
+                    succeeded: true,
+                    errorMessage: nil,
+                    rowCount: res.rows.count
+                )
+                let upper = stmt.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if upper.hasPrefix("CREATE ") || upper.hasPrefix("DROP ") || upper.hasPrefix("ALTER ") {
+                    didMutateSchema = true
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+                statusBanner = "Stopped due to error"
+                await appState.recordHistory(
+                    sql: stmt,
+                    durationMs: 0,
+                    succeeded: false,
+                    errorMessage: error.localizedDescription,
+                    rowCount: nil
+                )
+                break
+            }
+        }
+
+        results = collected
+        selectedResultIndex = max(0, collected.count - 1)
+        if errorMessage == nil {
+            statusBanner = String(format: "Executed %d statement(s) in %.1f ms", collected.count, totalMs)
+        }
+        if didMutateSchema {
+            await appState.refreshSchema()
+        }
+    }
+
+    private func exportActiveResult(format: ExportFormat) {
+        guard results.indices.contains(selectedResultIndex) else { return }
+        let res = results[selectedResultIndex]
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "query_result.\(format.fileExtension)"
+        if panel.runModal() == .OK, let url = panel.url {
+            let content = ResultExporter.export(
+                result: res,
+                format: format,
+                tableName: "query_result",
+                dialect: appState.activeConnection?.dialect
+            )
+            try? content.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+}

@@ -1,0 +1,393 @@
+import Foundation
+
+public enum DatabaseKind: String, Codable, CaseIterable, Sendable, Hashable, Identifiable {
+    case sqlite
+    case postgresql
+    case mysql
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .sqlite: return "SQLite"
+        case .postgresql: return "PostgreSQL"
+        case .mysql: return "MySQL"
+        }
+    }
+
+    public var defaultPort: Int? {
+        switch self {
+        case .sqlite: return nil
+        case .postgresql: return 5432
+        case .mysql: return 3306
+        }
+    }
+
+    public var isFileBased: Bool {
+        self == .sqlite
+    }
+}
+
+public enum ConnectionEnvironment: String, Codable, CaseIterable, Sendable, Hashable {
+    case development
+    case staging
+    case production
+
+    public var displayName: String {
+        switch self {
+        case .development: return "Development"
+        case .staging: return "Staging"
+        case .production: return "Production"
+        }
+    }
+
+    public var shortTag: String {
+        switch self {
+        case .development: return "DEV"
+        case .staging: return "STG"
+        case .production: return "PROD"
+        }
+    }
+}
+
+public struct ConnectionProfile: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var name: String
+    public var kind: DatabaseKind
+    public var environment: ConnectionEnvironment
+    public var isReadOnly: Bool
+    public var filePath: String?
+    public var host: String?
+    public var port: Int?
+    public var databaseName: String?
+    public var username: String?
+    public var useSSL: Bool
+    public var groupName: String?
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        kind: DatabaseKind,
+        environment: ConnectionEnvironment = .development,
+        isReadOnly: Bool = false,
+        filePath: String? = nil,
+        host: String? = nil,
+        port: Int? = nil,
+        databaseName: String? = nil,
+        username: String? = nil,
+        useSSL: Bool = false,
+        groupName: String? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.environment = environment
+        self.isReadOnly = isReadOnly
+        self.filePath = filePath
+        self.host = host
+        self.port = port ?? kind.defaultPort
+        self.databaseName = databaseName
+        self.username = username
+        self.useSSL = useSSL
+        self.groupName = groupName
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public var subtitle: String {
+        if kind.isFileBased {
+            return filePath ?? ":memory:"
+        }
+        let targetHost = host ?? "localhost"
+        let targetPort = port ?? kind.defaultPort ?? 0
+        let db = databaseName.map { "/\($0)" } ?? ""
+        return "\(targetHost):\(targetPort)\(db)"
+    }
+}
+
+public enum CellValue: Sendable, Hashable, Codable {
+    case null
+    case integer(Int64)
+    case real(Double)
+    case text(String)
+    case boolean(Bool)
+    case blob(Data)
+
+    public var isNull: Bool {
+        if case .null = self { return true }
+        return false
+    }
+
+    public var displayText: String {
+        switch self {
+        case .null:
+            return "NULL"
+        case .integer(let value):
+            return String(value)
+        case .real(let value):
+            return String(value)
+        case .text(let value):
+            return value
+        case .boolean(let value):
+            return value ? "true" : "false"
+        case .blob(let data):
+            return "<BLOB \(data.count) bytes>"
+        }
+    }
+
+    public var editableString: String {
+        switch self {
+        case .null:
+            return ""
+        case .integer(let value):
+            return String(value)
+        case .real(let value):
+            return String(value)
+        case .text(let value):
+            return value
+        case .boolean(let value):
+            return value ? "true" : "false"
+        case .blob(let data):
+            return data.base64EncodedString()
+        }
+    }
+
+    /// Parses user input from an inline editor back into a typed CellValue, preserving column affinity when appropriate.
+    public static func fromUserInput(_ input: String, hintType: String?) -> CellValue {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.uppercased() == "NULL" {
+            return .null
+        }
+        let normalizedHint = (hintType ?? "").uppercased()
+        if normalizedHint.contains("INT"), let intVal = Int64(trimmed) {
+            return .integer(intVal)
+        }
+        if (normalizedHint.contains("REAL") || normalizedHint.contains("FLOAT") || normalizedHint.contains("DOUBLE") || normalizedHint.contains("NUMERIC") || normalizedHint.contains("DECIMAL")),
+           let doubleVal = Double(trimmed) {
+            return .real(doubleVal)
+        }
+        if normalizedHint.contains("BOOL") {
+            let lower = trimmed.lowercased()
+            if lower == "true" || lower == "1" { return .boolean(true) }
+            if lower == "false" || lower == "0" { return .boolean(false) }
+        }
+        return .text(input)
+    }
+}
+
+public struct ColumnMetadata: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { name }
+    public var name: String
+    public var declaredType: String
+    public var isNullable: Bool
+    public var isPrimaryKey: Bool
+    public var defaultValue: String?
+
+    public init(
+        name: String,
+        declaredType: String = "",
+        isNullable: Bool = true,
+        isPrimaryKey: Bool = false,
+        defaultValue: String? = nil
+    ) {
+        self.name = name
+        self.declaredType = declaredType
+        self.isNullable = isNullable
+        self.isPrimaryKey = isPrimaryKey
+        self.defaultValue = defaultValue
+    }
+}
+
+public struct IndexMetadata: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { name }
+    public var name: String
+    public var isUnique: Bool
+    public var columns: [String]
+    public var ddl: String?
+
+    public init(name: String, isUnique: Bool, columns: [String], ddl: String? = nil) {
+        self.name = name
+        self.isUnique = isUnique
+        self.columns = columns
+        self.ddl = ddl
+    }
+}
+
+public struct ForeignKeyMetadata: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { "\(fromColumn)->\(toTable).\(toColumn)" }
+    public var fromColumn: String
+    public var toTable: String
+    public var toColumn: String
+    public var onUpdate: String
+    public var onDelete: String
+
+    public init(fromColumn: String, toTable: String, toColumn: String, onUpdate: String, onDelete: String) {
+        self.fromColumn = fromColumn
+        self.toTable = toTable
+        self.toColumn = toColumn
+        self.onUpdate = onUpdate
+        self.onDelete = onDelete
+    }
+}
+
+public enum TableObjectKind: String, Sendable, Hashable, Codable {
+    case table
+    case view
+    case index
+}
+
+public struct DatabaseObjectSummary: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { "\(schema ?? "main").\(kind.rawValue).\(name)" }
+    public var schema: String?
+    public var name: String
+    public var kind: TableObjectKind
+    public var rowCountEstimate: Int64?
+
+    public init(schema: String? = nil, name: String, kind: TableObjectKind, rowCountEstimate: Int64? = nil) {
+        self.schema = schema
+        self.name = name
+        self.kind = kind
+        self.rowCountEstimate = rowCountEstimate
+    }
+}
+
+public struct TableStructure: Sendable, Hashable, Codable {
+    public var schema: String?
+    public var name: String
+    public var columns: [ColumnMetadata]
+    public var indexes: [IndexMetadata]
+    public var foreignKeys: [ForeignKeyMetadata]
+    public var ddl: String?
+
+    public init(
+        schema: String? = nil,
+        name: String,
+        columns: [ColumnMetadata],
+        indexes: [IndexMetadata] = [],
+        foreignKeys: [ForeignKeyMetadata] = [],
+        ddl: String? = nil
+    ) {
+        self.schema = schema
+        self.name = name
+        self.columns = columns
+        self.indexes = indexes
+        self.foreignKeys = foreignKeys
+        self.ddl = ddl
+    }
+}
+
+public struct TableSortOrder: Sendable, Hashable, Codable {
+    public var column: String
+    public var ascending: Bool
+
+    public init(column: String, ascending: Bool = true) {
+        self.column = column
+        self.ascending = ascending
+    }
+}
+
+public enum FilterOperator: String, CaseIterable, Sendable, Hashable, Codable {
+    case equals = "="
+    case notEquals = "!="
+    case contains = "CONTAINS"
+    case greaterThan = ">"
+    case lessThan = "<"
+    case isNull = "IS NULL"
+    case isNotNull = "IS NOT NULL"
+
+    public var requiresValue: Bool {
+        self != .isNull && self != .isNotNull
+    }
+}
+
+public struct TableFilter: Sendable, Hashable, Codable {
+    public var column: String
+    public var op: FilterOperator
+    public var value: String
+
+    public init(column: String, op: FilterOperator, value: String = "") {
+        self.column = column
+        self.op = op
+        self.value = value
+    }
+}
+
+public struct PageRequest: Sendable, Hashable, Codable {
+    public var offset: Int
+    public var limit: Int
+
+    public init(offset: Int = 0, limit: Int = 500) {
+        self.offset = max(0, offset)
+        self.limit = max(1, min(limit, 10_000))
+    }
+}
+
+public struct QueryResult: Sendable, Hashable {
+    public var columns: [ColumnMetadata]
+    public var rows: [[CellValue]]
+    public var totalRowCount: Int64?
+    public var affectedRows: Int
+    public var executionTimeMs: Double
+    public var executedSQL: String
+    public var sourceTable: String?
+    public var primaryKeyColumns: [String]
+
+    public var isEditable: Bool {
+        sourceTable != nil && !primaryKeyColumns.isEmpty
+    }
+
+    public init(
+        columns: [ColumnMetadata],
+        rows: [[CellValue]],
+        totalRowCount: Int64? = nil,
+        affectedRows: Int = 0,
+        executionTimeMs: Double = 0,
+        executedSQL: String = "",
+        sourceTable: String? = nil,
+        primaryKeyColumns: [String] = []
+    ) {
+        self.columns = columns
+        self.rows = rows
+        self.totalRowCount = totalRowCount
+        self.affectedRows = affectedRows
+        self.executionTimeMs = executionTimeMs
+        self.executedSQL = executedSQL
+        self.sourceTable = sourceTable
+        self.primaryKeyColumns = primaryKeyColumns
+    }
+}
+
+public struct QueryHistoryItem: Identifiable, Codable, Sendable, Hashable {
+    public var id: UUID
+    public var connectionID: UUID
+    public var sql: String
+    public var executedAt: Date
+    public var durationMs: Double
+    public var succeeded: Bool
+    public var errorMessage: String?
+    public var rowCount: Int?
+
+    public init(
+        id: UUID = UUID(),
+        connectionID: UUID,
+        sql: String,
+        executedAt: Date = Date(),
+        durationMs: Double,
+        succeeded: Bool,
+        errorMessage: String? = nil,
+        rowCount: Int? = nil
+    ) {
+        self.id = id
+        self.connectionID = connectionID
+        self.sql = sql
+        self.executedAt = executedAt
+        self.durationMs = durationMs
+        self.succeeded = succeeded
+        self.errorMessage = errorMessage
+        self.rowCount = rowCount
+    }
+}
