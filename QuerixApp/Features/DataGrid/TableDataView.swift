@@ -15,7 +15,7 @@ struct TableDataView: View {
     @State private var pendingChanges: PendingChangeSet
     @State private var sortOrders: [TableSortOrder] = []
     @State private var pageIndex: Int = 0
-    @State private var pageSize: Int = 200
+    @State private var pageSize: Int = 20
     @State private var exactTotalCount: Int64?
     @State private var isCountingExact: Bool = false
     @State private var hasRestoredTabState: Bool = false
@@ -828,10 +828,9 @@ struct TableDataView: View {
             Spacer()
 
             Picker(appState.t("每页条数", "Page Size"), selection: $pageSize) {
-                Text(appState.t("100 / 页", "100 / page")).tag(100)
-                Text(appState.t("200 / 页", "200 / page")).tag(200)
-                Text(appState.t("500 / 页", "500 / page")).tag(500)
-                Text(appState.t("1000 / 页", "1000 / page")).tag(1000)
+                ForEach([20, 50, 100, 200, 500, 1000], id: \.self) { size in
+                    Text(appState.t("\(size) / 页", "\(size) / page")).tag(size)
+                }
             }
             .labelsHidden()
             .frame(width: 110)

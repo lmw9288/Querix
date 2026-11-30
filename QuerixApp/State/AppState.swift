@@ -151,7 +151,7 @@ struct SQLConsoleSession {
 
 struct TableDataViewState {
     var pageIndex: Int = 0
-    var pageSize: Int = 200
+    var pageSize: Int = 20
     var sortOrder: TableSortOrder?
     var sortOrders: [TableSortOrder] = []
     var filterColumn: String = ""
