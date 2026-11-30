@@ -6,10 +6,8 @@ struct SQLConsoleView: View {
     @Environment(AppState.self) private var appState
     let consoleID: UUID
 
-    @State private var sqlText: String = """
-    -- Press Cmd+Enter to execute query
-    SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;
-    """
+    @State private var sqlText: String = ""
+    @State private var hasInitializedStarterSQL: Bool = false
     @State private var selectedText: String = ""
     @State private var results: [QueryResult] = []
     @State private var selectedResultIndex: Int = 0
@@ -54,6 +52,35 @@ struct SQLConsoleView: View {
                     )
                 }
             }
+        }
+        .onAppear {
+            if !hasInitializedStarterSQL {
+                hasInitializedStarterSQL = true
+                sqlText = starterSQL(for: appState.activeProfile?.kind ?? .sqlite)
+            }
+        }
+    }
+
+    private func starterSQL(for kind: DatabaseKind) -> String {
+        switch kind {
+        case .sqlite:
+            return """
+            -- Press Cmd+Enter to execute query
+            SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;
+            """
+        case .mysql:
+            return """
+            -- Press Cmd+Enter to execute query
+            SHOW TABLES;
+            """
+        case .postgresql:
+            return """
+            -- Press Cmd+Enter to execute query
+            SELECT table_schema, table_name, table_type
+            FROM information_schema.tables
+            WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+            ORDER BY table_name;
+            """
         }
     }
 

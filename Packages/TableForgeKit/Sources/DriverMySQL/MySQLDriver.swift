@@ -51,24 +51,19 @@ public struct MySQLDriver: DatabaseDriver, Sendable {
         }
 
         do {
-            let address = try SocketAddress.makeAddressResolvingHost(connectHost, port: connectPort)
-            let tlsConfig: TLSConfiguration? = profile.useSSL ? .makeClientConfiguration() : nil
-            let logger = Logger(label: "com.tableforge.mysql")
-            let eventLoop = MultiThreadedEventLoopGroup.singleton.any()
-
-            let conn = try await MySQLConnection.connect(
-                to: address,
-                username: username,
-                database: profile.databaseName ?? "",
-                password: password,
-                tlsConfiguration: tlsConfig,
-                serverHostname: profile.useSSL ? host : nil,
-                logger: logger,
-                on: eventLoop
-            ).get()
-
+            let conn = try await Self.openRawConnection(
+                connectHost: connectHost,
+                connectPort: connectPort,
+                tlsServerHostname: host,
+                profile: profile,
+                password: password
+            )
             return MySQLDriverConnection(
                 profile: profile,
+                password: password,
+                connectHost: connectHost,
+                connectPort: connectPort,
+                tlsServerHostname: host,
                 connection: conn,
                 tunnel: tunnel
             )
@@ -79,22 +74,60 @@ public struct MySQLDriver: DatabaseDriver, Sendable {
             throw DatabaseError.connectionFailed(error.localizedDescription)
         }
     }
+
+    fileprivate static func openRawConnection(
+        connectHost: String,
+        connectPort: Int,
+        tlsServerHostname: String,
+        profile: ConnectionProfile,
+        password: String?
+    ) async throws -> MySQLConnection {
+        let address = try SocketAddress.makeAddressResolvingHost(connectHost, port: connectPort)
+        let tlsConfig: TLSConfiguration? = profile.useSSL ? .makeClientConfiguration() : nil
+        let logger = Logger(label: "com.tableforge.mysql")
+        let eventLoop = MultiThreadedEventLoopGroup.singleton.any()
+        let username = (profile.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return try await MySQLConnection.connect(
+            to: address,
+            username: username,
+            database: profile.databaseName ?? "",
+            password: password,
+            tlsConfiguration: tlsConfig,
+            serverHostname: profile.useSSL ? tlsServerHostname : nil,
+            logger: logger,
+            on: eventLoop
+        ).get()
+    }
 }
 
 public actor MySQLDriverConnection: DatabaseConnection {
     public let profile: ConnectionProfile
     public let dialect: any SQLDialect = MySQLDialect()
 
+    private let password: String?
+    private let connectHost: String
+    private let connectPort: Int
+    private let tlsServerHostname: String
     private var connection: MySQLConnection?
     private var tunnel: SSHTunnel?
+    private var isExplicitlyClosed = false
     private var activeQueryTask: Task<QueryResult, Error>?
 
     init(
         profile: ConnectionProfile,
+        password: String?,
+        connectHost: String,
+        connectPort: Int,
+        tlsServerHostname: String,
         connection: MySQLConnection,
         tunnel: SSHTunnel?
     ) {
         self.profile = profile
+        self.password = password
+        self.connectHost = connectHost
+        self.connectPort = connectPort
+        self.tlsServerHostname = tlsServerHostname
         self.connection = connection
         self.tunnel = tunnel
     }
@@ -194,7 +227,6 @@ public actor MySQLDriverConnection: DatabaseConnection {
         let idxRes = (try? await executeInternal(sql: "SHOW INDEX FROM \(qualified);")) ?? QueryResult(columns: [], rows: [])
         var groupedIndexes: [String: (unique: Bool, cols: [String])] = [:]
         for row in idxRes.rows {
-            // SHOW INDEX columns: Table(0), Non_unique(1), Key_name(2), Seq_in_index(3), Column_name(4)
             guard row.count >= 5 else { continue }
             let keyName = row[2].displayText
             let nonUnique = row[1].displayText == "1"
@@ -306,17 +338,19 @@ public actor MySQLDriverConnection: DatabaseConnection {
             }
         }
 
+        var affected = 0
         if inTransaction {
             _ = try await executeInternal(sql: "START TRANSACTION;")
         }
         do {
             for stmt in statements {
-                _ = try await executeInternal(sql: stmt)
+                let res = try await executeInternal(sql: stmt)
+                affected += res.affectedRows
             }
             if inTransaction {
                 _ = try await executeInternal(sql: "COMMIT;")
             }
-            return statements.count
+            return affected
         } catch {
             if inTransaction {
                 _ = try? await executeInternal(sql: "ROLLBACK;")
@@ -330,6 +364,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
     }
 
     public func close() async {
+        isExplicitlyClosed = true
         activeQueryTask?.cancel()
         activeQueryTask = nil
         if let connection {
@@ -343,18 +378,61 @@ public actor MySQLDriverConnection: DatabaseConnection {
     }
 
     private func executeInternal(sql: String) async throws -> QueryResult {
+        guard !isExplicitlyClosed else {
+            throw DatabaseError.closed
+        }
+
+        do {
+            return try await runOnce(sql: sql)
+        } catch MySQLError.closed {
+            // Reconnect once transparently if the server or idle socket closed.
+            try await reconnect()
+            return try await runOnce(sql: sql)
+        } catch DatabaseError.closed {
+            try await reconnect()
+            return try await runOnce(sql: sql)
+        } catch is CancellationError {
+            throw DatabaseError.cancelled
+        } catch {
+            throw DatabaseError.queryFailed(error.localizedDescription)
+        }
+    }
+
+    private func reconnect() async throws {
+        guard !isExplicitlyClosed else {
+            throw DatabaseError.closed
+        }
+        if let old = connection {
+            try? await old.close().get()
+            connection = nil
+        }
+        connection = try await MySQLDriver.openRawConnection(
+            connectHost: connectHost,
+            connectPort: connectPort,
+            tlsServerHostname: tlsServerHostname,
+            profile: profile,
+            password: password
+        )
+    }
+
+    private func runOnce(sql: String) async throws -> QueryResult {
+        if connection == nil || connection?.isClosed == true {
+            try await reconnect()
+        }
         guard let connection else {
             throw DatabaseError.closed
         }
 
         let task = Task<QueryResult, Error> {
             let start = CFAbsoluteTimeGetCurrent()
-            let mysqlRows = try await connection.simpleQuery(sql).get()
+            let command = SafeMySQLTextQueryCommand(sql: sql)
+            try await connection.send(command, logger: connection.logger).get()
             try Task.checkCancellation()
 
+            let mysqlRows = command.rows
             var columns: [ColumnMetadata] = []
-            if let first = mysqlRows.first {
-                columns = first.columnDefinitions.map { colDef in
+            if !command.columns.isEmpty {
+                columns = command.columns.map { colDef in
                     ColumnMetadata(name: colDef.name, declaredType: String(describing: colDef.columnType))
                 }
             }
@@ -369,7 +447,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
             return QueryResult(
                 columns: columns,
                 rows: rows,
-                affectedRows: 0,
+                affectedRows: Int(command.affectedRows),
                 executionTimeMs: elapsedMs,
                 executedSQL: sql
             )
@@ -377,14 +455,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
 
         activeQueryTask = task
         defer { activeQueryTask = nil }
-
-        do {
-            return try await task.value
-        } catch is CancellationError {
-            throw DatabaseError.cancelled
-        } catch {
-            throw DatabaseError.queryFailed(error.localizedDescription)
-        }
+        return try await task.value
     }
 
     private func decodeCell(
@@ -414,7 +485,6 @@ public actor MySQLDriverConnection: DatabaseConnection {
                 return .real(d)
             }
         case .blob, .tinyBlob, .mediumBlob, .longBlob:
-            // MySQL uses BLOB types for TEXT/LONGTEXT as well; inspect binary flag / charset.
             if column.characterSet == .binary,
                let bytes = buffer.getBytes(at: buffer.readerIndex, length: buffer.readableBytes) {
                 return .blob(Data(bytes))
@@ -430,5 +500,158 @@ public actor MySQLDriverConnection: DatabaseConnection {
             return .blob(Data(bytes))
         }
         return .null
+    }
+}
+
+/// Custom COM_QUERY command that properly handles both CLIENT_DEPRECATE_EOF and legacy EOF packets,
+/// plus MySQL 8.0 collations > 255 in ColumnDefinition41.
+final class SafeMySQLTextQueryCommand: MySQLCommand, @unchecked Sendable {
+    enum State {
+        case ready
+        case columns(remaining: Int, expectingEOF: Bool)
+        case columnsEOF
+        case rows
+        case done
+    }
+
+    let sql: String
+    var state: State = .ready
+    var columns: [MySQLProtocol.ColumnDefinition41] = []
+    var rows: [MySQLRow] = []
+    var affectedRows: UInt64 = 0
+
+    init(sql: String) {
+        self.sql = sql
+    }
+
+    func activate(capabilities: MySQLProtocol.CapabilityFlags) throws -> MySQLCommandState {
+        try MySQLCommandState(
+            response: [.encode(MySQLProtocol.COM_QUERY(query: sql), capabilities: capabilities)]
+        )
+    }
+
+    func handle(packet: inout MySQLPacket, capabilities: MySQLProtocol.CapabilityFlags) throws -> MySQLCommandState {
+        guard !packet.isError else {
+            state = .done
+            let errPacket = try packet.decode(MySQLProtocol.ERR_Packet.self, capabilities: capabilities)
+            let err: Error
+            switch errPacket.errorCode {
+            case .DUP_ENTRY:
+                err = MySQLError.duplicateEntry(errPacket.errorMessage)
+            case .PARSE_ERROR:
+                err = MySQLError.invalidSyntax(errPacket.errorMessage)
+            default:
+                err = MySQLError.server(errPacket)
+            }
+            return MySQLCommandState(done: true, resetSequence: true, error: err)
+        }
+
+        switch state {
+        case .ready:
+            if packet.isOK {
+                if let ok = try? packet.decode(MySQLProtocol.OK_Packet.self, capabilities: capabilities) {
+                    affectedRows = ok.affectedRows
+                }
+                state = .done
+                return MySQLCommandState(done: true, resetSequence: true)
+            }
+            let response = try packet.decode(MySQLProtocol.COM_QUERY_Response.self, capabilities: capabilities)
+            if response.columnCount == 0 {
+                state = .done
+                return MySQLCommandState(done: true, resetSequence: true)
+            }
+            let expectingColumnsEOF = !capabilities.contains(.CLIENT_DEPRECATE_EOF)
+            state = .columns(remaining: Int(response.columnCount), expectingEOF: expectingColumnsEOF)
+            return MySQLCommandState()
+
+        case .columns(let remaining, let expectingEOF):
+            let column = try decodeColumnDefinitionSafely(from: &packet, capabilities: capabilities)
+            columns.append(column)
+            if remaining <= 1 {
+                state = expectingEOF ? .columnsEOF : .rows
+            } else {
+                state = .columns(remaining: remaining - 1, expectingEOF: expectingEOF)
+            }
+            return MySQLCommandState()
+
+        case .columnsEOF:
+            if packet.isEOF {
+                state = .rows
+                return MySQLCommandState()
+            }
+            state = .rows
+            return try handleRowPacket(packet: &packet)
+
+        case .rows:
+            return try handleRowPacket(packet: &packet)
+
+        case .done:
+            throw MySQLError.protocolError
+        }
+    }
+
+    private func handleRowPacket(packet: inout MySQLPacket) throws -> MySQLCommandState {
+        if packet.isEOF {
+            state = .done
+            return MySQLCommandState(done: true, resetSequence: true)
+        }
+        let data = try MySQLProtocol.TextResultSetRow.decode(from: &packet, columnCount: columns.count)
+        rows.append(
+            MySQLRow(
+                format: .text,
+                columnDefinitions: columns,
+                values: data.values
+            )
+        )
+        return MySQLCommandState()
+    }
+
+    private func decodeColumnDefinitionSafely(
+        from packet: inout MySQLPacket,
+        capabilities: MySQLProtocol.CapabilityFlags
+    ) throws -> MySQLProtocol.ColumnDefinition41 {
+        var probe = packet.payload
+        for _ in 0..<6 {
+            _ = probe.skipMySQLLenEncBytes()
+        }
+        if let fixedLen = probe.readMySQLLenEncInteger(), fixedLen == 0x0c {
+            _ = probe.readInteger(endianness: .little, as: UInt8.self)
+            let highByteIndex = probe.readerIndex
+            if let highByte = probe.getInteger(at: highByteIndex, as: UInt8.self), highByte != 0 {
+                var patched = packet
+                patched.payload.setInteger(UInt8(0), at: highByteIndex)
+                return try patched.decode(MySQLProtocol.ColumnDefinition41.self, capabilities: capabilities)
+            }
+        }
+        return try packet.decode(MySQLProtocol.ColumnDefinition41.self, capabilities: capabilities)
+    }
+}
+
+private extension ByteBuffer {
+    mutating func readMySQLLenEncInteger() -> UInt64? {
+        guard let first = readInteger(endianness: .little, as: UInt8.self) else { return nil }
+        switch first {
+        case 0..<0xFB:
+            return UInt64(first)
+        case 0xFC:
+            return readInteger(endianness: .little, as: UInt16.self).map(UInt64.init)
+        case 0xFD:
+            guard let b0 = readInteger(endianness: .little, as: UInt8.self),
+                  let b1 = readInteger(endianness: .little, as: UInt8.self),
+                  let b2 = readInteger(endianness: .little, as: UInt8.self) else { return nil }
+            return UInt64(b0) | (UInt64(b1) << 8) | (UInt64(b2) << 16)
+        case 0xFE:
+            return readInteger(endianness: .little, as: UInt64.self)
+        default:
+            return nil
+        }
+    }
+
+    mutating func skipMySQLLenEncBytes() -> Bool {
+        guard let len = readMySQLLenEncInteger() else { return false }
+        let count = Int(len)
+        guard readableBytes >= count else { return false }
+        moveReaderIndex(forwardBy: count)
+        return true
     }
 }
