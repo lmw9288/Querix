@@ -77,7 +77,11 @@ struct TableDataView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            filterAndActionBar
+            tableActionBar
+            if !columns.isEmpty {
+                Divider()
+                filterBar
+            }
             if !filterSpec.conditions.isEmpty || filterSpec.trimmedRawWhere != nil {
                 Divider()
                 activeFilterChipsBar
@@ -301,181 +305,237 @@ struct TableDataView: View {
         }
     }
 
-    private var filterAndActionBar: some View {
+    private var tableActionBar: some View {
         HStack(spacing: 8) {
-            if !columns.isEmpty {
-                Picker(appState.t("列名", "Column"), selection: $filterColumn) {
-                    ForEach(columns) { col in
-                        Text(col.name).tag(col.name)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "tablecells")
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+                        Text(tableName)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
                     }
-                }
-                .labelsHidden()
-                .frame(width: 130)
+                    .padding(.trailing, 4)
 
-                Picker(appState.t("运算符", "Operator"), selection: $filterOperator) {
-                    ForEach(FilterOperator.allCases, id: \.self) { op in
-                        Text(op.rawValue).tag(op)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 112)
-
-                if filterOperator.requiresValue {
-                    TextField(appState.t("筛选值 (⌘F)...", "Filter value (⌘F)..."), text: $filterValue)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 190)
-                        .focused($isFilterFocused)
-                        .onSubmit {
-                            applySingleQuickFilter()
+                    if (result?.isEditable ?? false) && !appState.isReadOnlyEffective {
+                        Button {
+                            showAddRowSheet = true
+                        } label: {
+                            Label(appState.t("新增行", "Add Row"), systemImage: "plus")
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            appState.mockDataTarget = MockDataTarget(database: database, tableName: tableName)
+                        } label: {
+                            Label(appState.t("Mock", "Mock"), systemImage: "die.face.5")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help(appState.t("批量生成模拟测试数据", "Generate Mock Test Rows"))
+
+                        Divider().frame(height: 14)
+                    }
+
+                    Button {
+                        showColumnManagerPopover.toggle()
+                    } label: {
+                        Label(
+                            hiddenColumns.isEmpty && pinnedColumns.isEmpty
+                                ? appState.t("列", "Cols")
+                                : "\(columns.count - hiddenColumns.count)/\(columns.count)",
+                            systemImage: "tablecolumns"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(columns.isEmpty)
+                    .help(appState.t("列显示与冻结设置", "Column Visibility & Pinning"))
+                    .popover(isPresented: $showColumnManagerPopover, arrowEdge: .bottom) {
+                        columnManagerPopover
+                    }
+
+                    Button {
+                        isTransposeMode.toggle()
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down.square")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(isTransposeMode ? .accentColor : .secondary)
+                    .help(appState.t("行列转置视图（适合宽表）", "Transpose Record View (for wide tables)"))
+
+                    Button {
+                        appState.setMaskingEnabled(!appState.isMaskingEnabled)
+                    } label: {
+                        Image(systemName: appState.isMaskingEnabled ? "eye.slash.fill" : "eye")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(appState.isMaskingEnabled ? .orange : .secondary)
+                    .help(appState.t("切换敏感字段本地脱敏", "Toggle Sensitive Column Masking"))
+
+                    Button {
+                        showCellTransformBar.toggle()
+                    } label: {
+                        Image(systemName: "wand.and.stars")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(showCellTransformBar ? .accentColor : .secondary)
+                    .disabled(result == nil || selectedRowIndex == nil || selectedCellColumn == nil)
+                    .help(appState.t("切换单元格数据转换器", "Toggle Cell Data Converter"))
+
+                    Button {
+                        if let rowIdx = selectedRowIndex, let colName = selectedCellColumn {
+                            openQuickLook(rowIndex: rowIdx, columnName: colName)
+                        }
+                    } label: {
+                        Image(systemName: "viewfinder")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(result == nil || selectedRowIndex == nil || selectedCellColumn == nil)
+                    .help(appState.t("快速预览选中单元格（空格）", "Quick Look Selected Cell (Space)"))
+
+                    Button {
+                        showRowInspector.toggle()
+                    } label: {
+                        Image(systemName: "sidebar.right")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(showRowInspector ? .accentColor : .secondary)
+                    .disabled(result == nil || selectedRowIndex == nil)
+                    .help(appState.t("查看并格式化当前选中行", "Inspect & Pretty-Print Selected Row"))
                 }
+            }
 
-                Button(appState.t("筛选", "Filter")) { applySingleQuickFilter() }
+            Divider().frame(height: 14)
 
+            HStack(spacing: 6) {
                 Button {
-                    addQuickFilterCondition()
+                    appState.openTableStructure(tableName, database: database)
                 } label: {
-                    Image(systemName: "plus.circle")
-                }
-                .buttonStyle(.borderless)
-                .help(appState.t("叠加一条筛选条件", "Add Condition to Multi-Filter"))
-                .disabled(filterColumn.isEmpty || (filterOperator.requiresValue && filterValue.isEmpty))
-
-                Button {
-                    rawWhereDraft = filterSpec.rawWhere
-                    showRawWherePopover.toggle()
-                } label: {
-                    Text("WHERE")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(filterSpec.trimmedRawWhere == nil ? Color.secondary : Color.accentColor)
+                    Label(appState.t("结构", "Structure"), systemImage: "list.bullet.rectangle")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .popover(isPresented: $showRawWherePopover, arrowEdge: .bottom) {
-                    rawWherePopover
-                }
 
-                if !filterSpec.isEmpty || !filterSpec.conditions.isEmpty {
-                    Button(appState.t("清除", "Clear")) { clearFilter() }
-                        .buttonStyle(.borderless)
+                Menu {
+                    Section(appState.t("导出当前页", "Export Current Page")) {
+                        ForEach(ExportFormat.allCases, id: \.self) { fmt in
+                            Button(appState.t("导出当前页为 \(fmt.rawValue)...", "Export Page as \(fmt.rawValue)...")) {
+                                exportResult(format: fmt)
+                            }
+                        }
+                    }
+                    Section(appState.t("导出整张表 (最多 5 万行)", "Export Full Table (up to 50k rows)")) {
+                        ForEach(ExportFormat.allCases, id: \.self) { fmt in
+                            Button(appState.t("导出整表为 \(fmt.rawValue)...", "Export Full Table as \(fmt.rawValue)...")) {
+                                Task { await exportFullTable(format: fmt) }
+                            }
+                        }
+                    }
+                } label: {
+                    if isExportingFull {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label(appState.t("导出", "Export"), systemImage: "square.and.arrow.up")
+                    }
                 }
+                .menuStyle(.borderedButton)
+                .controlSize(.small)
+                .disabled(result == nil || isExportingFull)
+
+                Button {
+                    Task { await loadData() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .keyboardShortcut("r", modifiers: .command)
+                .help(appState.t("刷新数据 (⌘R)", "Refresh Data (⌘R)"))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            Picker(appState.t("列名", "Column"), selection: $filterColumn) {
+                ForEach(columns) { col in
+                    Text(col.name).tag(col.name)
+                }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 130)
+
+            Picker(appState.t("运算符", "Operator"), selection: $filterOperator) {
+                ForEach(FilterOperator.allCases, id: \.self) { op in
+                    Text(op.rawValue).tag(op)
+                }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 108)
+
+            if filterOperator.requiresValue {
+                TextField(appState.t("筛选值 (⌘F)...", "Filter value (⌘F)..."), text: $filterValue)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .frame(maxWidth: 210)
+                    .focused($isFilterFocused)
+                    .onSubmit {
+                        applySingleQuickFilter()
+                    }
+            }
+
+            Button(appState.t("筛选", "Filter")) { applySingleQuickFilter() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+            Button {
+                addQuickFilterCondition()
+            } label: {
+                Image(systemName: "plus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(appState.t("叠加一条筛选条件", "Add Condition to Multi-Filter"))
+            .disabled(filterColumn.isEmpty || (filterOperator.requiresValue && filterValue.isEmpty))
+
+            Button {
+                rawWhereDraft = filterSpec.rawWhere
+                showRawWherePopover.toggle()
+            } label: {
+                Text("WHERE")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(filterSpec.trimmedRawWhere == nil ? Color.secondary : Color.accentColor)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .popover(isPresented: $showRawWherePopover, arrowEdge: .bottom) {
+                rawWherePopover
+            }
+
+            if !filterSpec.isEmpty || !filterSpec.conditions.isEmpty {
+                Button(appState.t("清除筛选", "Clear")) { clearFilter() }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .foregroundStyle(.secondary)
             }
 
             Spacer()
-
-            if (result?.isEditable ?? false) && !appState.isReadOnlyEffective {
-                Button {
-                    showAddRowSheet = true
-                } label: {
-                    Label(appState.t("新增行", "Add Row"), systemImage: "plus")
-                }
-
-                Button {
-                    appState.mockDataTarget = MockDataTarget(database: database, tableName: tableName)
-                } label: {
-                    Label(appState.t("Mock 数据", "Mock Rows"), systemImage: "die.face.5")
-                }
-                .help(appState.t("批量生成模拟测试数据", "Generate Mock Test Rows"))
-            }
-
-            Button {
-                isTransposeMode.toggle()
-            } label: {
-                Image(systemName: "arrow.up.arrow.down.square")
-            }
-            .tint(isTransposeMode ? .accentColor : .secondary)
-            .help(appState.t("行列转置视图（适合宽表）", "Transpose Record View (for wide tables)"))
-
-            Button {
-                appState.setMaskingEnabled(!appState.isMaskingEnabled)
-            } label: {
-                Image(systemName: appState.isMaskingEnabled ? "eye.slash.fill" : "eye")
-            }
-            .tint(appState.isMaskingEnabled ? .orange : .secondary)
-            .help(appState.t("切换敏感字段本地脱敏（右键或菜单可配规则）", "Toggle Sensitive Column Masking"))
-
-            Button {
-                showColumnManagerPopover.toggle()
-            } label: {
-                Label(
-                    hiddenColumns.isEmpty && pinnedColumns.isEmpty
-                        ? appState.t("列", "Cols")
-                        : appState.t("列 (\(columns.count - hiddenColumns.count)/\(columns.count))", "Cols (\(columns.count - hiddenColumns.count)/\(columns.count))"),
-                    systemImage: "tablecolumns"
-                )
-            }
-            .disabled(columns.isEmpty)
-            .help(appState.t("列显示与冻结设置", "Column Visibility & Pinning"))
-            .popover(isPresented: $showColumnManagerPopover, arrowEdge: .bottom) {
-                columnManagerPopover
-            }
-
-            Button {
-                showCellTransformBar.toggle()
-            } label: {
-                Label(appState.t("转换", "Transform"), systemImage: "wand.and.stars")
-            }
-            .disabled(result == nil || selectedRowIndex == nil || selectedCellColumn == nil)
-            .help(appState.t("切换单元格数据转换器", "Toggle Cell Data Converter"))
-
-            Button {
-                if let rowIdx = selectedRowIndex, let colName = selectedCellColumn {
-                    openQuickLook(rowIndex: rowIdx, columnName: colName)
-                }
-            } label: {
-                Label(appState.t("预览", "Preview"), systemImage: "eye")
-            }
-            .disabled(result == nil || selectedRowIndex == nil || selectedCellColumn == nil)
-            .help(appState.t("快速查看选中单元格（空格）", "Quick Look Cell (Space)"))
-
-            Button {
-                showRowInspector.toggle()
-            } label: {
-                Label(appState.t("检查器", "Inspector"), systemImage: "sidebar.right")
-            }
-            .disabled(result == nil || selectedRowIndex == nil)
-            .help(appState.t("查看并格式化当前选中行", "Inspect & Pretty-Print Selected Row"))
-
-            Button {
-                appState.openTableStructure(tableName, database: database)
-            } label: {
-                Label(appState.t("表结构", "Structure"), systemImage: "list.bullet.rectangle")
-            }
-
-            Menu {
-                Section(appState.t("导出当前页", "Export Current Page")) {
-                    ForEach(ExportFormat.allCases, id: \.self) { fmt in
-                        Button(appState.t("导出当前页为 \(fmt.rawValue)...", "Export Page as \(fmt.rawValue)...")) {
-                            exportResult(format: fmt)
-                        }
-                    }
-                }
-                Section(appState.t("导出整张表 (最多 5 万行)", "Export Full Table (up to 50k rows)")) {
-                    ForEach(ExportFormat.allCases, id: \.self) { fmt in
-                        Button(appState.t("导出整表为 \(fmt.rawValue)...", "Export Full Table as \(fmt.rawValue)...")) {
-                            Task { await exportFullTable(format: fmt) }
-                        }
-                    }
-                }
-            } label: {
-                if isExportingFull {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Label(appState.t("导出", "Export"), systemImage: "square.and.arrow.up")
-                }
-            }
-            .disabled(result == nil || isExportingFull)
-
-            Button {
-                Task { await loadData() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .keyboardShortcut("r", modifiers: .command)
-            .help(appState.t("刷新数据 (⌘R)", "Refresh Data (⌘R)"))
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
     }
 
     private var activeFilterChipsBar: some View {

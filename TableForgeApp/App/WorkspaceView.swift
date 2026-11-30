@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import UniformTypeIdentifiers
 import TableForgeCore
 
@@ -74,30 +75,72 @@ struct WorkspaceView: View {
                 } label: {
                     Label(appState.t("新建连接", "New Connection"), systemImage: "plus.circle")
                 }
-                .help(appState.t("新建连接", "New Connection"))
-
-                Button {
-                    appState.showLogViewerSheet = true
-                } label: {
-                    Label(appState.t("日志", "Logs"), systemImage: "doc.text.magnifyingglass")
-                }
-                .help(appState.t("查看应用日志", "View Application Logs"))
+                .help(appState.t("新建连接 (⌘N)", "New Connection (⌘N)"))
 
                 Menu {
-                    ForEach(AppLanguage.allCases) { lang in
-                        Button {
-                            appState.setLanguage(lang)
-                        } label: {
-                            HStack {
-                                Text(lang.displayName)
-                                if appState.language == lang {
-                                    Image(systemName: "checkmark")
+                    Section(appState.t("开发与分析", "Engineering & Analysis")) {
+                        if appState.activeConnection != nil {
+                            Button(appState.t("可视化查询构造器...", "Visual Query Builder...")) {
+                                appState.showVisualQueryBuilderSheet = true
+                            }
+                            Button(appState.t("结构巡检与索引建议...", "Schema Linter & Index Advisor...")) {
+                                appState.showSchemaLinterSheet = true
+                            }
+                            Button(appState.t("库表结构对比 (Schema Diff)...", "Schema Diff...")) {
+                                appState.showSchemaDiffSheet = true
+                            }
+                            Button(appState.t("服务器实时监控与维护...", "Server Monitor & Maintenance...")) {
+                                appState.showServerMonitorSheet = true
+                            }
+                            Button(appState.t("备份导出与跨库迁移...", "Backup Dump & Migrate...")) {
+                                appState.showDatabaseDumpSheet = true
+                            }
+                        } else {
+                            Text(appState.t("连接数据库后可用库内工具", "Connect to a database for schema tools"))
+                        }
+                    }
+
+                    Section(appState.t("安全与回溯", "Safety & Governance")) {
+                        Button(appState.t("行级闪回备份与变更单...", "Row Undo & Change Tickets...")) {
+                            appState.showRowUndoSheet = true
+                        }
+                        Button(appState.t("写操作审计流水...", "Write Audit Log...")) {
+                            appState.showAuditLogSheet = true
+                        }
+                        Button(appState.t("敏感字段脱敏规则...", "Data Masking Rules...")) {
+                            appState.showDataMaskingSheet = true
+                        }
+                    }
+
+                    Section(appState.t("集成与诊断", "Integrations & Diagnostics")) {
+                        Button(appState.t("MCP Server 配置指南...", "MCP Server Setup...")) {
+                            appState.showMCPSetupSheet = true
+                        }
+                        Button(appState.t("查看应用日志 (⇧⌘L)...", "Application Logs (⇧⌘L)...")) {
+                            appState.showLogViewerSheet = true
+                        }
+                    }
+                } label: {
+                    Label(appState.t("工具", "Tools"), systemImage: "wrench.and.screwdriver")
+                }
+                .help(appState.t("SQL 构造器、结构巡检、安全审计与 MCP 工具", "Query Builder, Schema Linter, Safety & MCP Tools"))
+
+                Menu {
+                    Section(appState.t("界面语言", "Language")) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Button {
+                                appState.setLanguage(lang)
+                            } label: {
+                                HStack {
+                                    Text(lang.displayName)
+                                    if appState.language == lang {
+                                        Image(systemName: "checkmark")
+                                    }
                                 }
                             }
                         }
                     }
-                    Divider()
-                    Menu(appState.t("外观主题", "Theme Mode")) {
+                    Section(appState.t("外观主题", "Theme Mode")) {
                         ForEach(AppThemeMode.allCases) { mode in
                             Button {
                                 appState.setThemeMode(mode)
@@ -111,38 +154,14 @@ struct WorkspaceView: View {
                             }
                         }
                     }
-                    Button(appState.t("外观与排版设置...", "Appearance & Typography...")) {
+                    Divider()
+                    Button(appState.t("外观、字号与安全阈值设置...", "Appearance, Typography & Safety...")) {
                         appState.showAppearanceSheet = true
-                    }
-                    Divider()
-                    Button(appState.t("敏感字段脱敏规则...", "Data Masking Rules...")) {
-                        appState.showDataMaskingSheet = true
-                    }
-                    Button(appState.t("写操作审计流水...", "Write Audit Log...")) {
-                        appState.showAuditLogSheet = true
-                    }
-                    Button(appState.t("行级闪回备份与变更单...", "Row Undo & Change Tickets...")) {
-                        appState.showRowUndoSheet = true
-                    }
-                    if appState.activeConnection != nil {
-                        Button(appState.t("结构巡检与索引建议...", "Schema Linter & Index Advisor...")) {
-                            appState.showSchemaLinterSheet = true
-                        }
-                        Button(appState.t("可视化查询构造器...", "Visual Query Builder...")) {
-                            appState.showVisualQueryBuilderSheet = true
-                        }
-                        Button(appState.t("备份导出与跨库迁移...", "Backup Dump & Migrate...")) {
-                            appState.showDatabaseDumpSheet = true
-                        }
-                    }
-                    Divider()
-                    Button(appState.t("MCP Server 配置指南...", "MCP Server Setup...")) {
-                        appState.showMCPSetupSheet = true
                     }
                 } label: {
                     Label(appState.language == .zhHans ? "中文" : "EN", systemImage: "globe")
                 }
-                .help(appState.t("切换界面语言与外观设置", "Switch Language & Appearance"))
+                .help(appState.t("切换语言、主题与全局设置", "Language, Theme & Preferences"))
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
@@ -151,12 +170,12 @@ struct WorkspaceView: View {
                         Task { await appState.toggleReadOnlyForActiveConnection() }
                     } label: {
                         Label(
-                            profile.isReadOnly ? appState.t("只读锁", "Read-Only") : appState.t("可读写", "Read-Write"),
+                            profile.isReadOnly ? appState.t("只读", "Read-Only") : appState.t("可读写", "Read-Write"),
                             systemImage: profile.isReadOnly ? "lock.fill" : "lock.open"
                         )
                     }
                     .tint(profile.isReadOnly ? .orange : .secondary)
-                    .help(appState.t("切换只读锁", "Toggle Read-Only Lock"))
+                    .help(appState.t("切换只读安全锁", "Toggle Read-Only Lock"))
 
                     Button {
                         appState.showQuickOpenPalette = true
@@ -166,25 +185,12 @@ struct WorkspaceView: View {
                     .help(appState.t("快速跳转到表或命令 (⌘P)", "Quick Jump to Table or Command (⌘P)"))
 
                     Button {
-                        appState.openTableMetadataList()
-                    } label: {
-                        Label(appState.t("表元数据", "Tables Metadata"), systemImage: "list.bullet.below.rectangle")
-                    }
-                    .help(appState.t("打开表元数据列表", "Open Database Table Metadata List"))
-
-                    Button {
-                        appState.openERDiagram()
-                    } label: {
-                        Label(appState.t("ER 图", "ER Diagram"), systemImage: "point.3.connected.trianglepath.dotted")
-                    }
-                    .help(appState.t("打开 ER 关系图", "Open Entity-Relationship Diagram"))
-
-                    Button {
                         appState.openNewSQLConsole()
                     } label: {
-                        Label(appState.t("新建 SQL", "New SQL Tab"), systemImage: "terminal")
+                        Label(appState.t("新建 SQL", "New SQL"), systemImage: "terminal")
                     }
                     .keyboardShortcut("t", modifiers: .command)
+                    .help(appState.t("新建 SQL 控制台 (⌘T)", "New SQL Console (⌘T)"))
 
                     Button {
                         appState.showAIAgentPanel.toggle()
@@ -194,19 +200,25 @@ struct WorkspaceView: View {
                     .tint(appState.showAIAgentPanel ? .accentColor : .secondary)
                     .help(appState.t("显示/隐藏 AI Agent 面板 (⌘I)", "Toggle Autonomous AI Agent Panel (⌘I)"))
 
-                    Button {
-                        appState.editingProfile = profile
-                        appState.showConnectionSheet = true
+                    Menu {
+                        Button(appState.t("表元数据列表", "Tables Metadata")) {
+                            appState.openTableMetadataList()
+                        }
+                        Button(appState.t("打开 ER 关系图", "Open ER Diagram")) {
+                            appState.openERDiagram()
+                        }
+                        Divider()
+                        Button(appState.t("编辑当前连接与挂载库...", "Edit Connection & Databases...")) {
+                            appState.editingProfile = profile
+                            appState.showConnectionSheet = true
+                        }
+                        Button(appState.t("断开当前连接", "Disconnect"), role: .destructive) {
+                            Task { await appState.disconnect() }
+                        }
                     } label: {
-                        Label(appState.t("编辑连接", "Edit Connection"), systemImage: "slider.horizontal.3")
+                        Label(appState.t("视图与连接", "Views & Connection"), systemImage: "ellipsis.circle")
                     }
-                    .help(appState.t("编辑当前连接与挂载库", "Edit Active Connection & Mounted Databases"))
-
-                    Button {
-                        Task { await appState.disconnect() }
-                    } label: {
-                        Label(appState.t("断开", "Disconnect"), systemImage: "eject")
-                    }
+                    .help(appState.t("表元数据、ER 关系图、编辑或断开连接", "Metadata, ER Diagram, Edit or Disconnect"))
                 }
             }
         }
@@ -358,6 +370,19 @@ struct WorkspaceView: View {
                         }
                     }
                 }
+
+                Button {
+                    appState.openNewSQLConsole()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help(appState.t("新建 SQL 页签 (⌘T)", "New SQL Tab (⌘T)"))
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -448,9 +473,21 @@ struct WorkspaceView: View {
     private var welcomeView: some View {
         VStack(spacing: 20) {
             Spacer()
-            Image(systemName: "cylinder.split.1x2.fill")
-                .font(.system(size: 52))
-                .foregroundStyle(.tint)
+            Group {
+                if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+                   let icon = NSImage(contentsOf: iconURL) {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 78, height: 78)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+                } else {
+                    Image(systemName: "cylinder.split.1x2.fill")
+                        .font(.system(size: 52))
+                        .foregroundStyle(.tint)
+                }
+            }
 
             VStack(spacing: 6) {
                 Text("TableForge")
@@ -458,6 +495,9 @@ struct WorkspaceView: View {
                 Text(appState.t("专为 macOS 打造的高速原生数据库工作台", "Fast, native database workspace for macOS"))
                     .font(.title3)
                     .foregroundStyle(.secondary)
+                Text(appState.t("支持直接拖入 .csv / .json / .sqlite / .duckdb / .parquet 文件快速打开", "Drop .csv / .json / .sqlite / .duckdb / .parquet files here to query instantly"))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
             }
 
             HStack(spacing: 12) {
@@ -496,53 +536,62 @@ struct WorkspaceView: View {
                         .buttonStyle(.borderless)
                     }
 
-                    ForEach(appState.profiles) { profile in
-                        HStack(spacing: 8) {
-                            Button {
-                                Task { await appState.connect(to: profile) }
-                            } label: {
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            ForEach(appState.profiles) { profile in
                                 HStack(spacing: 8) {
-                                    EnvironmentBadge(environment: profile.environment)
-                                    Text(profile.kind.displayName)
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(Color.secondary.opacity(0.14))
-                                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                                    Text(profile.name).fontWeight(.medium)
-                                    if let grp = profile.groupName {
-                                        Label(grp, systemImage: "folder")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                    Button {
+                                        Task { await appState.connect(to: profile) }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            EnvironmentBadge(environment: profile.environment)
+                                            Text(profile.kind.displayName)
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 2)
+                                                .background(Color.secondary.opacity(0.14))
+                                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                            Text(profile.name).fontWeight(.medium)
+                                            if let grp = profile.groupName {
+                                                Label(grp, systemImage: "folder")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            ForEach(profile.tags.prefix(3), id: \.self) { tag in
+                                                ConnectionTagBadge(tag: tag)
+                                            }
+                                            Spacer()
+                                            Text(profile.subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(Color(nsColor: .controlBackgroundColor))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .stroke(Color.secondary.opacity(0.12), lineWidth: 1)
+                                        )
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
                                     }
-                                    ForEach(profile.tags.prefix(3), id: \.self) { tag in
-                                        ConnectionTagBadge(tag: tag)
-                                    }
-                                    Spacer()
-                                    Text(profile.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color(nsColor: .controlBackgroundColor))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            }
-                            .buttonStyle(.plain)
+                                    .buttonStyle(.plain)
 
-                            Button {
-                                appState.editingProfile = profile
-                                appState.showConnectionSheet = true
-                            } label: {
-                                Image(systemName: "slider.horizontal.3")
+                                    Button {
+                                        appState.editingProfile = profile
+                                        appState.showConnectionSheet = true
+                                    } label: {
+                                        Image(systemName: "slider.horizontal.3")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help(appState.t("编辑连接", "Edit Connection"))
+                                }
                             }
-                            .buttonStyle(.borderless)
-                            .help(appState.t("编辑连接", "Edit Connection"))
                         }
                     }
+                    .frame(maxHeight: 270)
                 }
-                .frame(maxWidth: 460)
+                .frame(maxWidth: 500)
                 .padding(.top, 8)
             }
             Spacer()

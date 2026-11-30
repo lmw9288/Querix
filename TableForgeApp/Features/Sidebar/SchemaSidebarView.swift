@@ -258,12 +258,22 @@ struct SchemaSidebarView: View {
                 }
                 .disabled(appState.isReadOnlyEffective)
 
+                Divider()
+
+                Button(appState.t("结构巡检与索引建议...", "Schema Linter & Index Advisor...")) {
+                    appState.showSchemaLinterSheet = true
+                }
+
                 Button(appState.t("库表结构对比 (Schema Diff)...", "Schema Diff...")) {
                     appState.showSchemaDiffSheet = true
                 }
 
                 Button(appState.t("服务器监控与维护...", "Server Monitor & Maintenance...")) {
                     appState.showServerMonitorSheet = true
+                }
+
+                Button(appState.t("备份导出与跨库迁移...", "Backup Dump & Migrate...")) {
+                    appState.showDatabaseDumpSheet = true
                 }
 
                 Divider()

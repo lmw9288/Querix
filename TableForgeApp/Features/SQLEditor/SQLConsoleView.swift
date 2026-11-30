@@ -225,277 +225,318 @@ struct SQLConsoleView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            if isRunning {
-                Button {
-                    Task {
-                        await appState.connection(for: activeDatabase)?.cancelCurrentQuery()
-                    }
-                } label: {
-                    Label(appState.t("停止", "Cancel"), systemImage: "stop.fill")
-                }
-                .tint(.red)
-            } else {
-                Button {
-                    triggerRunCurrentOrSelection()
-                } label: {
-                    Label(
-                        selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            ? appState.t("运行当前 (⌘↩)", "Run Current (⌘↩)")
-                            : appState.t("运行选中 (⌘↩)", "Run Selection (⌘↩)"),
-                        systemImage: "play.fill"
-                    )
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                Button {
-                    triggerRun(selectionOnly: false)
-                } label: {
-                    Label(appState.t("运行全部 (⇧⌘↩)", "Run All (⇧⌘↩)"), systemImage: "play")
-                }
-                .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                if appState.activeProfile?.kind != .redis {
-                    Button {
-                        triggerExplain()
-                    } label: {
-                        Label(appState.t("执行计划", "Explain"), systemImage: "gauge.with.dots.needle.33percent")
-                    }
-                    .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help(appState.t("查看当前语句执行计划 (EXPLAIN)", "Explain current query execution plan"))
-                }
-            }
-
-            Divider().frame(height: 18)
-
-            // Transaction Bar
-            if appState.activeProfile?.kind != .redis {
-                Toggle(isOn: $autoCommit) {
-                    Text(autoCommit ? "Auto-Commit" : appState.t("手动事务", "Manual Tx"))
-                        .font(.caption)
-                }
-                .toggleStyle(.button)
-                .controlSize(.small)
-                .tint(autoCommit ? .secondary : .orange)
-                .disabled(appState.isReadOnlyEffective)
-                .help(appState.t("切换自动提交或手动事务模式", "Toggle Auto-Commit vs Manual Transaction"))
-
-                if !autoCommit || inManualTransaction {
-                    HStack(spacing: 4) {
-                        if !inManualTransaction {
-                            Button("BEGIN") {
-                                Task { await handleBeginTransaction() }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if isRunning {
+                        Button {
+                            Task {
+                                await appState.connection(for: activeDatabase)?.cancelCurrentQuery()
                             }
-                            .controlSize(.small)
-                        } else {
-                            Button("COMMIT") {
-                                Task { await handleCommitTransaction() }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.green)
-                            .controlSize(.small)
+                        } label: {
+                            Label(appState.t("停止", "Cancel"), systemImage: "stop.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(.red)
+                    } else {
+                        Button {
+                            triggerRunCurrentOrSelection()
+                        } label: {
+                            Label(
+                                selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    ? appState.t("运行 (⌘↩)", "Run (⌘↩)")
+                                    : appState.t("运行选中 (⌘↩)", "Selection (⌘↩)"),
+                                systemImage: "play.fill"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                            Button("ROLLBACK") {
-                                Task { await handleRollbackTransaction() }
+                        Button {
+                            triggerRun(selectionOnly: false)
+                        } label: {
+                            Image(systemName: "play.rectangle.on.rectangle")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .help(appState.t("运行脚本全部语句 (⇧⌘↩)", "Run All Statements (⇧⌘↩)"))
+
+                        if appState.activeProfile?.kind != .redis && appState.activeProfile?.kind != .mongodb {
+                            Button {
+                                triggerExplain()
+                            } label: {
+                                Label(appState.t("执行计划", "Explain"), systemImage: "gauge.with.dots.needle.33percent")
                             }
                             .buttonStyle(.bordered)
-                            .tint(.orange)
                             .controlSize(.small)
+                            .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .help(appState.t("查看当前语句执行计划 (EXPLAIN)", "Explain current query execution plan"))
                         }
                     }
-                }
-                Divider().frame(height: 18)
-            }
 
-            Button {
-                sqlText = SQLFormatter.format(sqlText)
-            } label: {
-                Image(systemName: "text.alignleft")
-            }
-            .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.activeProfile?.kind == .redis)
-            .help(appState.t("格式化 SQL", "Format SQL"))
+                    if appState.activeProfile?.kind != .redis && appState.activeProfile?.kind != .mongodb {
+                        Divider().frame(height: 14)
 
-            Button {
-                findTriggerToken &+= 1
-            } label: {
-                Image(systemName: "magnifyingglass.circle")
-            }
-            .help(appState.t("查找与替换 (⌘F)", "Find & Replace (⌘F)"))
+                        Toggle(isOn: $autoCommit) {
+                            Text(autoCommit ? "Auto-Commit" : appState.t("手动事务", "Manual Tx"))
+                                .font(.caption)
+                        }
+                        .toggleStyle(.button)
+                        .controlSize(.small)
+                        .tint(autoCommit ? .secondary : .orange)
+                        .disabled(appState.isReadOnlyEffective)
+                        .help(appState.t("切换自动提交或手动事务模式", "Toggle Auto-Commit vs Manual Transaction"))
 
-            Menu {
-                Button("SELECT ... WHERE ... LIMIT") {
-                    insertSnippet("SELECT *\nFROM table_name\nWHERE condition = :value\nORDER BY id DESC\nLIMIT 100;\n")
-                }
-                Button(appState.t("GROUP BY 与计数", "GROUP BY & COUNT")) {
-                    insertSnippet("SELECT column_name, COUNT(*) AS cnt\nFROM table_name\nGROUP BY column_name\nORDER BY cnt DESC\nLIMIT 50;\n")
-                }
-                Button(appState.t("CTE (WITH) 模板", "CTE (WITH) Template")) {
-                    insertSnippet("WITH recent_rows AS (\n  SELECT *\n  FROM table_name\n  WHERE created_at >= :start_date\n)\nSELECT * FROM recent_rows LIMIT 100;\n")
-                }
-                Button(appState.t("LEFT JOIN 模板", "LEFT JOIN Template")) {
-                    insertSnippet("SELECT a.*, b.*\nFROM table_a a\nLEFT JOIN table_b b ON b.a_id = a.id\nLIMIT 100;\n")
-                }
-                Button("INSERT INTO ...") {
-                    insertSnippet("INSERT INTO table_name (col1, col2)\nVALUES ('val1', 'val2');\n")
-                }
-                Button("UPDATE ... WHERE ...") {
-                    insertSnippet("UPDATE table_name\nSET col1 = 'new_val'\nWHERE id = 1;\n")
-                }
-                Divider()
-                Button(appState.t("活跃进程 / 正在执行的查询", "Active Processes / Queries")) {
-                    let kind = appState.activeProfile?.kind ?? .sqlite
-                    switch kind {
-                    case .mysql: insertSnippet("SHOW FULL PROCESSLIST;\n")
-                    case .postgresql: insertSnippet("SELECT pid, state, usename, query_start, left(query, 120) AS query FROM pg_stat_activity WHERE state != 'idle';\n")
-                    case .sqlite: insertSnippet("PRAGMA table_list;\n")
-                    case .duckdb: insertSnippet("SELECT * FROM duckdb_memory();\n")
-                    case .redis: insertSnippet("INFO clients\n")
-                    case .clickhouse: insertSnippet("SELECT query_id, user, elapsed, read_rows, left(query, 120) AS query FROM system.processes;\n")
-                    case .mongodb: insertSnippet("{\"currentOp\": true}\n")
-                    }
-                }
-            } label: {
-                Image(systemName: "text.badge.plus")
-            }
-            .help(appState.t("插入 SQL 模板片段（Tab 展开缩写 sf/selc/agg/lj/cte/ins/upd，⌘/ 切换注释）", "Insert SQL Snippet (Tab expands sf/selc/agg/lj/cte/ins/upd, ⌘/ Toggle Comment)"))
+                        if !autoCommit || inManualTransaction {
+                            HStack(spacing: 4) {
+                                if !inManualTransaction {
+                                    Button("BEGIN") {
+                                        Task { await handleBeginTransaction() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                } else {
+                                    Button("COMMIT") {
+                                        Task { await handleCommitTransaction() }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.green)
+                                    .controlSize(.small)
 
-            Button {
-                appState.showVisualQueryBuilderSheet = true
-            } label: {
-                Image(systemName: "square.grid.2x2")
-            }
-            .disabled(appState.activeConnection == nil || appState.activeProfile?.kind == .redis || appState.activeProfile?.kind == .mongodb)
-            .help(appState.t("可视化查询构造器", "Visual Query Builder"))
-
-            Button {
-                appState.showRowUndoSheet = true
-            } label: {
-                Image(systemName: "clock.arrow.2.circlepath")
-            }
-            .help(appState.t("行级闪回备份与变更单", "Row Undo Snapshots & Change Tickets"))
-
-            Button {
-                showSavedQueriesPopover.toggle()
-            } label: {
-                Image(systemName: "star")
-            }
-            .help(appState.t("收藏查询库", "Saved Queries"))
-            .popover(isPresented: $showSavedQueriesPopover, arrowEdge: .bottom) {
-                SavedQueriesPopover(
-                    currentSQL: sqlText,
-                    activeDatabase: activeDatabase,
-                    onInsert: { savedSQL in
-                        sqlText = savedSQL
-                        showSavedQueriesPopover = false
-                    },
-                    onRun: { savedSQL in
-                        sqlText = savedSQL
-                        showSavedQueriesPopover = false
-                        triggerRun(selectionOnly: false)
-                    }
-                )
-            }
-
-            Menu {
-                Button(appState.t("打开本地 .sql 文件...", "Open .sql File...")) {
-                    openSQLFileFromDisk()
-                }
-                Button(appState.t("保存为 .sql 文件...", "Save to .sql File...")) {
-                    saveSQLFileToDisk()
-                }
-            } label: {
-                Image(systemName: "doc")
-            }
-            .help(appState.t("打开 / 保存 .sql 文件", "Open / Save .sql File"))
-
-            Button {
-                showScriptsDrawer.toggle()
-                if showScriptsDrawer {
-                    refreshScriptFiles()
-                }
-            } label: {
-                Image(systemName: "folder.badge.gearshape")
-            }
-            .tint(showScriptsDrawer ? .accentColor : .secondary)
-            .help(appState.t("工作区 .sql 脚本文件夹", "Workspace .sql Scripts Folder"))
-
-            Button {
-                showLocalHistoryPopover.toggle()
-            } label: {
-                Image(systemName: "clock.badge.checkmark")
-            }
-            .help(appState.t("本地编辑器历史快照", "Local Editor History Snapshots"))
-            .popover(isPresented: $showLocalHistoryPopover, arrowEdge: .bottom) {
-                localHistoryPopover
-            }
-
-            Button {
-                showHistoryPopover.toggle()
-                if showHistoryPopover {
-                    Task { await reloadHistorySearch() }
-                }
-            } label: {
-                Image(systemName: "clock.arrow.circlepath")
-            }
-            .help(appState.t("全文检索历史记录 (SQLite FTS5)", "Full-Text History Search"))
-            .popover(isPresented: $showHistoryPopover, arrowEdge: .bottom) {
-                historyListPopover
-            }
-
-            Button {
-                sqlText = ""
-                results = []
-                selectedPinnedID = nil
-                visualExplainSummary = nil
-                selectedCell = nil
-                inlinePendingChanges.clear()
-                isInlineEditEnabled = false
-                resultSearchText = ""
-                errorMessage = nil
-                statusBanner = nil
-                persistSession()
-            } label: {
-                Image(systemName: "trash")
-            }
-            .help(appState.t("清空", "Clear"))
-
-            if appState.activeDatabases.count > 1 {
-                Picker("DB", selection: Binding(
-                    get: { selectedDatabase ?? appState.activeDatabases.first ?? "" },
-                    set: { selectedDatabase = $0 }
-                )) {
-                    ForEach(appState.activeDatabases, id: \.self) { db in
-                        Text(db).tag(db)
-                    }
-                }
-                .labelsHidden()
-                .frame(maxWidth: 140)
-                .help(appState.t("当前 SQL 控制台目标数据库", "Target database for this SQL tab"))
-            }
-
-            Spacer()
-
-            Button {
-                showAIAssistant.toggle()
-            } label: {
-                Label(appState.t("AI 助手", "AI"), systemImage: "sparkles")
-            }
-            .tint(showAIAssistant ? .accentColor : .secondary)
-
-            if results.indices.contains(selectedResultIndex) {
-                Menu {
-                    ForEach(ExportFormat.allCases, id: \.self) { fmt in
-                        Button(appState.t("导出结果为 \(fmt.rawValue)...", "Export Result as \(fmt.rawValue)...")) {
-                            exportActiveResult(format: fmt)
+                                    Button("ROLLBACK") {
+                                        Task { await handleRollbackTransaction() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(.orange)
+                                    .controlSize(.small)
+                                }
+                            }
                         }
                     }
+
+                    Divider().frame(height: 14)
+
+                    Button {
+                        sqlText = SQLFormatter.format(sqlText)
+                    } label: {
+                        Image(systemName: "text.alignleft")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.activeProfile?.kind == .redis)
+                    .help(appState.t("格式化 SQL", "Format SQL"))
+
+                    Button {
+                        findTriggerToken &+= 1
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(appState.t("查找与替换 (⌘F)", "Find & Replace (⌘F)"))
+
+                    Menu {
+                        Button("SELECT ... WHERE ... LIMIT") {
+                            insertSnippet("SELECT *\nFROM table_name\nWHERE condition = :value\nORDER BY id DESC\nLIMIT 100;\n")
+                        }
+                        Button(appState.t("GROUP BY 与计数", "GROUP BY & COUNT")) {
+                            insertSnippet("SELECT column_name, COUNT(*) AS cnt\nFROM table_name\nGROUP BY column_name\nORDER BY cnt DESC\nLIMIT 50;\n")
+                        }
+                        Button(appState.t("CTE (WITH) 模板", "CTE (WITH) Template")) {
+                            insertSnippet("WITH recent_rows AS (\n  SELECT *\n  FROM table_name\n  WHERE created_at >= :start_date\n)\nSELECT * FROM recent_rows LIMIT 100;\n")
+                        }
+                        Button(appState.t("LEFT JOIN 模板", "LEFT JOIN Template")) {
+                            insertSnippet("SELECT a.*, b.*\nFROM table_a a\nLEFT JOIN table_b b ON b.a_id = a.id\nLIMIT 100;\n")
+                        }
+                        Button("INSERT INTO ...") {
+                            insertSnippet("INSERT INTO table_name (col1, col2)\nVALUES ('val1', 'val2');\n")
+                        }
+                        Button("UPDATE ... WHERE ...") {
+                            insertSnippet("UPDATE table_name\nSET col1 = 'new_val'\nWHERE id = 1;\n")
+                        }
+                        Divider()
+                        Button(appState.t("活跃进程 / 正在执行的查询", "Active Processes / Queries")) {
+                            let kind = appState.activeProfile?.kind ?? .sqlite
+                            switch kind {
+                            case .mysql: insertSnippet("SHOW FULL PROCESSLIST;\n")
+                            case .postgresql: insertSnippet("SELECT pid, state, usename, query_start, left(query, 120) AS query FROM pg_stat_activity WHERE state != 'idle';\n")
+                            case .sqlite: insertSnippet("PRAGMA table_list;\n")
+                            case .duckdb: insertSnippet("SELECT * FROM duckdb_memory();\n")
+                            case .redis: insertSnippet("INFO clients\n")
+                            case .clickhouse: insertSnippet("SELECT query_id, user, elapsed, read_rows, left(query, 120) AS query FROM system.processes;\n")
+                            case .mongodb: insertSnippet("{\"currentOp\": true}\n")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "text.badge.plus")
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
+                    .help(appState.t("插入 SQL 模板片段（Tab 展开缩写 sf/selc/agg/lj/cte/ins/upd，⌘/ 切换注释）", "Insert SQL Snippet (Tab expands sf/selc/agg/lj/cte/ins/upd, ⌘/ Toggle Comment)"))
+
+                    Button {
+                        appState.showVisualQueryBuilderSheet = true
+                    } label: {
+                        Image(systemName: "square.grid.2x2")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(appState.activeConnection == nil || appState.activeProfile?.kind == .redis || appState.activeProfile?.kind == .mongodb)
+                    .help(appState.t("可视化查询构造器", "Visual Query Builder"))
+
+                    Divider().frame(height: 14)
+
+                    Button {
+                        showSavedQueriesPopover.toggle()
+                    } label: {
+                        Image(systemName: "star")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(appState.t("收藏查询库", "Saved Queries"))
+                    .popover(isPresented: $showSavedQueriesPopover, arrowEdge: .bottom) {
+                        SavedQueriesPopover(
+                            currentSQL: sqlText,
+                            activeDatabase: activeDatabase,
+                            onInsert: { savedSQL in
+                                sqlText = savedSQL
+                                showSavedQueriesPopover = false
+                            },
+                            onRun: { savedSQL in
+                                sqlText = savedSQL
+                                showSavedQueriesPopover = false
+                                triggerRun(selectionOnly: false)
+                            }
+                        )
+                    }
+
+                    Button {
+                        showScriptsDrawer.toggle()
+                        if showScriptsDrawer {
+                            refreshScriptFiles()
+                        }
+                    } label: {
+                        Image(systemName: "folder")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(showScriptsDrawer ? .accentColor : .secondary)
+                    .help(appState.t("工作区 .sql 脚本文件夹", "Workspace .sql Scripts Folder"))
+
+                    Button {
+                        showLocalHistoryPopover.toggle()
+                    } label: {
+                        Image(systemName: "clock.badge.checkmark")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(appState.t("本地编辑器历史快照", "Local Editor History Snapshots"))
+                    .popover(isPresented: $showLocalHistoryPopover, arrowEdge: .bottom) {
+                        localHistoryPopover
+                    }
+
+                    Button {
+                        showHistoryPopover.toggle()
+                        if showHistoryPopover {
+                            Task { await reloadHistorySearch() }
+                        }
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(appState.t("全文检索查询历史 (FTS5)", "Full-Text Query History (FTS5)"))
+                    .popover(isPresented: $showHistoryPopover, arrowEdge: .bottom) {
+                        historyListPopover
+                    }
+
+                    Button {
+                        appState.showRowUndoSheet = true
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward.circle")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(appState.t("行级闪回备份与变更单", "Row Undo Snapshots & Change Tickets"))
+
+                    Menu {
+                        Button(appState.t("打开本地 .sql 文件...", "Open .sql File...")) {
+                            openSQLFileFromDisk()
+                        }
+                        Button(appState.t("保存为 .sql 文件...", "Save to .sql File...")) {
+                            saveSQLFileToDisk()
+                        }
+                        Divider()
+                        Button(appState.t("清空当前编辑器", "Clear Editor"), role: .destructive) {
+                            sqlText = ""
+                            results = []
+                            selectedPinnedID = nil
+                            visualExplainSummary = nil
+                            selectedCell = nil
+                            inlinePendingChanges.clear()
+                            isInlineEditEnabled = false
+                            resultSearchText = ""
+                            errorMessage = nil
+                            statusBanner = nil
+                            persistSession()
+                        }
+                    } label: {
+                        Image(systemName: "doc")
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
+                    .help(appState.t("文件导入/导出与清空", "Open / Save .sql & Clear"))
+                }
+            }
+
+            Divider().frame(height: 14)
+
+            HStack(spacing: 6) {
+                if appState.activeDatabases.count > 1 {
+                    Picker("DB", selection: Binding(
+                        get: { selectedDatabase ?? appState.activeDatabases.first ?? "" },
+                        set: { selectedDatabase = $0 }
+                    )) {
+                        ForEach(appState.activeDatabases, id: \.self) { db in
+                            Text(db).tag(db)
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(maxWidth: 130)
+                    .help(appState.t("当前 SQL 控制台目标数据库", "Target database for this SQL tab"))
+                }
+
+                Button {
+                    showAIAssistant.toggle()
                 } label: {
-                    Label(appState.t("导出", "Export"), systemImage: "square.and.arrow.up")
+                    Label("AI", systemImage: "sparkles")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(showAIAssistant ? .accentColor : .secondary)
+                .help(appState.t("展开/收起 SQL 助手侧栏", "Toggle inline AI SQL Assistant"))
+
+                if results.indices.contains(selectedResultIndex) {
+                    Menu {
+                        ForEach(ExportFormat.allCases, id: \.self) { fmt in
+                            Button(appState.t("导出结果为 \(fmt.rawValue)...", "Export Result as \(fmt.rawValue)...")) {
+                                exportActiveResult(format: fmt)
+                            }
+                        }
+                    } label: {
+                        Label(appState.t("导出", "Export"), systemImage: "square.and.arrow.up")
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
     }
 
     private var resultsPane: some View {
