@@ -50,13 +50,14 @@ enum WorkspaceTabKind: Hashable, Identifiable {
         }
     }
 
-    func displayTitle(showDatabasePrefix: Bool, language: AppLanguage = .zhHans) -> String {
+    func displayTitle(showDatabasePrefix: Bool, selectedDatabase: String? = nil, language: AppLanguage = .zhHans) -> String {
         switch self {
         case .tableMetadata(_, let db):
-            if let db {
-                return showDatabasePrefix ? (language.t("表清单: \(db)", "Tables: \(db)")) : (language.t("表清单 (\(db))", "Tables (\(db))"))
+            let resolved = db ?? selectedDatabase
+            if let resolved {
+                return showDatabasePrefix ? (language.t("表清单: \(resolved)", "Tables: \(resolved)")) : (language.t("表清单 (\(resolved))", "Tables (\(resolved))"))
             }
-            return language.t("全部表元数据", "All Tables")
+            return language.t("表元数据", "Tables")
         case .tableData(_, let db, let tableName):
             return (showDatabasePrefix && db != nil) ? "\(db!).\(tableName)" : tableName
         case .tableStructure(_, let db, let tableName):
@@ -171,6 +172,7 @@ final class AppState {
     var connectionsByDatabase: [String: any DatabaseConnection] = [:]
     var availableDatabases: [String] = []
     var activeDatabases: [String] = []
+    var selectedSidebarDatabase: String?
     var objectsByDatabase: [String: [DatabaseObjectSummary]] = [:]
     var tableMetadataByDatabase: [String: [TableMetadataSummary]] = [:]
     var objects: [DatabaseObjectSummary] = []
@@ -1014,6 +1016,7 @@ final class AppState {
                 }
             }
 
+            selectedSidebarDatabase = activeDatabases.first
             statusMessage = t("已连接：\(profile.name)", "Connected to \(profile.name)")
             AppLogger.shared.info("AppState", "Connected to '\(profile.name)' with active DBs: \(activeDatabases)")
             await refreshSchema()
@@ -1025,7 +1028,7 @@ final class AppState {
             if tabs.isEmpty {
                 if !restoreWorkspaceSession(for: profile.id) {
                     openNewSQLConsole(database: activeDatabases.first)
-                    openTableMetadataList(database: activeDatabases.count > 1 ? nil : activeDatabases.first)
+                    openTableMetadataList()
                 }
             }
         } catch {
@@ -1063,6 +1066,7 @@ final class AppState {
         activeProfile = nil
         availableDatabases = []
         activeDatabases = []
+        selectedSidebarDatabase = nil
         objectsByDatabase = [:]
         tableMetadataByDatabase = [:]
         objects = []
@@ -1085,6 +1089,9 @@ final class AppState {
             activeDatabases.remove(at: idx)
             objectsByDatabase.removeValue(forKey: databaseName)
             tableMetadataByDatabase.removeValue(forKey: databaseName)
+            if selectedSidebarDatabase == databaseName {
+                selectedSidebarDatabase = activeDatabases.first
+            }
             if profile.kind == .postgresql, let conn = connectionsByDatabase.removeValue(forKey: databaseName) {
                 if let active = activeConnection, ObjectIdentifier(active as AnyObject) != ObjectIdentifier(conn as AnyObject) {
                     await conn.close()
@@ -1092,6 +1099,9 @@ final class AppState {
             }
         } else {
             activeDatabases.append(databaseName)
+            if selectedSidebarDatabase == nil {
+                selectedSidebarDatabase = databaseName
+            }
         }
         profile.selectedDatabases = activeDatabases
         profile.databaseName = activeDatabases.first
@@ -1267,18 +1277,19 @@ final class AppState {
     }
 
     func openTableMetadataList(database: String? = nil) {
-        let resolvedDB: String? = {
-            if let database { return database }
-            return activeDatabases.count == 1 ? activeDatabases.first : nil
-        }()
+        if let database {
+            selectedSidebarDatabase = database
+        } else if selectedSidebarDatabase == nil {
+            selectedSidebarDatabase = activeDatabases.first
+        }
         if let existing = tabs.first(where: {
-            if case .tableMetadata(_, let db) = $0 { return db == resolvedDB }
+            if case .tableMetadata = $0 { return true }
             return false
         }) {
             selectedTabID = existing.id
             return
         }
-        let tab = WorkspaceTabKind.tableMetadata(id: UUID(), database: resolvedDB)
+        let tab = WorkspaceTabKind.tableMetadata(id: UUID(), database: nil)
         tabs.append(tab)
         selectedTabID = tab.id
     }
@@ -1907,7 +1918,10 @@ final class AppState {
             let tabID = UUID()
             switch item.kind {
             case .tableMetadataList:
-                restored.append(.tableMetadata(id: tabID, database: item.database))
+                if let db = item.database, activeDatabases.contains(db) {
+                    selectedSidebarDatabase = db
+                }
+                restored.append(.tableMetadata(id: tabID, database: nil))
             case .tableData:
                 if let t = item.tableName {
                     restored.append(.tableData(id: tabID, database: item.database, tableName: t))

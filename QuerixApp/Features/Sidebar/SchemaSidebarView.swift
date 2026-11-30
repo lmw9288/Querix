@@ -23,7 +23,7 @@ struct SchemaSidebarView: View {
     @State private var renamingGroupOldName: String? = nil
     @State private var renamingGroupInput: String = ""
     @State private var expandToggleToken: Int = 0
-    @State private var shouldExpandAll: Bool = true
+    @State private var shouldExpandAll: Bool = false
     @State private var showConnectionSwitcherPopover: Bool = false
     @State private var switcherSearchText: String = ""
     @State private var switcherEnvFilter: ConnectionEnvironment? = nil
@@ -39,8 +39,10 @@ struct SchemaSidebarView: View {
                 FastSchemaOutlineView(
                     appState: appState,
                     language: appState.language,
+                    connectionID: profile.id,
                     schemaRevision: appState.schemaRevision,
                     activeDatabases: appState.activeDatabases,
+                    selectedSidebarDatabase: appState.selectedSidebarDatabase,
                     searchText: debouncedSearchText,
                     kindFilter: objectFilter,
                     activeTabKey: activeTabObjectKey,
@@ -96,6 +98,14 @@ struct SchemaSidebarView: View {
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 guard !Task.isCancelled else { return }
                 debouncedSearchText = newValue
+            }
+        }
+        .onChange(of: appState.activeProfile?.id) { _, _ in
+            shouldExpandAll = appState.activeDatabases.count <= 1
+        }
+        .onChange(of: appState.activeDatabases) { _, dbs in
+            if dbs.count <= 1 {
+                shouldExpandAll = true
             }
         }
     }

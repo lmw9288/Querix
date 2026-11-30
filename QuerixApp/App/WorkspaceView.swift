@@ -354,7 +354,11 @@ struct WorkspaceView: View {
                         Image(systemName: tab.iconName)
                             .font(.caption)
                             .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                        Text(tab.displayTitle(showDatabasePrefix: appState.activeDatabases.count > 1, language: appState.language))
+                        Text(tab.displayTitle(
+                            showDatabasePrefix: appState.activeDatabases.count > 1,
+                            selectedDatabase: appState.selectedSidebarDatabase ?? appState.activeDatabases.first,
+                            language: appState.language
+                        ))
                             .font(.callout.weight(isSelected ? .medium : .regular))
                             .lineLimit(1)
                         if dirtyCount > 0 {

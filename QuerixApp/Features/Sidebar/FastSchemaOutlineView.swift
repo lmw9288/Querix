@@ -25,8 +25,10 @@ enum SidebarObjectKindFilter: String, CaseIterable, Identifiable {
 struct FastSchemaOutlineView: NSViewRepresentable {
     let appState: AppState
     let language: AppLanguage
+    let connectionID: UUID?
     let schemaRevision: Int
     let activeDatabases: [String]
+    let selectedSidebarDatabase: String?
     let searchText: String
     let kindFilter: SidebarObjectKindFilter
     let activeTabKey: String?
@@ -128,13 +130,16 @@ struct FastSchemaOutlineView: NSViewRepresentable {
         private var objectNodeByDBTable: [String: SidebarTreeNode] = [:]
         private var autoExpandedDBs: Set<String> = []
 
+        private var lastConnectionID: UUID?
         private var lastSchemaRevision: Int = -1
         private var lastDatabases: [String] = []
+        private var lastSelectedSidebarDatabase: String?
         private var lastSearchText: String = "\u{0000}"
         private var lastKindFilter: SidebarObjectKindFilter = .all
         private var lastActiveTabKey: String?
         private var lastExpandToggleToken: Int = 0
         private var suppressSelectionSync = false
+        private var suppressExpansionSelection = false
 
         init(parent: FastSchemaOutlineView) {
             self.parent = parent
@@ -144,26 +149,42 @@ struct FastSchemaOutlineView: NSViewRepresentable {
             self.parent = newParent
             guard let outlineView else { return }
 
-            let dataChanged = lastSchemaRevision != newParent.schemaRevision
+            let connectionChanged = lastConnectionID != newParent.connectionID
+            if connectionChanged {
+                lastConnectionID = newParent.connectionID
+                autoExpandedDBs.removeAll()
+                nodesByID.removeAll()
+                objectNodeByDBTable.removeAll()
+                rootNodes.removeAll()
+            }
+
+            let dataChanged = connectionChanged
+                || lastSchemaRevision != newParent.schemaRevision
                 || lastDatabases != newParent.activeDatabases
                 || lastSearchText != newParent.searchText
                 || lastKindFilter != newParent.kindFilter
 
             if dataChanged {
-                let dbsBefore = Set(lastDatabases)
                 rebuildTree(with: newParent)
                 outlineView.reloadData()
 
-                // Auto-expand newly mounted databases (and expand filtered matches when searching).
+                // Keep multi-DB connections collapsed by default; expand matching DBs during search
+                // or auto-expand once when only a single database is mounted.
                 let isSearching = !newParent.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                suppressExpansionSelection = true
                 for node in rootNodes {
                     if case .database(let dbName, _) = node.kind {
-                        if isSearching || !dbsBefore.contains(dbName) || !autoExpandedDBs.contains(dbName) {
+                        if isSearching {
+                            if !node.children.isEmpty {
+                                outlineView.expandItem(node)
+                            }
+                        } else if rootNodes.count == 1, !autoExpandedDBs.contains(dbName) {
                             autoExpandedDBs.insert(dbName)
                             outlineView.expandItem(node)
                         }
                     }
                 }
+                suppressExpansionSelection = false
 
                 lastSchemaRevision = newParent.schemaRevision
                 lastDatabases = newParent.activeDatabases
@@ -173,6 +194,7 @@ struct FastSchemaOutlineView: NSViewRepresentable {
 
             if lastExpandToggleToken != newParent.expandToggleToken {
                 lastExpandToggleToken = newParent.expandToggleToken
+                suppressExpansionSelection = true
                 for node in rootNodes {
                     if newParent.shouldExpandAllOnToggle {
                         outlineView.expandItem(node)
@@ -180,11 +202,19 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                         outlineView.collapseItem(node)
                     }
                 }
+                suppressExpansionSelection = false
             }
 
-            if lastActiveTabKey != newParent.activeTabKey || dataChanged {
+            if lastActiveTabKey != newParent.activeTabKey
+                || lastSelectedSidebarDatabase != newParent.selectedSidebarDatabase
+                || dataChanged {
                 lastActiveTabKey = newParent.activeTabKey
-                syncSelectionToActiveTab(newParent.activeTabKey, in: outlineView)
+                lastSelectedSidebarDatabase = newParent.selectedSidebarDatabase
+                syncSelection(
+                    activeTabKey: newParent.activeTabKey,
+                    selectedDatabase: newParent.selectedSidebarDatabase ?? newParent.activeDatabases.first,
+                    in: outlineView
+                )
             }
         }
 
@@ -303,11 +333,45 @@ struct FastSchemaOutlineView: NSViewRepresentable {
             rootNodes = nextRoots
         }
 
-        private func syncSelectionToActiveTab(_ activeTabKey: String?, in outlineView: NSOutlineView) {
-            guard let activeTabKey,
-                  let targetNode = objectNodeByDBTable[activeTabKey] ?? nodesByID[activeTabKey] else { return }
-            let row = outlineView.row(forItem: targetNode)
-            guard row >= 0, outlineView.selectedRow != row else { return }
+        private func databaseName(for node: SidebarTreeNode) -> String? {
+            switch node.kind {
+            case .database(let name, _): return name
+            case .object(let db, _, _, _): return db
+            case .column(let db, _, _, _): return db
+            case .placeholder: return nil
+            }
+        }
+
+        private func syncSelection(
+            activeTabKey: String?,
+            selectedDatabase: String?,
+            in outlineView: NSOutlineView
+        ) {
+            if let activeTabKey,
+               let targetNode = objectNodeByDBTable[activeTabKey] ?? nodesByID[activeTabKey] {
+                let row = outlineView.row(forItem: targetNode)
+                if row >= 0 {
+                    if outlineView.selectedRow != row {
+                        suppressSelectionSync = true
+                        outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                        suppressSelectionSync = false
+                    }
+                    return
+                }
+            }
+
+            guard let selectedDatabase,
+                  let dbNode = nodesByID["db:\(selectedDatabase)"] else { return }
+
+            let currentSelectedDB: String? = {
+                let r = outlineView.selectedRow
+                guard r >= 0, let item = outlineView.item(atRow: r) as? SidebarTreeNode else { return nil }
+                return databaseName(for: item)
+            }()
+            guard currentSelectedDB != selectedDatabase else { return }
+
+            let row = outlineView.row(forItem: dbNode)
+            guard row >= 0 else { return }
             suppressSelectionSync = true
             outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             suppressSelectionSync = false
@@ -428,8 +492,37 @@ struct FastSchemaOutlineView: NSViewRepresentable {
             return cell
         }
 
+        func outlineViewSelectionDidChange(_ notification: Notification) {
+            guard !suppressSelectionSync, let outlineView else { return }
+            let row = outlineView.selectedRow
+            guard row >= 0, let node = outlineView.item(atRow: row) as? SidebarTreeNode else { return }
+            if let db = databaseName(for: node), parent.appState.selectedSidebarDatabase != db {
+                parent.appState.selectedSidebarDatabase = db
+            }
+        }
+
         func outlineViewItemWillExpand(_ notification: Notification) {
             guard let node = notification.userInfo?["NSObject"] as? SidebarTreeNode else { return }
+            if !suppressExpansionSelection, let db = databaseName(for: node) {
+                if parent.appState.selectedSidebarDatabase != db {
+                    parent.appState.selectedSidebarDatabase = db
+                }
+                if case .database = node.kind, let outlineView {
+                    let currentDB: String? = {
+                        let r = outlineView.selectedRow
+                        guard r >= 0, let selected = outlineView.item(atRow: r) as? SidebarTreeNode else { return nil }
+                        return databaseName(for: selected)
+                    }()
+                    if currentDB != db {
+                        let row = outlineView.row(forItem: node)
+                        if row >= 0 {
+                            suppressSelectionSync = true
+                            outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                            suppressSelectionSync = false
+                        }
+                    }
+                }
+            }
             if case .object(let db, let summary, _, _) = node.kind,
                (summary.kind == .table || summary.kind == .view),
                parent.appState.cachedColumns(database: db, table: summary.name) == nil {

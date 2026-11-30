@@ -7,7 +7,6 @@ struct TableMetadataListView: View {
 
     let database: String?
 
-    @State private var selectedDBFilter: String = "__all__"
     @State private var kindFilter: KindFilter = .all
     @State private var searchText: String = ""
     @FocusState private var isSearchFocused: Bool
@@ -64,7 +63,9 @@ struct TableMetadataListView: View {
                     )
                 } description: {
                     Text(searchText.isEmpty
-                         ? appState.t("请刷新元数据或在侧边栏挂载数据库。", "Refresh metadata or mount a database from the sidebar.")
+                         ? (activeScopeDatabase == nil
+                            ? appState.t("请在左侧侧边栏选择或挂载数据库。", "Select or mount a database from the sidebar.")
+                            : appState.t("当前数据库暂无数据表，可点击刷新元数据。", "No tables in this database. Try refreshing metadata."))
                          : appState.t("尝试清空搜索关键词或切换类型筛选。", "Try clearing your search or kind filter."))
                 } actions: {
                     if !searchText.isEmpty {
@@ -174,13 +175,11 @@ struct TableMetadataListView: View {
                 inspectorStrip(selectedItem)
             }
         }
-        .onAppear {
-            if let database {
-                selectedDBFilter = database
-            } else {
-                selectedDBFilter = "__all__"
-            }
-            if rawMetadata.isEmpty {
+        .task(id: activeScopeDatabase) {
+            selectedRowID = nil
+            if let db = activeScopeDatabase,
+               appState.tableMetadataByDatabase[db] == nil,
+               !isRefreshing {
                 refresh()
             }
         }
@@ -194,21 +193,10 @@ struct TableMetadataListView: View {
     private var headerBar: some View {
         HStack(spacing: 10) {
             Label(
-                database.map { appState.t("\($0) — 数据表概览", "\($0) — Table Metadata") } ?? appState.t("数据表元数据概览", "Table Metadata Overview"),
+                activeScopeDatabase.map { appState.t("\($0) — 数据表概览", "\($0) — Table Metadata") } ?? appState.t("数据表元数据概览", "Table Metadata Overview"),
                 systemImage: "list.bullet.below.rectangle"
             )
             .font(.headline)
-
-            if database == nil && appState.activeDatabases.count > 1 {
-                Picker(appState.t("数据库", "Database"), selection: $selectedDBFilter) {
-                    Text(appState.t("全部已挂载库 (\(appState.activeDatabases.count))", "All Mounted DBs (\(appState.activeDatabases.count))")).tag("__all__")
-                    ForEach(appState.activeDatabases, id: \.self) { db in
-                        Text(db).tag(db)
-                    }
-                }
-                .labelsHidden()
-                .frame(maxWidth: 200)
-            }
 
             Picker(appState.t("类型", "Kind"), selection: $kindFilter) {
                 ForEach(KindFilter.allCases) { kind in
@@ -405,7 +393,7 @@ struct TableMetadataListView: View {
     }
 
     private func openSelectQuery(for item: TableMetadataSummary) {
-        let targetDB = item.database ?? database
+        let targetDB = item.database ?? activeScopeDatabase
         let conn = appState.connection(for: targetDB)
         let qualified: String
         if let conn, let db = targetDB, appState.activeProfile?.kind == .mysql {
@@ -421,12 +409,15 @@ struct TableMetadataListView: View {
     }
 
     private var activeScopeDatabase: String? {
-        if let database { return database }
-        return selectedDBFilter == "__all__" ? nil : selectedDBFilter
+        database
+            ?? appState.selectedSidebarDatabase
+            ?? appState.activeDatabases.first
+            ?? (appState.activeProfile?.kind.isFileBased == true ? "main" : nil)
     }
 
     private var rawMetadata: [TableMetadataSummary] {
-        appState.tableMetadata(for: activeScopeDatabase)
+        guard let activeScopeDatabase else { return [] }
+        return appState.tableMetadata(for: activeScopeDatabase)
     }
 
     private var filteredRows: [MetadataRow] {
@@ -457,10 +448,11 @@ struct TableMetadataListView: View {
     }
 
     private func refresh() {
+        guard let targetDB = activeScopeDatabase else { return }
         isRefreshing = true
         Task {
             defer { isRefreshing = false }
-            await appState.refreshTableMetadata(for: database ?? activeScopeDatabase)
+            await appState.refreshTableMetadata(for: targetDB)
         }
     }
 
