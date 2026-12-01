@@ -93,32 +93,52 @@ struct ConnectionSheet: View {
             Form {
                 if existingProfile == nil {
                     Section(appState.t("快速导入（可选）", "Quick Import (Optional)")) {
-                        HStack(spacing: 8) {
-                            TextField("mysql://user:pass@host:3306/db or postgresql://...", text: $connectionURIInput)
+                        VStack(alignment: .leading, spacing: 8) {
+                            TextField(
+                                "",
+                                text: $connectionURIInput,
+                                prompt: Text("postgresql://user:password@host:5432/database")
+                            )
                                 .font(.system(.callout, design: .monospaced))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
                                 .onSubmit { applyConnectionURI() }
-                            Button(appState.t("解析 URI", "Parse URI")) {
-                                applyConnectionURI()
+
+                            HStack(spacing: 8) {
+                                Text(appState.t(
+                                    "粘贴 MySQL、PostgreSQL 等连接串，或 SQLite / DuckDB 文件路径。",
+                                    "Paste a MySQL, PostgreSQL, or other connection URI, or a SQLite / DuckDB file path."
+                                ))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                Spacer(minLength: 0)
+                                Button(appState.t("解析 URI", "Parse URI")) {
+                                    applyConnectionURI()
+                                }
+                                .disabled(connectionURIInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
-                            .disabled(connectionURIInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
 
                 Section(appState.t("常规设置", "General")) {
                     TextField(appState.t("连接名称", "Connection Name"), text: $name, prompt: Text(appState.t("本地 SQLite", "Local SQLite")))
-                    Picker(appState.t("数据库类型", "Database Type"), selection: $kind) {
+                    Picker(appState.t("数据库类型", "Database Type"), selection: Binding(
+                        get: { kind },
+                        set: { newKind in
+                            guard newKind != kind else { return }
+                            kind = newKind
+                            if let defaultPort = newKind.defaultPort {
+                                port = String(defaultPort)
+                            }
+                            availableDatabases = []
+                            selectedDatabases = []
+                            testResultMessage = nil
+                        }
+                    )) {
                         ForEach(DatabaseKind.allCases) { dbKind in
                             Text(dbKind.displayName).tag(dbKind)
                         }
-                    }
-                    .onChange(of: kind) { _, newValue in
-                        if let defaultPort = newValue.defaultPort {
-                            port = String(defaultPort)
-                        }
-                        availableDatabases = []
-                        selectedDatabases = []
-                        testResultMessage = nil
                     }
 
                     Picker(appState.t("环境标签", "Environment"), selection: $environment) {

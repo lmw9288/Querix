@@ -4,11 +4,13 @@ import QuerixCore
 
 struct TableStructureView: View {
     @Environment(AppState.self) private var appState
+    let tabID: UUID
     let database: String?
     let tableName: String
 
     @State private var structure: TableStructure?
     @State private var selectedSection: SectionTab = .columns
+    @State private var lastAppliedNavigationRequestID: UUID?
     @State private var columnSearchText: String = ""
     @State private var errorMessage: String?
     @State private var showAddColumnSheet: Bool = false
@@ -136,6 +138,12 @@ struct TableStructureView: View {
         .task(id: tableName) {
             await loadStructure()
         }
+        .onAppear {
+            applyNavigationRequest(appState.tableStructureNavigationRequest)
+        }
+        .onChange(of: appState.tableStructureNavigationRequest) { _, request in
+            applyNavigationRequest(request)
+        }
         .sheet(isPresented: $showAddColumnSheet) {
             AddColumnSheet(tableName: tableName, kind: appState.activeProfile?.kind ?? .sqlite) { op in
                 await previewOrExecuteAlter([op])
@@ -195,6 +203,19 @@ struct TableStructureView: View {
             }
         } message: {
             Text(pendingAlterSQL ?? "")
+        }
+    }
+
+    private func applyNavigationRequest(_ request: TableStructureNavigationRequest?) {
+        guard let request,
+              request.tabID == tabID,
+              request.id != lastAppliedNavigationRequestID else { return }
+        lastAppliedNavigationRequestID = request.id
+        switch request.section {
+        case .columns:
+            selectedSection = .columns
+        case .indexes:
+            selectedSection = .indexes
         }
     }
 

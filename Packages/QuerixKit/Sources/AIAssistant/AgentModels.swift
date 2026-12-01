@@ -109,7 +109,7 @@ public struct AgentMutationProposal: Identifiable, Sendable, Equatable, Codable 
 
     public var isDestructive: Bool {
         switch risk {
-        case .dangerousWithoutWhere, .destructiveDDL: return true
+        case .writeInsideReadOnlyForm, .dangerousWithoutWhere, .destructiveDDL: return true
         case .safe, .mutating: return false
         }
     }
@@ -118,6 +118,7 @@ public struct AgentMutationProposal: Identifiable, Sendable, Equatable, Codable 
         switch risk {
         case .safe: return "SAFE"
         case .mutating(let verb): return "WRITE (\(verb))"
+        case .writeInsideReadOnlyForm(let verb): return "WRITE IN QUERY (\(verb))"
         case .dangerousWithoutWhere(let verb): return "NO WHERE (\(verb))"
         case .destructiveDDL(let verb): return "DDL (\(verb))"
         }

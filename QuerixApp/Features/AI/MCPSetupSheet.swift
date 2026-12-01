@@ -8,11 +8,9 @@ struct MCPSetupSheet: View {
     @State private var copied = false
 
     private var executablePath: String {
-        let installed = "/Applications/Querix.app/Contents/MacOS/Querix"
-        if FileManager.default.isExecutableFile(atPath: installed) {
-            return installed
-        }
-        return Bundle.main.executablePath ?? installed
+        CodexAgentRunner.mcpServerExecutableURL()?.path
+            ?? Bundle.main.executablePath
+            ?? "/Applications/Querix.app/Contents/MacOS/Querix"
     }
 
     private var configJSON: String {

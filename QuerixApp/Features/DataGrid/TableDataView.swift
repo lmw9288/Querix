@@ -12,6 +12,7 @@ struct TableDataView: View {
     @State private var result: QueryResult?
     @State private var columns: [ColumnMetadata] = []
     @State private var foreignKeys: [ForeignKeyMetadata] = []
+    @State private var didLoadForeignKeys: Bool = false
     @State private var pendingChanges: PendingChangeSet
     @State private var sortOrders: [TableSortOrder] = []
     @State private var pageIndex: Int = 0
@@ -34,6 +35,7 @@ struct TableDataView: View {
     @State private var selectedRowIndices: [Int] = []
 
     @State private var isLoading: Bool = false
+    @State private var activeLoadRequestID: UUID?
     @State private var isExportingFull: Bool = false
     @State private var localError: String?
     @State private var showSQLPreviewSheet: Bool = false
@@ -263,6 +265,8 @@ struct TableDataView: View {
                     rawWhereDraft = filterSpec.rawWhere
                     hiddenColumns = saved.hiddenColumns
                     pinnedColumns = saved.pinnedColumns
+                } else {
+                    pageSize = appState.defaultTablePageSize
                 }
             }
             await loadData()
@@ -906,10 +910,17 @@ struct TableDataView: View {
 
     private func loadData() async {
         guard let conn = appState.connection(for: database) else { return }
+        let requestID = UUID()
+        activeLoadRequestID = requestID
         persistTabState()
         isLoading = true
         localError = nil
-        defer { isLoading = false }
+        defer {
+            if activeLoadRequestID == requestID {
+                activeLoadRequestID = nil
+                isLoading = false
+            }
+        }
 
         do {
             let fetched = try await conn.fetchTableData(
@@ -919,6 +930,7 @@ struct TableDataView: View {
                 sorts: sortOrders,
                 filterSpec: filterSpec
             )
+            guard activeLoadRequestID == requestID else { return }
             result = fetched
             if !fetched.columns.isEmpty {
                 columns = fetched.columns
@@ -926,12 +938,15 @@ struct TableDataView: View {
                     filterColumn = first
                 }
             }
-            if foreignKeys.isEmpty {
+            if !didLoadForeignKeys {
                 if let desc = try? await conn.describeTable(database: database, table: tableName) {
+                    guard activeLoadRequestID == requestID else { return }
                     foreignKeys = desc.foreignKeys
+                    didLoadForeignKeys = true
                 }
             }
         } catch {
+            guard activeLoadRequestID == requestID else { return }
             AppLogger.shared.error("TableDataView", "Failed to load \(tableName): \(error.localizedDescription)")
             localError = error.localizedDescription
         }

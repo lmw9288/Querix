@@ -52,6 +52,7 @@
 		B7235B53130DE58867DB7BA1 /* DriverPostgres in Frameworks */ = {isa = PBXBuildFile; productRef = 948AC07F4F2D84E24DF87E84 /* DriverPostgres */; };
 		BB436B262547E10F7ADE8A44 /* LogViewerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5FE364912A6888696D1313B /* LogViewerSheet.swift */; };
 		C10E5C7FD8DED347040E5097 /* AIAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA66066E4D93E68F215517E9 /* AIAssistantView.swift */; };
+		C2EACB4C75E4ED2E6A644291 /* CodexAgentRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31FE3C60735E9F0BD2D005DD /* CodexAgentRunner.swift */; };
 		C3F52A5EA66087A113009200 /* TableMetadataListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F85B77FA5F72202F678449C9 /* TableMetadataListView.swift */; };
 		C5F2D60281D305DFC6939231 /* SQLNotebookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC59B3FE9E4F5B7238B8A6E4 /* SQLNotebookView.swift */; };
 		CA24744B62B57D995501FE85 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B58A456B4A7F06D826743133 /* DashboardView.swift */; };
@@ -119,6 +120,7 @@
 		DA3B893C3AFE8FAA2AD4A8E1 /* MockDataGeneratorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockDataGeneratorSheet.swift; sourceTree = "<group>"; };
 		DB79077C857233B8137D787E /* ResultChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResultChartView.swift; sourceTree = "<group>"; };
 		DBF7BBA1FEEDA22F23A64190 /* AIAgentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAgentView.swift; sourceTree = "<group>"; };
+		31FE3C60735E9F0BD2D005DD /* CodexAgentRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexAgentRunner.swift; sourceTree = "<group>"; };
 		E1E8063A713C713C608991FF /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		E22263EC8BAFFCD5BD1A9A94 /* SchemaSidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchemaSidebarView.swift; sourceTree = "<group>"; };
 		E50DAD3334888BBFC1FBCA0B /* QuerixKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = QuerixKit; path = Packages/QuerixKit; sourceTree = SOURCE_ROOT; };
@@ -155,6 +157,7 @@
 			isa = PBXGroup;
 			children = (
 				DBF7BBA1FEEDA22F23A64190 /* AIAgentView.swift */,
+				31FE3C60735E9F0BD2D005DD /* CodexAgentRunner.swift */,
 				FA66066E4D93E68F215517E9 /* AIAssistantView.swift */,
 				B0C0BA5F759C33D486093F75 /* MCPSetupSheet.swift */,
 				BCF145985534647481A903A1 /* SemanticGlossarySheet.swift */,
@@ -425,6 +428,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D297E9773CF5C348B3498BF8 /* AIAgentView.swift in Sources */,
+				C2EACB4C75E4ED2E6A644291 /* CodexAgentRunner.swift in Sources */,
 				C10E5C7FD8DED347040E5097 /* AIAssistantView.swift in Sources */,
 				8D660BD5A687EF1DE3A4D5B9 /* AppState.swift in Sources */,
 				858F8E55AFB52F01F91BF165 /* AppearanceSettingsSheet.swift in Sources */,

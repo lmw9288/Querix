@@ -36,6 +36,7 @@ public struct PostgresDriver: DatabaseDriver, Sendable {
         }
 
         var tunnel: SSHTunnel?
+        var openedConnection: PostgresConnection?
         let connectHost: String
         let connectPort: Int
 
@@ -88,6 +89,21 @@ public struct PostgresDriver: DatabaseDriver, Sendable {
                 id: Int.random(in: 1...Int.max),
                 logger: logger
             )
+            openedConnection = conn
+            if profile.isReadOnly {
+                try await Self.executeSetupQuery(
+                    "SET default_transaction_read_only = ON;",
+                    on: conn,
+                    logger: logger
+                )
+            }
+            if let timeoutSec = profile.queryTimeoutSeconds, timeoutSec > 0 {
+                try await Self.executeSetupQuery(
+                    "SET statement_timeout = \(timeoutSec * 1000);",
+                    on: conn,
+                    logger: logger
+                )
+            }
             AppLogger.shared.info("DriverPostgres", "Connected to \(profile.name)")
             let driverConn = PostgresDriverConnection(
                 profile: profile,
@@ -95,20 +111,104 @@ public struct PostgresDriver: DatabaseDriver, Sendable {
                 tunnel: tunnel,
                 logger: logger
             )
-            if profile.isReadOnly {
-                _ = try? await driverConn.execute(sql: "SET default_transaction_read_only = ON;")
-            }
-            if let timeoutSec = profile.queryTimeoutSeconds, timeoutSec > 0 {
-                _ = try? await driverConn.execute(sql: "SET statement_timeout = \(timeoutSec * 1000);")
-            }
             return driverConn
         } catch {
-            AppLogger.shared.error("DriverPostgres", "Connection failed: \(error.localizedDescription)")
+            if let openedConnection {
+                try? await openedConnection.close()
+            }
+            let diagnostic = Self.connectionFailureDescription(for: error)
+            AppLogger.shared.error("DriverPostgres", "Connection failed: \(diagnostic)")
             if let tunnel {
                 await tunnel.close()
             }
-            throw DatabaseError.connectionFailed(error.localizedDescription)
+            throw DatabaseError.connectionFailed(diagnostic)
         }
+    }
+
+    private static func connectionFailureDescription(for error: Error) -> String {
+        guard let postgresError = error as? PSQLError else {
+            return error.localizedDescription
+        }
+
+        if let serverInfo = postgresError.serverInfo {
+            let sqlState = serverInfo[.sqlState]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = serverInfo[.message]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var lines: [String] = []
+
+            if let sqlState, !sqlState.isEmpty {
+                if let explanation = sqlStateExplanation(sqlState) {
+                    lines.append("\(explanation) (SQLSTATE \(sqlState))")
+                } else {
+                    lines.append("SQLSTATE \(sqlState)")
+                }
+            }
+            if let message, !message.isEmpty {
+                lines.append(message)
+            }
+            if let detail = serverInfo[.detail]?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+                lines.append("Detail: \(detail)")
+            }
+            if let hint = serverInfo[.hint]?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+                lines.append("Hint: \(hint)")
+            }
+
+            if !lines.isEmpty {
+                return lines.joined(separator: "\n")
+            }
+        }
+
+        let underlyingMessage = postgresError.underlying?.localizedDescription
+        switch postgresError.code {
+        case .sslUnsupported:
+            return "The PostgreSQL server does not support SSL. Set SSL mode to Disable or enable SSL on the server."
+        case .failedToAddSSLHandler:
+            return "Could not initialize TLS/SSL. Check the SSL mode, CA certificate and client certificate.\(underlyingMessage.map { " Details: \($0)" } ?? "")"
+        case .receivedUnencryptedDataAfterSSLRequest:
+            return "The server returned unencrypted data during SSL negotiation. Check the configured SSL mode and server endpoint."
+        case .authMechanismRequiresPassword:
+            return "The server requires password authentication, but no password was supplied."
+        case .unsupportedAuthMechanism:
+            return "The server requested an authentication mechanism that this PostgreSQL driver does not support."
+        case .saslError:
+            return "SCRAM/SASL authentication failed. Check the username, password and server authentication settings.\(underlyingMessage.map { " Details: \($0)" } ?? "")"
+        case .connectionError:
+            return "Could not establish the PostgreSQL network connection. Check the host, port, firewall and network route.\(underlyingMessage.map { " Details: \($0)" } ?? "")"
+        case .serverClosedConnection:
+            return "The PostgreSQL server closed the connection before startup completed. Check the server logs, SSL requirements and connection access rules.\(underlyingMessage.map { " Details: \($0)" } ?? "")"
+        default:
+            if let underlyingMessage, !underlyingMessage.isEmpty {
+                return "PostgreSQL connection failed (\(postgresError.code)): \(underlyingMessage)"
+            }
+            return "PostgreSQL connection failed (\(postgresError.code)). The server did not provide additional details."
+        }
+    }
+
+    private static func sqlStateExplanation(_ code: String) -> String? {
+        switch code {
+        case "28P01":
+            return "PostgreSQL rejected password/role authentication. Check the username, password, role and authentication method."
+        case "28000":
+            return "PostgreSQL rejected authorization. Check pg_hba.conf, the network allowlist and the role."
+        case "3D000":
+            return "The requested PostgreSQL database does not exist. Check the database name."
+        case "08001":
+            return "A PostgreSQL connection could not be established. Check the host, port and network route."
+        case "08004":
+            return "The PostgreSQL server rejected the connection. Check server access rules and connection limits."
+        case "53300":
+            return "The PostgreSQL server has reached its connection limit."
+        default:
+            return nil
+        }
+    }
+
+    private static func executeSetupQuery(
+        _ sql: String,
+        on connection: PostgresConnection,
+        logger: Logger
+    ) async throws {
+        let rows = try await connection.query(PostgresQuery(unsafeSQL: sql), logger: logger)
+        for try await _ in rows {}
     }
 }
 
@@ -121,6 +221,8 @@ public actor PostgresDriverConnection: DatabaseConnection {
     private let logger: Logger
     private var activeQueryTask: Task<QueryResult, Error>?
     private var columnCache: [String: (columns: [ColumnMetadata], cachedAt: Date)] = [:]
+    private var rowCountCache: [String: (count: Int64, cachedAt: Date)] = [:]
+    private let rowCountCacheTTL: TimeInterval = 3
 
     init(
         profile: ConnectionProfile,
@@ -693,9 +795,10 @@ public actor PostgresDriverConnection: DatabaseConnection {
         let pkCols = columns.filter(\.isPrimaryKey).map(\.name)
 
         let totalCount: Int64?
+        let countSQL: String
         if filterSpec.isEmpty {
             // Use O(1) catalog row estimate for unfiltered browsing to avoid multi-second full scans.
-            let estSQL = """
+            countSQL = """
             SELECT COALESCE(st.n_live_tup, CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END)
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -703,12 +806,21 @@ public actor PostgresDriverConnection: DatabaseConnection {
             WHERE n.nspname = \(dialect.formatLiteral(.text(schema)))
               AND c.relname = \(dialect.formatLiteral(.text(rawTable)));
             """
-            let estRes = try? await executeInternal(sql: estSQL)
-            totalCount = estRes?.rows.first?.first?.int64Value
         } else {
-            let countSQL = dialect.buildCountQuery(table: rawTable, schema: schema, filterSpec: filterSpec)
+            countSQL = dialect.buildCountQuery(table: rawTable, schema: schema, filterSpec: filterSpec)
+        }
+        if let cachedCount = cachedRowCount(for: countSQL) {
+            totalCount = cachedCount
+        } else if filterSpec.isEmpty {
+            let countRes = try? await executeInternal(sql: countSQL)
+            let count = countRes?.rows.first?.first?.int64Value
+            totalCount = count
+            cacheRowCount(count, for: countSQL)
+        } else {
             let countRes = try await executeInternal(sql: countSQL)
-            totalCount = countRes.rows.first?.first?.int64Value
+            let count = countRes.rows.first?.first?.int64Value
+            totalCount = count
+            cacheRowCount(count, for: countSQL)
         }
 
         let selectSQL = dialect.buildSelectQuery(
@@ -744,10 +856,14 @@ public actor PostgresDriverConnection: DatabaseConnection {
     }
 
     public func execute(sql: String) async throws -> QueryResult {
-        if profile.isReadOnly && SQLSafetyAnalyzer.analyze(sql).isMutating {
+        let isMutating = SQLSafetyAnalyzer.analyze(sql).isMutating
+        if profile.isReadOnly && isMutating {
             throw DatabaseError.readOnlyConnection
         }
         let res = try await executeInternal(sql: sql)
+        if isMutating {
+            rowCountCache.removeAll()
+        }
         let upper = sql.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if upper.hasPrefix("ALTER ") || upper.hasPrefix("CREATE ") || upper.hasPrefix("DROP ") {
             columnCache.removeAll()
@@ -776,6 +892,7 @@ public actor PostgresDriverConnection: DatabaseConnection {
                 _ = try await executeInternal(sql: "COMMIT;")
             }
             columnCache.removeAll()
+            rowCountCache.removeAll()
             return affected
         } catch {
             if inTransaction {
@@ -843,6 +960,11 @@ public actor PostgresDriverConnection: DatabaseConnection {
         } catch is CancellationError {
             throw DatabaseError.cancelled
         } catch {
+            let statement = sql.split(whereSeparator: \.isWhitespace).first.map(String.init)?.uppercased() ?? "UNKNOWN"
+            AppLogger.shared.error(
+                "DriverPostgres",
+                "Query failed (statement=\(statement), sqlBytes=\(sql.utf8.count)): \(error.localizedDescription)"
+            )
             throw DatabaseError.queryFailed(error.localizedDescription)
         }
     }
@@ -924,5 +1046,25 @@ public actor PostgresDriverConnection: DatabaseConnection {
             )
         }
         return "CREATE TABLE \(qualified) (\n\(lines.joined(separator: ",\n"))\n);"
+    }
+
+    private func cachedRowCount(for sql: String) -> Int64? {
+        guard let cached = rowCountCache[sql] else { return nil }
+        guard Date().timeIntervalSince(cached.cachedAt) < rowCountCacheTTL else {
+            rowCountCache.removeValue(forKey: sql)
+            return nil
+        }
+        return cached.count
+    }
+
+    private func cacheRowCount(_ count: Int64?, for sql: String) {
+        guard let count else { return }
+        let now = Date()
+        rowCountCache = rowCountCache.filter { now.timeIntervalSince($0.value.cachedAt) < rowCountCacheTTL }
+        if rowCountCache.count >= 64,
+           let oldestKey = rowCountCache.min(by: { $0.value.cachedAt < $1.value.cachedAt })?.key {
+            rowCountCache.removeValue(forKey: oldestKey)
+        }
+        rowCountCache[sql] = (count, now)
     }
 }

@@ -7,6 +7,8 @@ struct QuickOpenPalette: View {
 
     @State private var query: String = ""
     @State private var selectedIndex: Int = 0
+    @State private var catalog: [IndexedPaletteItem] = []
+    @State private var visibleItems: [PaletteItem] = []
     @FocusState private var isSearchFocused: Bool
 
     private enum ActionTarget {
@@ -46,12 +48,24 @@ struct QuickOpenPalette: View {
         let target: ActionTarget
     }
 
+    private struct IndexedPaletteItem: Identifiable {
+        let item: PaletteItem
+        let normalizedTitle: String
+        let searchableText: String
+        let isCommand: Bool
+
+        var id: String { item.id }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField(appState.t("跳转到表、视图或命令...", "Jump to table, view, or command..."), text: $query)
+                TextField(
+                    appState.t("跳转到表、视图或命令...（输入 > 搜索命令）", "Jump to table, view, or command... (type > for commands)"),
+                    text: $query
+                )
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .focused($isSearchFocused)
@@ -72,12 +86,17 @@ struct QuickOpenPalette: View {
 
             Divider()
 
-            if items.isEmpty {
-                ContentUnavailableView(appState.t("没有匹配的数据表或命令", "No Matching Tables or Commands"), systemImage: "magnifyingglass")
+            if visibleItems.isEmpty {
+                ContentUnavailableView(
+                    query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
+                        ? appState.t("没有匹配的命令", "No Matching Commands")
+                        : appState.t("没有匹配的数据表或命令", "No Matching Tables or Commands"),
+                    systemImage: "magnifyingglass"
+                )
                     .frame(height: 240)
             } else {
                 ScrollViewReader { proxy in
-                    List(Array(items.enumerated()), id: \.element.id) { index, item in
+                    List(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
                         HStack(spacing: 10) {
                             Image(systemName: item.icon)
                                 .foregroundStyle(index == selectedIndex ? Color.accentColor : .secondary)
@@ -108,8 +127,13 @@ struct QuickOpenPalette: View {
                     }
                     .listStyle(.plain)
                     .onChange(of: selectedIndex) { _, newIdx in
-                        if items.indices.contains(newIdx) {
-                            proxy.scrollTo(items[newIdx].id, anchor: .center)
+                        if visibleItems.indices.contains(newIdx) {
+                            proxy.scrollTo(visibleItems[newIdx].id, anchor: .center)
+                        }
+                    }
+                    .onChange(of: visibleItems.first?.id) { _, firstID in
+                        if let firstID {
+                            proxy.scrollTo(firstID, anchor: .top)
                         }
                     }
                 }
@@ -118,19 +142,33 @@ struct QuickOpenPalette: View {
         }
         .frame(width: 520)
         .onAppear {
+            rebuildCatalog()
             isSearchFocused = true
         }
         .onChange(of: query) { _, _ in
             selectedIndex = 0
+            updateVisibleItems()
+        }
+        .onChange(of: appState.schemaRevision) { _, _ in
+            rebuildCatalog()
+        }
+        .onChange(of: appState.activeProfile) { _, _ in
+            rebuildCatalog()
+        }
+        .onChange(of: appState.activeDatabases) { _, _ in
+            rebuildCatalog()
+        }
+        .onChange(of: appState.language) { _, _ in
+            rebuildCatalog()
         }
         .onKeyPress(.downArrow) {
-            if !items.isEmpty {
-                selectedIndex = min(items.count - 1, selectedIndex + 1)
+            if !visibleItems.isEmpty {
+                selectedIndex = min(visibleItems.count - 1, selectedIndex + 1)
             }
             return .handled
         }
         .onKeyPress(.upArrow) {
-            if !items.isEmpty {
+            if !visibleItems.isEmpty {
                 selectedIndex = max(0, selectedIndex - 1)
             }
             return .handled
@@ -141,7 +179,7 @@ struct QuickOpenPalette: View {
         }
     }
 
-    private var items: [PaletteItem] {
+    private func rebuildCatalog() {
         var list: [PaletteItem] = []
 
         if appState.activeConnection != nil {
@@ -400,20 +438,74 @@ struct QuickOpenPalette: View {
             )
         )
 
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else {
-            return Array(list.prefix(40))
+        catalog = list.map { item in
+            let title = normalizeForSearch(item.title)
+            let subtitle = normalizeForSearch(item.subtitle)
+            return IndexedPaletteItem(
+                item: item,
+                normalizedTitle: title,
+                searchableText: "\(title) \(subtitle)",
+                isCommand: item.id.hasPrefix("cmd.")
+            )
         }
-        return Array(
-            list.filter {
-                $0.title.lowercased().contains(trimmed) || $0.subtitle.lowercased().contains(trimmed)
-            }.prefix(40)
-        )
+        selectedIndex = 0
+        updateVisibleItems()
+    }
+
+    private func updateVisibleItems() {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let commandOnly = trimmed.hasPrefix(">")
+        let searchText = commandOnly
+            ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        let normalizedQuery = normalizeForSearch(searchText)
+        let terms = normalizedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+
+        if terms.isEmpty {
+            visibleItems = Array(
+                catalog.lazy
+                    .filter { !commandOnly || $0.isCommand }
+                    .prefix(40)
+                    .map(\.item)
+            )
+            return
+        }
+
+        var matches: [(score: Int, order: Int, item: PaletteItem)] = []
+        matches.reserveCapacity(min(catalog.count, 128))
+        for (order, entry) in catalog.enumerated() {
+            guard (!commandOnly || entry.isCommand),
+                  terms.allSatisfy({ entry.searchableText.contains($0) }) else {
+                continue
+            }
+
+            let score: Int
+            if entry.normalizedTitle == normalizedQuery {
+                score = 0
+            } else if entry.normalizedTitle.hasPrefix(normalizedQuery) {
+                score = 1
+            } else if entry.normalizedTitle.contains(normalizedQuery) {
+                score = 2
+            } else if terms.allSatisfy({ entry.normalizedTitle.contains($0) }) {
+                score = 3
+            } else {
+                score = 4
+            }
+            matches.append((score, order, entry.item))
+        }
+        matches.sort {
+            $0.score == $1.score ? $0.order < $1.order : $0.score < $1.score
+        }
+        visibleItems = matches.prefix(40).map(\.item)
+    }
+
+    private func normalizeForSearch(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
 
     private func executeSelected() {
-        guard items.indices.contains(selectedIndex) else { return }
-        execute(items[selectedIndex])
+        guard visibleItems.indices.contains(selectedIndex) else { return }
+        execute(visibleItems[selectedIndex])
     }
 
     private func execute(_ item: PaletteItem) {

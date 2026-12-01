@@ -24,8 +24,36 @@ enum MCPServerRunner {
     private static func runLoop() async {
         let profileStore = ProfileStore()
         let secretStore = VaultSecretStore()
-        let profiles = (try? await profileStore.loadProfiles()) ?? []
-        let maskingRules = (try? await profileStore.loadMaskingRules()) ?? DataMaskingEngine.defaultRules
+        let loadedProfiles: [ConnectionProfile]
+        do {
+            loadedProfiles = try await profileStore.loadProfiles()
+        } catch {
+            AppLogger.shared.error("MCPServer", "Failed to load saved connection profiles: \(error.localizedDescription)")
+            loadedProfiles = []
+        }
+        let requestedProfileID = ProcessInfo.processInfo.environment["QUERIX_MCP_PROFILE_ID"]
+        let profiles: [ConnectionProfile]
+        if let requestedProfileID {
+            if let profileID = UUID(uuidString: requestedProfileID) {
+                profiles = loadedProfiles.filter { $0.id == profileID }
+            } else {
+                profiles = []
+            }
+        } else {
+            profiles = loadedProfiles
+        }
+        let schemaOnly = ProcessInfo.processInfo.environment["QUERIX_MCP_SCHEMA_ONLY"] == "1"
+        let maskingRules: [DataMaskingRule]
+        do {
+            maskingRules = try await profileStore.loadMaskingRules()
+        } catch {
+            AppLogger.shared.warning("MCPServer", "Failed to load masking rules; using defaults: \(error.localizedDescription)")
+            maskingRules = DataMaskingEngine.defaultRules
+        }
+        AppLogger.shared.info(
+            "MCPServer",
+            "MCP stdio server started (profiles=\(profiles.count), profileScoped=\(requestedProfileID != nil), schemaOnly=\(schemaOnly))"
+        )
 
         let stdinHandle = FileHandle.standardInput
         var pendingBuffer = Data()
@@ -33,6 +61,7 @@ enum MCPServerRunner {
         while let lineData = readLineData(from: stdinHandle, buffer: &pendingBuffer) {
             if lineData.isEmpty { continue }
             guard let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                AppLogger.shared.warning("MCPServer", "Ignored malformed JSON-RPC input (bytes=\(lineData.count))")
                 continue
             }
             let id = json["id"]
@@ -46,6 +75,7 @@ enum MCPServerRunner {
             let responsePayload: [String: Any]
             switch method {
             case "initialize":
+                AppLogger.shared.info("MCPServer", "MCP client initialized (protocol=2024-11-05)")
                 responsePayload = [
                     "jsonrpc": "2.0",
                     "id": id ?? NSNull(),
@@ -57,24 +87,40 @@ enum MCPServerRunner {
                 ]
 
             case "tools/list":
+                AppLogger.shared.debug("MCPServer", "MCP tools listed (schemaOnly=\(schemaOnly))")
                 responsePayload = [
                     "jsonrpc": "2.0",
                     "id": id ?? NSNull(),
                     "result": [
-                        "tools": toolSchemas()
+                        "tools": toolSchemas(schemaOnly: schemaOnly)
                     ]
                 ]
 
             case "tools/call":
                 let name = params["name"] as? String ?? ""
                 let args = params["arguments"] as? [String: Any] ?? [:]
+                let startedAt = Date()
+                AppLogger.shared.info("MCPServer", "Tool call started (name=\(name), argumentCount=\(args.count))")
                 let toolOutput = await handleToolCall(
                     name: name,
                     args: args,
                     profiles: profiles,
                     secretStore: secretStore,
-                    maskingRules: maskingRules
+                    maskingRules: maskingRules,
+                    schemaOnly: schemaOnly
                 )
+                let durationMs = Int(Date().timeIntervalSince(startedAt) * 1_000)
+                if toolOutput.isError {
+                    AppLogger.shared.error(
+                        "MCPServer",
+                        "Tool call failed (name=\(name), durationMs=\(durationMs)): \(toolOutput.text.prefix(800))"
+                    )
+                } else {
+                    AppLogger.shared.info(
+                        "MCPServer",
+                        "Tool call completed (name=\(name), durationMs=\(durationMs), responseChars=\(toolOutput.text.count))"
+                    )
+                }
                 responsePayload = [
                     "jsonrpc": "2.0",
                     "id": id ?? NSNull(),
@@ -86,6 +132,7 @@ enum MCPServerRunner {
 
             default:
                 if id == nil { continue }
+                AppLogger.shared.warning("MCPServer", "Unsupported MCP method: \(method)")
                 responsePayload = [
                     "jsonrpc": "2.0",
                     "id": id!,
@@ -99,6 +146,7 @@ enum MCPServerRunner {
                 FileHandle.standardOutput.write(Data(outStr.utf8))
             }
         }
+        AppLogger.shared.info("MCPServer", "MCP stdio input closed; server stopping")
     }
 
     private static func handleToolCall(
@@ -106,7 +154,8 @@ enum MCPServerRunner {
         args: [String: Any],
         profiles: [ConnectionProfile],
         secretStore: VaultSecretStore,
-        maskingRules: [DataMaskingRule]
+        maskingRules: [DataMaskingRule],
+        schemaOnly: Bool
     ) async -> (text: String, isError: Bool) {
         switch name {
         case "list_connections":
@@ -145,6 +194,9 @@ enum MCPServerRunner {
             }
 
         case "run_readonly_query":
+            guard !schemaOnly else {
+                return ("Blocked: Schema Only mode allows metadata tools but not row queries.", true)
+            }
             guard let profile = resolveProfile(args: args, profiles: profiles),
                   let sql = args["sql"] as? String, !sql.isEmpty else {
                 return ("Both `connection` and `sql` arguments are required.", true)
@@ -196,8 +248,8 @@ enum MCPServerRunner {
         return try await driver.connect(profile: roProfile, password: pwd, sshSecret: sshSecret)
     }
 
-    private static func toolSchemas() -> [[String: Any]] {
-        [
+    private static func toolSchemas(schemaOnly: Bool) -> [[String: Any]] {
+        let schemas: [[String: Any]] = [
             [
                 "name": "list_connections",
                 "description": "List saved Querix database connections (read-only enforced).",
@@ -241,6 +293,7 @@ enum MCPServerRunner {
                 ]
             ]
         ]
+        return schemaOnly ? schemas.filter { ($0["name"] as? String) != "run_readonly_query" } : schemas
     }
 
     private static func readLineData(from handle: FileHandle, buffer: inout Data) -> Data? {

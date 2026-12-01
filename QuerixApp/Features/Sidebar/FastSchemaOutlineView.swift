@@ -2,26 +2,6 @@ import SwiftUI
 import AppKit
 import QuerixCore
 
-enum SidebarObjectKindFilter: String, CaseIterable, Identifiable {
-    case all = "All"
-    case table = "Tables"
-    case view = "Views"
-    case index = "Indexes"
-    case other = "Objects"
-    var id: String { rawValue }
-
-    func title(for lang: AppLanguage) -> String {
-        guard lang == .zhHans else { return rawValue }
-        switch self {
-        case .all: return "全部"
-        case .table: return "表"
-        case .view: return "视图"
-        case .index: return "索引"
-        case .other: return "对象"
-        }
-    }
-}
-
 struct FastSchemaOutlineView: NSViewRepresentable {
     let appState: AppState
     let language: AppLanguage
@@ -30,7 +10,6 @@ struct FastSchemaOutlineView: NSViewRepresentable {
     let activeDatabases: [String]
     let selectedSidebarDatabase: String?
     let searchText: String
-    let kindFilter: SidebarObjectKindFilter
     let activeTabKey: String?
     let expandToggleToken: Int
     let shouldExpandAllOnToggle: Bool
@@ -104,7 +83,10 @@ struct FastSchemaOutlineView: NSViewRepresentable {
         enum Kind {
             case database(name: String, tableCount: Int)
             case object(database: String, summary: DatabaseObjectSummary, rowEstimate: Int64?, matchedColHint: String?)
+            case columnGroup(database: String, table: String, count: Int?)
+            case indexGroup(database: String, table: String, count: Int?)
             case column(database: String, table: String, meta: ColumnMetadata, isMatched: Bool)
+            case index(database: String, table: String, meta: IndexMetadata, isMatched: Bool)
             case placeholder(text: String)
         }
 
@@ -135,7 +117,6 @@ struct FastSchemaOutlineView: NSViewRepresentable {
         private var lastDatabases: [String] = []
         private var lastSelectedSidebarDatabase: String?
         private var lastSearchText: String = "\u{0000}"
-        private var lastKindFilter: SidebarObjectKindFilter = .all
         private var lastActiveTabKey: String?
         private var lastExpandToggleToken: Int = 0
         private var suppressSelectionSync = false
@@ -162,7 +143,6 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                 || lastSchemaRevision != newParent.schemaRevision
                 || lastDatabases != newParent.activeDatabases
                 || lastSearchText != newParent.searchText
-                || lastKindFilter != newParent.kindFilter
 
             if dataChanged {
                 rebuildTree(with: newParent)
@@ -184,12 +164,14 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                         }
                     }
                 }
+                for objectNode in objectNodeByDBTable.values where outlineView.isItemExpanded(objectNode) {
+                    loadStructureIfNeeded(for: objectNode)
+                }
                 suppressExpansionSelection = false
 
                 lastSchemaRevision = newParent.schemaRevision
                 lastDatabases = newParent.activeDatabases
                 lastSearchText = newParent.searchText
-                lastKindFilter = newParent.kindFilter
             }
 
             if lastExpandToggleToken != newParent.expandToggleToken {
@@ -254,29 +236,30 @@ struct FastSchemaOutlineView: NSViewRepresentable {
 
                 var tableCount = 0
                 var childNodes: [SidebarTreeNode] = []
+                var columnCounts: [String: Int] = [:]
+                for metadata in metaList {
+                    if let count = metadata.columnCount {
+                        columnCounts[metadata.name] = count
+                    }
+                }
 
                 for obj in rawObjects {
                     if obj.kind == .table { tableCount += 1 }
-                    switch p.kindFilter {
-                    case .all: break
-                    case .table: if obj.kind != .table { continue }
-                    case .view: if obj.kind != .view { continue }
-                    case .index: if obj.kind != .index { continue }
-                    case .other: if obj.kind == .table || obj.kind == .view || obj.kind == .index { continue }
-                    }
+                    if obj.kind == .index { continue }
 
                     let cachedCols = state.cachedColumns(database: db, table: obj.name)
+                    let cachedIndexes = state.cachedIndexes(database: db, table: obj.name)
                     var matchedColHint: String?
                     if !q.isEmpty {
                         let nameMatches = obj.name.lowercased().contains(q)
                         if !nameMatches {
-                            if let cols = cachedCols {
-                                let matched = cols.filter { $0.name.lowercased().contains(q) }.map(\.name)
-                                guard !matched.isEmpty else { continue }
-                                matchedColHint = matched.prefix(2).joined(separator: ", ")
-                            } else {
+                            let matchedColumns = (cachedCols ?? []).filter { $0.name.lowercased().contains(q) }.map(\.name)
+                            let matchedIndexes = (cachedIndexes ?? []).filter { $0.name.lowercased().contains(q) }.map(\.name)
+                            let matched = matchedColumns + matchedIndexes
+                            guard !matched.isEmpty else {
                                 continue
                             }
+                            matchedColHint = matched.prefix(2).joined(separator: ", ")
                         }
                     }
 
@@ -296,8 +279,19 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                     }
 
                     if obj.kind == .table || obj.kind == .view {
+                        var groups: [SidebarTreeNode] = []
+                        let columnGroupID = "columns:\(db):\(obj.name)"
+                        seenIDs.insert(columnGroupID)
+                        let columnGroup = node(
+                            id: columnGroupID,
+                            kind: .columnGroup(
+                                database: db,
+                                table: obj.name,
+                                count: cachedCols?.count ?? columnCounts[obj.name]
+                            )
+                        )
                         if let cols = cachedCols {
-                            objNode.children = cols.map { col in
+                            columnGroup.children = cols.map { col in
                                 let colID = "col:\(db):\(obj.name):\(col.name)"
                                 seenIDs.insert(colID)
                                 let isColMatch = !q.isEmpty && col.name.lowercased().contains(q)
@@ -307,10 +301,44 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                                 )
                             }
                         } else {
-                            let placeholderID = "ph:\(db):\(obj.name)"
+                            let placeholderID = "ph:columns:\(db):\(obj.name)"
                             seenIDs.insert(placeholderID)
-                            objNode.children = [node(id: placeholderID, kind: .placeholder(text: p.language.t("加载字段中...", "Loading columns...")))]
+                            columnGroup.children = [node(
+                                id: placeholderID,
+                                kind: .placeholder(text: p.language.t("加载字段中...", "Loading columns..."))
+                            )]
                         }
+                        groups.append(columnGroup)
+
+                        if obj.kind == .table {
+                            let indexGroupID = "indexes:\(db):\(obj.name)"
+                            seenIDs.insert(indexGroupID)
+                            let indexGroup = node(
+                                id: indexGroupID,
+                                kind: .indexGroup(database: db, table: obj.name, count: cachedIndexes?.count)
+                            )
+                            if let indexes = cachedIndexes {
+                                indexGroup.children = indexes.map { index in
+                                    let indexID = "index:\(db):\(obj.name):\(index.name)"
+                                    seenIDs.insert(indexID)
+                                    let isIndexMatch = !q.isEmpty && index.name.lowercased().contains(q)
+                                    return node(
+                                        id: indexID,
+                                        kind: .index(database: db, table: obj.name, meta: index, isMatched: isIndexMatch)
+                                    )
+                                }
+                            } else {
+                                let placeholderID = "ph:indexes:\(db):\(obj.name)"
+                                seenIDs.insert(placeholderID)
+                                indexGroup.children = [node(
+                                    id: placeholderID,
+                                    kind: .placeholder(text: p.language.t("加载索引中...", "Loading indexes..."))
+                                )]
+                            }
+                            groups.append(indexGroup)
+                        }
+
+                        objNode.children = groups
                     } else {
                         objNode.children = []
                     }
@@ -337,7 +365,8 @@ struct FastSchemaOutlineView: NSViewRepresentable {
             switch node.kind {
             case .database(let name, _): return name
             case .object(let db, _, _, _): return db
-            case .column(let db, _, _, _): return db
+            case .columnGroup(let db, _, _), .indexGroup(let db, _, _): return db
+            case .column(let db, _, _, _), .index(let db, _, _, _): return db
             case .placeholder: return nil
             }
         }
@@ -400,7 +429,9 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                 return true
             case .object(_, let summary, _, _):
                 return summary.kind == .table || summary.kind == .view
-            case .column, .placeholder:
+            case .columnGroup(_, _, let count), .indexGroup(_, _, let count):
+                return count.map { $0 > 0 } ?? true
+            case .column, .index, .placeholder:
                 return false
             }
         }
@@ -466,6 +497,30 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                     trailingFont: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
                 )
 
+            case .columnGroup(_, _, let count):
+                let countText = count.map(String.init) ?? "…"
+                cell.configure(
+                    symbolName: "list.bullet",
+                    symbolTint: .secondaryLabelColor,
+                    title: parent.language.t("字段（\(countText)）", "Fields (\(countText))"),
+                    titleFont: .systemFont(ofSize: 11.5, weight: .medium),
+                    titleColor: .secondaryLabelColor,
+                    trailingText: nil,
+                    trailingFont: .systemFont(ofSize: 10)
+                )
+
+            case .indexGroup(_, _, let count):
+                let countText = count.map(String.init) ?? "…"
+                cell.configure(
+                    symbolName: "bolt.horizontal",
+                    symbolTint: .systemPurple,
+                    title: parent.language.t("索引（\(countText)）", "Indexes (\(countText))"),
+                    titleFont: .systemFont(ofSize: 11.5, weight: .medium),
+                    titleColor: .secondaryLabelColor,
+                    trailingText: nil,
+                    trailingFont: .systemFont(ofSize: 10)
+                )
+
             case .column(_, _, let meta, let isMatched):
                 cell.configure(
                     symbolName: meta.isPrimaryKey ? "key.fill" : "smallcircle.filled.circle",
@@ -474,6 +529,22 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                     titleFont: .monospacedSystemFont(ofSize: 11.5, weight: isMatched ? .semibold : .regular),
                     titleColor: isMatched ? .controlAccentColor : .secondaryLabelColor,
                     trailingText: meta.declaredType.isEmpty ? "ANY" : meta.declaredType,
+                    trailingFont: .monospacedSystemFont(ofSize: 10, weight: .regular)
+                )
+
+            case .index(_, _, let meta, let isMatched):
+                let uniqueness = meta.isUnique ? parent.language.t("唯一", "UNIQUE") : nil
+                let details = [meta.columns.joined(separator: ", "), uniqueness]
+                    .compactMap { $0 }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " · ")
+                cell.configure(
+                    symbolName: "bolt.horizontal",
+                    symbolTint: .systemPurple,
+                    title: meta.name,
+                    titleFont: .monospacedSystemFont(ofSize: 11.5, weight: isMatched ? .semibold : .regular),
+                    titleColor: isMatched ? .controlAccentColor : .secondaryLabelColor,
+                    trailingText: details.isEmpty ? nil : details,
                     trailingFont: .monospacedSystemFont(ofSize: 10, weight: .regular)
                 )
 
@@ -523,9 +594,16 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                     }
                 }
             }
-            if case .object(let db, let summary, _, _) = node.kind,
-               (summary.kind == .table || summary.kind == .view),
-               parent.appState.cachedColumns(database: db, table: summary.name) == nil {
+            loadStructureIfNeeded(for: node)
+        }
+
+        private func loadStructureIfNeeded(for node: SidebarTreeNode) {
+            guard case .object(let db, let summary, _, _) = node.kind,
+                  summary.kind == .table || summary.kind == .view else { return }
+            let needsColumns = parent.appState.cachedColumns(database: db, table: summary.name) == nil
+            let needsIndexes = summary.kind == .table
+                && parent.appState.cachedIndexes(database: db, table: summary.name) == nil
+            if needsColumns || needsIndexes {
                 parent.onLoadColumns(db, summary.name)
             }
         }
@@ -547,7 +625,15 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                 }
             case .column(_, _, let meta, _):
                 parent.onCopyText(meta.name, "Copied column '\(meta.name)'")
-            case .database, .placeholder:
+            case .index(_, _, let meta, _):
+                parent.onCopyText(meta.name, "Copied index '\(meta.name)'")
+            case .columnGroup(let db, let table, _):
+                parent.appState.openTableStructure(table, database: db, section: .columns)
+            case .indexGroup(let db, let table, _):
+                parent.appState.openTableStructure(table, database: db, section: .indexes)
+            case .database(let db, _):
+                parent.onOpenMetadataList(db)
+            case .placeholder:
                 break
             }
         }
@@ -573,6 +659,14 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                 }
             case .column(_, _, let meta, _):
                 parent.onCopyText(meta.name, "Copied column '\(meta.name)'")
+            case .columnGroup, .indexGroup:
+                if outlineView.isItemExpanded(node) {
+                    outlineView.collapseItem(node)
+                } else {
+                    outlineView.expandItem(node)
+                }
+            case .index(_, _, let meta, _):
+                parent.onCopyText(meta.name, "Copied index '\(meta.name)'")
             case .placeholder:
                 break
             }
@@ -622,6 +716,12 @@ struct FastSchemaOutlineView: NSViewRepresentable {
             case .column(let db, let table, let meta, _):
                 addMenuItem(menu, title: lang.t("复制列名", "Copy Column Name"), action: #selector(ctxCopyName(_:)), object: meta.name)
                 addMenuItem(menu, title: lang.t("查询该列去重值 (DISTINCT)", "Query DISTINCT Values"), action: #selector(ctxSelectDistinct(_:)), object: (db, table, meta.name))
+
+            case .index(_, _, let meta, _):
+                addMenuItem(menu, title: lang.t("复制索引名", "Copy Index Name"), action: #selector(ctxCopyName(_:)), object: meta.name)
+
+            case .columnGroup, .indexGroup:
+                break
 
             case .placeholder:
                 break

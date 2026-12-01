@@ -40,6 +40,16 @@ struct AppearanceSettingsSheet: View {
                 }
 
                 Section(appState.t("数据网格与 SQL 编辑器", "Data Grid & SQL Editor")) {
+                    Picker(appState.t("新打开表页的默认每页条数", "Default Page Size for New Table Tabs"), selection: Binding(
+                        get: { appState.defaultTablePageSize },
+                        set: { appState.setDefaultTablePageSize($0) }
+                    )) {
+                        ForEach([20, 50, 100, 200, 500, 1000], id: \.self) { size in
+                            Text(appState.t("\(size) 行", "\(size) rows")).tag(size)
+                        }
+                    }
+                    .help(appState.t("只影响之后新打开的表页；已打开页签保留自己的每页条数。", "Only affects newly opened table tabs; existing tabs keep their current page size."))
+
                     Picker(appState.t("表格行高密度", "Grid Row Density"), selection: Binding(
                         get: { appState.gridDensity },
                         set: { appState.setGridDensity($0) }

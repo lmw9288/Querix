@@ -107,9 +107,14 @@ public struct MySQLDriver: DatabaseDriver, Sendable {
             logger: logger,
             on: eventLoop
         ).get()
-        if profile.isReadOnly {
-            let cmd = SafeMySQLTextQueryCommand(sql: "SET SESSION TRANSACTION READ ONLY;")
-            _ = try? await conn.send(cmd, logger: logger).get()
+        do {
+            if profile.isReadOnly {
+                let cmd = SafeMySQLTextQueryCommand(sql: "SET SESSION TRANSACTION READ ONLY;")
+                _ = try await conn.send(cmd, logger: logger).get()
+            }
+        } catch {
+            try? await conn.close().get()
+            throw error
         }
         if let timeoutSec = profile.queryTimeoutSeconds, timeoutSec > 0 {
             let cmd = SafeMySQLTextQueryCommand(sql: "SET SESSION max_execution_time = \(timeoutSec * 1000);")
@@ -132,6 +137,8 @@ public actor MySQLDriverConnection: DatabaseConnection {
     private var isExplicitlyClosed = false
     private var activeQueryTask: Task<QueryResult, Error>?
     private var columnCache: [String: (columns: [ColumnMetadata], cachedAt: Date)] = [:]
+    private var rowCountCache: [String: (count: Int64, cachedAt: Date)] = [:]
+    private let rowCountCacheTTL: TimeInterval = 3
 
     init(
         profile: ConnectionProfile,
@@ -612,6 +619,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
         let pkCols = columns.filter(\.isPrimaryKey).map(\.name)
 
         let totalCount: Int64?
+        let countSQL: String
         if filterSpec.isEmpty {
             // Use O(1) InnoDB table row estimate for unfiltered browsing to avoid multi-second full scans.
             let dbClause: String = {
@@ -620,30 +628,39 @@ public actor MySQLDriverConnection: DatabaseConnection {
                 }
                 return "TABLE_SCHEMA = DATABASE()"
             }()
-            let estSQL = """
+            countSQL = """
             SELECT TABLE_ROWS
             FROM information_schema.TABLES
             WHERE \(dbClause)
               AND TABLE_NAME = \(dialect.formatLiteral(.text(table)));
             """
-            let estRes = try? await executeInternal(sql: estSQL)
-            totalCount = estRes?.rows.first?.first.flatMap { cell -> Int64? in
-                switch cell {
-                case .integer(let n): return n
-                case .text(let s): return Int64(s)
-                default: return nil
-                }
-            }
         } else {
-            let countSQL = dialect.buildCountQuery(table: table, schema: targetDB, filterSpec: filterSpec)
-            let countRes = try await executeInternal(sql: countSQL)
-            totalCount = countRes.rows.first?.first.flatMap { cell -> Int64? in
+            countSQL = dialect.buildCountQuery(table: table, schema: targetDB, filterSpec: filterSpec)
+        }
+        if let cachedCount = cachedRowCount(for: countSQL) {
+            totalCount = cachedCount
+        } else if filterSpec.isEmpty {
+            let countRes = try? await executeInternal(sql: countSQL)
+            let count = countRes?.rows.first?.first.flatMap { cell -> Int64? in
                 switch cell {
                 case .integer(let n): return n
                 case .text(let s): return Int64(s)
                 default: return nil
                 }
             }
+            totalCount = count
+            cacheRowCount(count, for: countSQL)
+        } else {
+            let countRes = try await executeInternal(sql: countSQL)
+            let count = countRes.rows.first?.first.flatMap { cell -> Int64? in
+                switch cell {
+                case .integer(let n): return n
+                case .text(let s): return Int64(s)
+                default: return nil
+                }
+            }
+            totalCount = count
+            cacheRowCount(count, for: countSQL)
         }
 
         let selectSQL = dialect.buildSelectQuery(
@@ -663,10 +680,14 @@ public actor MySQLDriverConnection: DatabaseConnection {
     }
 
     public func execute(sql: String) async throws -> QueryResult {
-        if profile.isReadOnly && SQLSafetyAnalyzer.analyze(sql).isMutating {
+        let isMutating = SQLSafetyAnalyzer.analyze(sql).isMutating
+        if profile.isReadOnly && isMutating {
             throw DatabaseError.readOnlyConnection
         }
         let res = try await executeInternal(sql: sql)
+        if isMutating {
+            rowCountCache.removeAll()
+        }
         let upper = sql.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if upper.hasPrefix("ALTER ") || upper.hasPrefix("CREATE ") || upper.hasPrefix("DROP ") {
             columnCache.removeAll()
@@ -695,6 +716,7 @@ public actor MySQLDriverConnection: DatabaseConnection {
                 _ = try await executeInternal(sql: "COMMIT;")
             }
             columnCache.removeAll()
+            rowCountCache.removeAll()
             return affected
         } catch {
             if inTransaction {
@@ -741,7 +763,11 @@ public actor MySQLDriverConnection: DatabaseConnection {
             AppLogger.shared.info("DriverMySQL", "Query cancelled")
             throw DatabaseError.cancelled
         } catch {
-            AppLogger.shared.error("DriverMySQL", "Query failed: \(error.localizedDescription) | SQL: \(sql.prefix(240))")
+            let statement = sql.split(whereSeparator: \.isWhitespace).first.map(String.init)?.uppercased() ?? "UNKNOWN"
+            AppLogger.shared.error(
+                "DriverMySQL",
+                "Query failed (statement=\(statement), sqlBytes=\(sql.utf8.count)): \(error.localizedDescription)"
+            )
             throw DatabaseError.queryFailed(error.localizedDescription)
         }
     }
@@ -848,6 +874,26 @@ public actor MySQLDriverConnection: DatabaseConnection {
             return .blob(Data(bytes))
         }
         return .null
+    }
+
+    private func cachedRowCount(for sql: String) -> Int64? {
+        guard let cached = rowCountCache[sql] else { return nil }
+        guard Date().timeIntervalSince(cached.cachedAt) < rowCountCacheTTL else {
+            rowCountCache.removeValue(forKey: sql)
+            return nil
+        }
+        return cached.count
+    }
+
+    private func cacheRowCount(_ count: Int64?, for sql: String) {
+        guard let count else { return }
+        let now = Date()
+        rowCountCache = rowCountCache.filter { now.timeIntervalSince($0.value.cachedAt) < rowCountCacheTTL }
+        if rowCountCache.count >= 64,
+           let oldestKey = rowCountCache.min(by: { $0.value.cachedAt < $1.value.cachedAt })?.key {
+            rowCountCache.removeValue(forKey: oldestKey)
+        }
+        rowCountCache[sql] = (count, now)
     }
 }
 

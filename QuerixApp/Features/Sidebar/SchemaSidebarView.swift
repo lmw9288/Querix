@@ -8,7 +8,6 @@ struct SchemaSidebarView: View {
     @State private var searchText: String = ""
     @State private var debouncedSearchText: String = ""
     @State private var searchDebounceTask: Task<Void, Never>?
-    @State private var objectFilter: SidebarObjectKindFilter = .all
     @State private var showManageDBsPopover: Bool = false
     @State private var dbPopoverSearch: String = ""
     @State private var connectionSearchText: String = ""
@@ -33,7 +32,7 @@ struct SchemaSidebarView: View {
             if let profile = appState.activeProfile {
                 connectedHeader(profile: profile)
                 Divider()
-                searchAndFilterBar
+                searchBar
                 Divider()
 
                 FastSchemaOutlineView(
@@ -44,7 +43,6 @@ struct SchemaSidebarView: View {
                     activeDatabases: appState.activeDatabases,
                     selectedSidebarDatabase: appState.selectedSidebarDatabase,
                     searchText: debouncedSearchText,
-                    kindFilter: objectFilter,
                     activeTabKey: activeTabObjectKey,
                     expandToggleToken: expandToggleToken,
                     shouldExpandAllOnToggle: shouldExpandAll,
@@ -337,40 +335,30 @@ struct SchemaSidebarView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Search & Kind Filter
+    // MARK: - Search
 
-    private var searchAndFilterBar: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField(appState.t("筛选表名、字段...", "Filter tables, columns..."), text: $searchText)
-                    .textFieldStyle(.plain)
-                    .font(.callout)
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.borderless)
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextField(appState.t("筛选表名、字段...", "Filter tables, columns..."), text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.callout)
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
                 }
+                .buttonStyle(.borderless)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-
-            Picker("Kind", selection: $objectFilter) {
-                ForEach(SidebarObjectKindFilter.allCases) { kind in
-                    Text(kind.title(for: appState.language)).tag(kind)
-                }
-            }
-            .pickerStyle(.segmented)
-            .controlSize(.small)
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
     }

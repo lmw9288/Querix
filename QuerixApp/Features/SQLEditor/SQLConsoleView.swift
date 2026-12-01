@@ -719,6 +719,17 @@ struct SQLConsoleView: View {
                         }
                         Spacer()
 
+                        Button {
+                            copyAllQueryResults(activeResult)
+                        } label: {
+                            Label(appState.t("复制全部", "Copy All"), systemImage: "doc.on.doc")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(activeResult.rows.isEmpty)
+                        .help(appState.t("复制当前查询结果的全部行和列（TSV，含列名）", "Copy all rows and columns in the current query result as TSV, including column names"))
+
                         if rawResult.isEditable && selectedPinnedID == nil && !appState.isReadOnlyEffective {
                             if isInlineEditEnabled && !inlinePendingChanges.isEmpty {
                                 Button(appState.t("丢弃 (\(inlinePendingChanges.totalChangeCount))", "Discard (\(inlinePendingChanges.totalChangeCount))")) {
@@ -1294,6 +1305,17 @@ struct SQLConsoleView: View {
             executedSQL: source.executedSQL,
             sourceTable: source.sourceTable,
             primaryKeyColumns: source.primaryKeyColumns
+        )
+    }
+
+    private func copyAllQueryResults(_ result: QueryResult) {
+        guard !result.columns.isEmpty, !result.rows.isEmpty else { return }
+        let text = ResultExporter.exportTSV(result: result, includeHeaders: true)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        appState.statusMessage = appState.t(
+            "已复制查询结果全部 \(result.rows.count) 行（TSV，含列名）",
+            "Copied all \(result.rows.count) query-result rows as TSV, including column names"
         )
     }
 

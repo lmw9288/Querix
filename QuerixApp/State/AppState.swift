@@ -12,6 +12,17 @@ import DriverMongoDB
 import SecurityStore
 import AIAssistant
 
+enum TableStructureSection: String {
+    case columns
+    case indexes
+}
+
+struct TableStructureNavigationRequest: Equatable {
+    let id: UUID
+    let tabID: UUID
+    let section: TableStructureSection
+}
+
 enum WorkspaceTabKind: Hashable, Identifiable {
     case tableMetadata(id: UUID, database: String?)
     case tableData(id: UUID, database: String?, tableName: String)
@@ -177,11 +188,13 @@ final class AppState {
     var tableMetadataByDatabase: [String: [TableMetadataSummary]] = [:]
     var objects: [DatabaseObjectSummary] = []
     var cachedColumnsByTable: [String: [ColumnMetadata]] = [:]
+    var cachedIndexesByTable: [String: [IndexMetadata]] = [:]
     var schemaRevision: Int = 0
     var history: [QueryHistoryItem] = []
 
     var tabs: [WorkspaceTabKind] = []
     var selectedTabID: UUID?
+    var tableStructureNavigationRequest: TableStructureNavigationRequest?
     var sqlSessions: [UUID: SQLConsoleSession] = [:]
     var tableDataStates: [UUID: TableDataViewState] = [:]
     var pendingChangeCountsByTab: [UUID: Int] = [:]
@@ -259,6 +272,10 @@ final class AppState {
     var workspaceSessions: [WorkspaceSessionSnapshot] = []
     var themeMode: AppThemeMode = AppThemeMode.loadPersisted()
     var gridDensity: GridRowDensity = GridRowDensity.loadPersisted()
+    var defaultTablePageSize: Int = {
+        let stored = UserDefaults.standard.integer(forKey: "querix.default_table_page_size")
+        return [20, 50, 100, 200, 500, 1000].contains(stored) ? stored : 20
+    }()
     var editorFontSize: Double = {
         let v = UserDefaults.standard.double(forKey: "querix.editor_font_size")
         return v >= 10 && v <= 24 ? v : 13
@@ -272,6 +289,7 @@ final class AppState {
     var customConnectionTags: [String] = UserDefaults.standard.stringArray(forKey: "querix.custom_connection_tags") ?? []
 
     // AI Agent state
+    var agentEngine: AgentEngine = AgentEngine.loadPersisted()
     var agentMode: AgentExecutionMode = .readOnlyExplore
     var agentMessages: [AgentChatMessage] = []
     var agentPinnedTables: [String] = []
@@ -281,7 +299,9 @@ final class AppState {
     var agentStreamingText: String = ""
     private var agentTask: Task<Void, Never>?
     private var columnPreloadTask: Task<Void, Never>?
+    private var tableStructureLoadsInFlight: Set<String> = []
     private let agentRunner = AgentRunner()
+    private let codexAgentRunner = CodexAgentRunner()
 
     private let profileStore = ProfileStore()
     private let secretStore: any SecretStore = VaultSecretStore()
@@ -324,6 +344,13 @@ final class AppState {
     func setGridDensity(_ density: GridRowDensity) {
         gridDensity = density
         GridRowDensity.persist(density)
+    }
+
+    func setDefaultTablePageSize(_ size: Int) {
+        let allowedSizes = [20, 50, 100, 200, 500, 1000]
+        let resolvedSize = allowedSizes.contains(size) ? size : 20
+        defaultTablePageSize = resolvedSize
+        UserDefaults.standard.set(resolvedSize, forKey: "querix.default_table_page_size")
     }
 
     func setEditorFontSize(_ size: Double) {
@@ -1071,8 +1098,11 @@ final class AppState {
         tableMetadataByDatabase = [:]
         objects = []
         cachedColumnsByTable = [:]
+        cachedIndexesByTable = [:]
+        tableStructureLoadsInFlight.removeAll()
         tabs = []
         selectedTabID = nil
+        tableStructureNavigationRequest = nil
         sqlSessions = [:]
         tableDataStates = [:]
         pendingChangeCountsByTab = [:]
@@ -1114,6 +1144,7 @@ final class AppState {
     func refreshSchema() async {
         guard let primaryConn = activeConnection, let profile = activeProfile else { return }
         columnPreloadTask?.cancel()
+        cachedIndexesByTable = [:]
         isLoadingSchema = true
         defer { isLoadingSchema = false }
 
@@ -1238,20 +1269,35 @@ final class AppState {
         return cachedColumnsByTable[table]
     }
 
-    func loadColumnsIfNeeded(database: String?, table: String) async -> [ColumnMetadata] {
-        if let existing = cachedColumns(database: database, table: table) {
-            return existing
+    func cachedIndexes(database: String?, table: String) -> [IndexMetadata]? {
+        if let database, let scoped = cachedIndexesByTable["\(database).\(table)"] {
+            return scoped
         }
+        return cachedIndexesByTable[table]
+    }
+
+    func loadColumnsIfNeeded(database: String?, table: String) async -> [ColumnMetadata] {
+        let existingColumns = cachedColumns(database: database, table: table)
+        let existingIndexes = cachedIndexes(database: database, table: table)
+        if let existingColumns, existingIndexes != nil {
+            return existingColumns
+        }
+        let loadKey = database.map { "db:\($0):table:\(table)" } ?? "table:\(table)"
+        guard !tableStructureLoadsInFlight.contains(loadKey) else { return existingColumns ?? [] }
         guard let conn = connection(for: database) else { return [] }
+        tableStructureLoadsInFlight.insert(loadKey)
+        defer { tableStructureLoadsInFlight.remove(loadKey) }
         if let desc = try? await conn.describeTable(database: database, table: table) {
             if let database {
                 cachedColumnsByTable["\(database).\(table)"] = desc.columns
+                cachedIndexesByTable["\(database).\(table)"] = desc.indexes
             }
             cachedColumnsByTable[table] = desc.columns
+            cachedIndexesByTable[table] = desc.indexes
             schemaRevision &+= 1
             return desc.columns
         }
-        return []
+        return existingColumns ?? []
     }
 
     func refreshTableMetadata(for database: String?) async {
@@ -1307,7 +1353,7 @@ final class AppState {
         }
         let id = UUID()
         if let initialFilter {
-            var state = TableDataViewState()
+            var state = TableDataViewState(pageSize: defaultTablePageSize)
             state.filterColumn = initialFilter.column
             state.filterOperator = initialFilter.op
             state.filterValue = initialFilter.value
@@ -1320,20 +1366,29 @@ final class AppState {
         selectedTabID = tab.id
     }
 
-    func openTableStructure(_ tableName: String, database: String? = nil) {
+    func openTableStructure(
+        _ tableName: String,
+        database: String? = nil,
+        section: TableStructureSection? = nil
+    ) {
         let resolvedDB = database ?? activeDatabases.first ?? activeProfile?.databaseName
+        let tabID: UUID
         if let existing = tabs.first(where: {
             if case .tableStructure(_, let db, let name) = $0 {
                 return name == tableName && db == resolvedDB
             }
             return false
         }) {
-            selectedTabID = existing.id
-            return
+            tabID = existing.id
+        } else {
+            let tab = WorkspaceTabKind.tableStructure(id: UUID(), database: resolvedDB, tableName: tableName)
+            tabs.append(tab)
+            tabID = tab.id
         }
-        let tab = WorkspaceTabKind.tableStructure(id: UUID(), database: resolvedDB, tableName: tableName)
-        tabs.append(tab)
-        selectedTabID = tab.id
+        selectedTabID = tabID
+        if let section {
+            tableStructureNavigationRequest = TableStructureNavigationRequest(id: UUID(), tabID: tabID, section: section)
+        }
     }
 
     func openNewSQLConsole(database: String? = nil, initialTitle: String? = nil, initialSQL: String? = nil) {
@@ -1763,32 +1818,51 @@ final class AppState {
         }
         let modelProfile = aiConfig.activeProfile
         let apiKey = loadAIApiKey(for: modelProfile.id)
+        let selectedAgentEngine = agentEngine
+        let targetConnectionProfile = activeProfile
 
         agentTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await agentRunner.run(
-                    prompt: trimmed,
-                    history: priorHistory,
-                    context: ctx,
-                    toolbox: toolbox,
-                    profile: modelProfile,
-                    apiKey: apiKey,
-                    onProgress: { [weak self] event in
-                        await MainActor.run {
-                            guard let self else { return }
-                            switch event {
-                            case .stepStarted(let toolName, let summary):
-                                self.agentCurrentStepText = "\(toolName): \(summary)"
-                            case .stepCompleted(let step):
-                                self.agentLiveSteps.append(step)
-                                self.agentStreamingText = ""
-                            case .tokenDelta(let delta):
-                                self.agentStreamingText += delta
-                            }
+                let progress: @Sendable (AgentRunProgress) async -> Void = { [weak self] event in
+                    await MainActor.run {
+                        guard let self else { return }
+                        switch event {
+                        case .stepStarted(let toolName, let summary):
+                            self.agentCurrentStepText = "\(toolName): \(summary)"
+                        case .stepCompleted(let step):
+                            self.agentLiveSteps.append(step)
+                            self.agentStreamingText = ""
+                        case .tokenDelta(let delta):
+                            self.agentStreamingText += delta
                         }
                     }
-                )
+                }
+
+                let result: AgentRunResult
+                switch selectedAgentEngine {
+                case .codexCLI:
+                    guard let targetConnectionProfile else {
+                        throw CodexAgentError.appExecutableUnavailable
+                    }
+                    result = try await codexAgentRunner.run(
+                        prompt: trimmed,
+                        history: priorHistory,
+                        context: ctx,
+                        connectionProfile: targetConnectionProfile,
+                        onProgress: progress
+                    )
+                case .configuredModel:
+                    result = try await agentRunner.run(
+                        prompt: trimmed,
+                        history: priorHistory,
+                        context: ctx,
+                        toolbox: toolbox,
+                        profile: modelProfile,
+                        apiKey: apiKey,
+                        onProgress: progress
+                    )
+                }
                 guard !Task.isCancelled else { return }
                 let assistantMsg = AgentChatMessage(
                     role: .assistant,
@@ -1818,8 +1892,14 @@ final class AppState {
         }
     }
 
+    func selectAgentEngine(_ engine: AgentEngine) {
+        agentEngine = engine
+        UserDefaults.standard.set(engine.rawValue, forKey: "querix.ai_agent_engine")
+    }
+
     func stopAgentRun() {
         agentTask?.cancel()
+        Task { await codexAgentRunner.cancelCurrentRun() }
         agentTask = nil
         if isAgentRunning {
             isAgentRunning = false

@@ -3,12 +3,13 @@ import Foundation
 public enum SQLSafetyRisk: Sendable, Equatable, Codable {
     case safe
     case mutating(verb: String)
+    case writeInsideReadOnlyForm(verb: String)
     case dangerousWithoutWhere(verb: String)
     case destructiveDDL(verb: String)
 
     public var requiresConfirmation: Bool {
         switch self {
-        case .dangerousWithoutWhere, .destructiveDDL:
+        case .writeInsideReadOnlyForm, .dangerousWithoutWhere, .destructiveDDL:
             return true
         case .safe, .mutating:
             return false
@@ -19,7 +20,7 @@ public enum SQLSafetyRisk: Sendable, Equatable, Codable {
         switch self {
         case .safe:
             return false
-        case .mutating, .dangerousWithoutWhere, .destructiveDDL:
+        case .mutating, .writeInsideReadOnlyForm, .dangerousWithoutWhere, .destructiveDDL:
             return true
         }
     }
@@ -28,6 +29,8 @@ public enum SQLSafetyRisk: Sendable, Equatable, Codable {
         switch self {
         case .safe, .mutating:
             return nil
+        case .writeInsideReadOnlyForm(let verb):
+            return "A write operation (\(verb)) is embedded in a read-style SQL statement. Review it before continuing."
         case .dangerousWithoutWhere(let verb):
             return "\(verb) statement has no WHERE clause and will affect every row in the table."
         case .destructiveDDL(let verb):
@@ -151,7 +154,11 @@ public enum SQLStatementSplitter {
 
 public enum SQLSafetyAnalyzer {
     private static let readOnlyVerbs: Set<String> = [
-        "SELECT", "WITH", "EXPLAIN", "PRAGMA", "SHOW", "DESCRIBE", "DESC", "VALUES"
+        "SELECT", "EXPLAIN", "PRAGMA", "SHOW", "DESCRIBE", "DESC", "VALUES"
+    ]
+
+    private static let writeVerbsInsideReadOnlyForms: Set<String> = [
+        "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE", "CREATE", "ALTER", "DROP", "TRUNCATE"
     ]
 
     private static let destructiveDDLVerbs: Set<String> = [
@@ -159,10 +166,40 @@ public enum SQLSafetyAnalyzer {
     ]
 
     public static func analyze(_ statement: String) -> SQLSafetyRisk {
-        let stripped = stripCommentsAndLiterals(statement)
+        let statements = SQLStatementSplitter.split(statement)
+        if statements.count > 1 {
+            return highestRisk(in: statements)
+        }
+
+        let singleStatement = statements.first ?? statement
+        let stripped = stripCommentsAndLiterals(singleStatement)
         let tokens = tokenizeUppercased(stripped)
         guard let firstVerb = tokens.first else {
             return .safe
+        }
+
+        if firstVerb == "WITH" {
+            if let writeVerb = tokens.dropFirst().first(where: writeVerbsInsideReadOnlyForms.contains) {
+                return .writeInsideReadOnlyForm(verb: writeVerb)
+            }
+            return .safe
+        }
+
+        if firstVerb == "SELECT", tokens.contains("INTO") {
+            // SELECT INTO creates a table in PostgreSQL and can write files in MySQL.
+            return .writeInsideReadOnlyForm(verb: "SELECT INTO")
+        }
+
+        if firstVerb == "SELECT",
+           let forIndex = tokens.firstIndex(of: "FOR"),
+           let lockVerb = tokens.dropFirst(forIndex + 1).first,
+           ["UPDATE", "SHARE", "NO", "KEY"].contains(lockVerb) {
+            return .writeInsideReadOnlyForm(verb: "SELECT FOR UPDATE/SHARE")
+        }
+
+        if firstVerb == "EXPLAIN", tokens.contains("ANALYZE"),
+           let writeVerb = tokens.dropFirst().first(where: writeVerbsInsideReadOnlyForms.contains) {
+            return .writeInsideReadOnlyForm(verb: "EXPLAIN ANALYZE \(writeVerb)")
         }
 
         if firstVerb == "PRAGMA" {
@@ -200,6 +237,10 @@ public enum SQLSafetyAnalyzer {
             case (_, .dangerousWithoutWhere):
                 worst = risk
             case (.dangerousWithoutWhere, _):
+                continue
+            case (_, .writeInsideReadOnlyForm):
+                worst = risk
+            case (.writeInsideReadOnlyForm, _):
                 continue
             case (.safe, .mutating):
                 worst = risk

@@ -188,7 +188,10 @@ struct FastDataGridView: NSViewRepresentable {
             self.parent = newParent
             guard let tableView else { return }
 
-            foreignKeyByColumn = Dictionary(uniqueKeysWithValues: newParent.foreignKeys.map { ($0.fromColumn, $0) })
+            foreignKeyByColumn = [:]
+            for foreignKey in newParent.foreignKeys where foreignKeyByColumn[foreignKey.fromColumn] == nil {
+                foreignKeyByColumn[foreignKey.fromColumn] = foreignKey
+            }
 
             let resultChanged = lastResultID != newParent.result.id
             let changesChanged = lastPendingChanges != newParent.pendingChanges
@@ -285,7 +288,7 @@ struct FastDataGridView: NSViewRepresentable {
             var maxChars = column.name.count + (column.isPrimaryKey ? 3 : 0) + 2
             let sampleCount = min(result.rows.count, 50)
             for rowIdx in 0..<sampleCount where colIndex < result.rows[rowIdx].count {
-                let len = min(40, result.rows[rowIdx][colIndex].displayText.count)
+                let len = result.rows[rowIdx][colIndex].displayText.prefix(40).count
                 if len > maxChars { maxChars = len }
             }
             return max(72, min(320, CGFloat(maxChars) * 8.2 + 24))

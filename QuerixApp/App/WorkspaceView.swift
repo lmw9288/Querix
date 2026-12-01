@@ -491,8 +491,8 @@ struct WorkspaceView: View {
                     isMySQLMultiDB: appState.activeProfile?.kind == .mysql
                 )
                 .id(tab.id)
-            case .tableStructure(_, let database, let tableName):
-                TableStructureView(database: database, tableName: tableName)
+            case .tableStructure(let id, let database, let tableName):
+                TableStructureView(tabID: id, database: database, tableName: tableName)
                     .id(tab.id)
             case .sqlConsole(let id, let database, _):
                 SQLConsoleView(consoleID: id, database: database)
@@ -589,7 +589,7 @@ struct WorkspaceView: View {
                     }
 
                     ScrollView {
-                        VStack(spacing: 6) {
+                        LazyVStack(spacing: 6) {
                             ForEach(appState.profiles) { profile in
                                 HStack(spacing: 8) {
                                     Button {

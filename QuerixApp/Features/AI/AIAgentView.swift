@@ -50,10 +50,42 @@ struct AIAgentView: View {
                     .font(.headline)
 
                 Menu {
+                    Section(appState.t("智能体引擎", "Agent Engine")) {
+                        Button {
+                            appState.selectAgentEngine(.codexCLI)
+                        } label: {
+                            HStack {
+                                Text(appState.t("Codex CLI Agent", "Codex CLI Agent"))
+                                if appState.agentEngine == .codexCLI {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        .disabled(CodexAgentRunner.executableURL() == nil)
+                        .help(appState.t("使用本机 Codex CLI 与当前数据库只读连接", "Use local Codex CLI with the active read-only database connection"))
+
+                        Button {
+                            appState.selectAgentEngine(.configuredModel)
+                        } label: {
+                            HStack {
+                                Text(appState.t("配置的模型 Agent", "Configured Model Agent"))
+                                if appState.agentEngine == .configuredModel {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                    if CodexAgentRunner.executableURL() == nil {
+                        Text(appState.t("未找到 Codex CLI", "Codex CLI not found"))
+                    }
+                    Divider()
                     Section(appState.t("当前模型", "Active Model")) {
                         ForEach(appState.aiConfig.profiles) { prof in
                             Button {
-                                Task { await appState.selectAIModelProfile(prof.id) }
+                                Task {
+                                    await appState.selectAIModelProfile(prof.id)
+                                    appState.selectAgentEngine(.configuredModel)
+                                }
                             } label: {
                                 HStack {
                                     Text("\(prof.name) (\(prof.model))")
@@ -70,7 +102,9 @@ struct AIAgentView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(appState.aiConfig.activeProfile.model)
+                        Text(appState.agentEngine == .codexCLI
+                             ? appState.t("Codex Agent", "Codex Agent")
+                             : appState.aiConfig.activeProfile.model)
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8, weight: .bold))
@@ -83,7 +117,7 @@ struct AIAgentView: View {
                     .clipShape(Capsule())
                 }
                 .menuStyle(.borderlessButton)
-                .help(appState.t("切换模型或配置自定义接口", "Switch Model or Add Custom Endpoint"))
+                .help(appState.t("切换 Agent 引擎或配置的模型", "Switch the agent engine or configured model"))
 
                 Spacer()
 

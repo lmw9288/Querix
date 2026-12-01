@@ -97,18 +97,19 @@ public final class AppLogger: @unchecked Sendable {
     }
 
     public func record(level: LogLevel, category: String, message: String) {
-        let entry = LogEntry(level: level, category: category, message: message)
+        let safeMessage = Self.redactSensitiveValues(in: message)
+        let entry = LogEntry(level: level, category: category, message: safeMessage)
         let line = entry.formattedLine(using: dateFormatter)
 
         switch level {
         case .debug:
-            osLogger.debug("[\(category, privacy: .public)] \(message, privacy: .public)")
+            osLogger.debug("[\(category, privacy: .private)] \(safeMessage, privacy: .private)")
         case .info:
-            osLogger.info("[\(category, privacy: .public)] \(message, privacy: .public)")
+            osLogger.info("[\(category, privacy: .private)] \(safeMessage, privacy: .private)")
         case .warning:
-            osLogger.warning("[\(category, privacy: .public)] \(message, privacy: .public)")
+            osLogger.warning("[\(category, privacy: .private)] \(safeMessage, privacy: .private)")
         case .error:
-            osLogger.error("[\(category, privacy: .public)] \(message, privacy: .public)")
+            osLogger.error("[\(category, privacy: .private)] \(safeMessage, privacy: .private)")
         }
 
         lock.lock()
@@ -124,16 +125,22 @@ public final class AppLogger: @unchecked Sendable {
     public func recentEntries(minimumLevel: LogLevel = .debug) -> [LogEntry] {
         lock.lock()
         defer { lock.unlock() }
-        if minimumLevel == .debug {
-            return entries
+
+        var merged: [String: LogEntry] = [:]
+        for entry in readPersistedEntriesLocked() + entries {
+            merged[entry.formattedLine(using: dateFormatter)] = entry
         }
-        return entries.filter { $0.level >= minimumLevel }
+        let recent = merged.values.sorted { $0.timestamp < $1.timestamp }
+        let bounded = Array(recent.suffix(maxMemoryEntries))
+        return minimumLevel == .debug ? bounded : bounded.filter { $0.level >= minimumLevel }
     }
 
     public func readLogFileText() -> String {
         lock.lock()
         defer { lock.unlock() }
-        return (try? String(contentsOf: logFileURL, encoding: .utf8)) ?? ""
+        return [logFileURL.appendingPathExtension("1"), logFileURL]
+            .compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+            .joined()
     }
 
     public func clear() {
@@ -143,6 +150,45 @@ public final class AppLogger: @unchecked Sendable {
         try? FileManager.default.removeItem(at: logFileURL)
         let rotatedURL = logFileURL.appendingPathExtension("1")
         try? FileManager.default.removeItem(at: rotatedURL)
+    }
+
+    private func readPersistedEntriesLocked() -> [LogEntry] {
+        var persistedEntries: [LogEntry] = []
+        for url in [logFileURL.appendingPathExtension("1"), logFileURL] {
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            persistedEntries.append(contentsOf: text.split(whereSeparator: \.isNewline).compactMap {
+                parsePersistedLine(String($0))
+            })
+        }
+        return persistedEntries
+    }
+
+    private func parsePersistedLine(_ line: String) -> LogEntry? {
+        let parts = line.components(separatedBy: "] ")
+        guard parts.count >= 4,
+              parts[0].hasPrefix("["),
+              parts[1].hasPrefix("["),
+              parts[2].hasPrefix("[") else { return nil }
+
+        let timestampText = String(parts[0].dropFirst())
+        let levelText = String(parts[1].dropFirst())
+        let category = String(parts[2].dropFirst())
+        let message = parts.dropFirst(3).joined(separator: "] ")
+        guard let timestamp = dateFormatter.date(from: timestampText),
+              let level = LogLevel(rawValue: levelText) else { return nil }
+        return LogEntry(timestamp: timestamp, level: level, category: category, message: message)
+    }
+
+    private static func redactSensitiveValues(in message: String) -> String {
+        let patterns: [(String, String)] = [
+            (#"(?i)(["']?(?:password|passwd|pwd|secret|token|api[_-]?key)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)"#, "$1[REDACTED]"),
+            (#"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+(@)"#, "$1[REDACTED]$2")
+        ]
+        return patterns.reduce(message) { value, pattern in
+            guard let regex = try? NSRegularExpression(pattern: pattern.0) else { return value }
+            let range = NSRange(value.startIndex..<value.endIndex, in: value)
+            return regex.stringByReplacingMatches(in: value, range: range, withTemplate: pattern.1)
+        }
     }
 
     private func appendLineToDiskLocked(_ line: String) {
@@ -161,6 +207,7 @@ public final class AppLogger: @unchecked Sendable {
         } else {
             try? data.write(to: logFileURL, options: .atomic)
         }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logFileURL.path)
     }
 
     private func rotateIfNeededLocked() {
@@ -172,5 +219,6 @@ public final class AppLogger: @unchecked Sendable {
         let backupURL = logFileURL.appendingPathExtension("1")
         try? FileManager.default.removeItem(at: backupURL)
         try? FileManager.default.moveItem(at: logFileURL, to: backupURL)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupURL.path)
     }
 }

@@ -471,17 +471,17 @@ struct QuerixCoreTests {
         #expect(tableRanked.first?.kind == .table)
 
         let sshCfg = """
-        Host prod-bastion
-            HostName 10.0.1.5
-            User deploy
+        Host test-bastion
+            HostName 192.0.2.10
+            User test-user
             Port 2222
-            IdentityFile ~/.ssh/prod_key
+            IdentityFile ~/.ssh/id_test_key
         """
         let hosts = SSHConfigParser.parse(sshCfg)
         #expect(hosts.count == 1)
-        #expect(hosts[0].alias == "prod-bastion")
+        #expect(hosts[0].alias == "test-bastion")
         #expect(hosts[0].port == 2222)
-        #expect(hosts[0].username == "deploy")
+        #expect(hosts[0].username == "test-user")
     }
 
     @Test("SQLParameterEngine, DataMaskingEngine, MockDataGenerator, ImpactSQL, and XLSX/JSONL/UPSERT export")
@@ -617,13 +617,13 @@ struct QuerixCoreTests {
 
         // 4. SSH ProxyJump parse
         let jumpCfg = """
-        Host internal-db
-            HostName 10.2.0.9
-            User admin
-            ProxyJump bastion.corp:22
+        Host test-db
+            HostName 198.51.100.10
+            User test-user
+            ProxyJump jump.example.test:22
         """
         let parsedHosts = SSHConfigParser.parse(jumpCfg)
-        #expect(parsedHosts.first?.proxyJump == "bastion.corp:22")
+        #expect(parsedHosts.first?.proxyJump == "jump.example.test:22")
     }
 
     @Test("DataDiffEngine, NotebookExporter, and FederatedQueryParser work cleanly")

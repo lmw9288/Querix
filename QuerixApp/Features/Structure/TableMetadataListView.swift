@@ -42,6 +42,13 @@ struct TableMetadataListView: View {
         var sortEngine: String { (item.engine ?? "").lowercased() }
         var sortColumns: Int { item.columnCount ?? -1 }
         var sortRows: Int64 { item.rowCountEstimate ?? -1 }
+        var updatedAtText: String? {
+            guard let updatedAt = item.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines), !updatedAt.isEmpty else {
+                return nil
+            }
+            return updatedAt
+        }
+        var sortUpdatedAt: String { updatedAtText ?? "" }
         var sortDataBytes: Int64 { item.dataBytes ?? -1 }
         var sortIndexBytes: Int64 { item.indexBytes ?? -1 }
         var sortTotalBytes: Int64 { item.totalBytes ?? -1 }
@@ -76,97 +83,10 @@ struct TableMetadataListView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Table(sortedRows, selection: $selectedRowID, sortOrder: $sortOrder) {
-                    TableColumn(appState.t("数据库", "Database"), value: \.sortDatabase) { row in
-                        Text(row.item.database ?? row.item.schema ?? "main")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                    .width(min: 80, ideal: 115)
-
-                    TableColumn(appState.t("表名", "Table Name"), value: \.sortName) { row in
-                        HStack(spacing: 6) {
-                            Image(systemName: row.item.kind == .view ? "eye" : "tablecells")
-                                .font(.caption)
-                                .foregroundStyle(row.item.kind == .view ? .orange : Color.accentColor)
-                            Text(row.item.name)
-                                .font(.system(.callout, design: .monospaced).weight(.medium))
-                                .lineLimit(1)
-                        }
-                    }
-                    .width(min: 150, ideal: 220)
-
-                    TableColumn(appState.t("类型", "Type"), value: \.sortKind) { row in
-                        Text(row.item.kind == .view ? "VIEW" : "TABLE")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background((row.item.kind == .view ? Color.orange : Color.blue).opacity(0.14))
-                            .foregroundStyle(row.item.kind == .view ? .orange : .blue)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                    }
-                    .width(min: 62, ideal: 72)
-
-                    TableColumn(appState.t("引擎", "Engine"), value: \.sortEngine) { row in
-                        Text(row.item.engine ?? "—")
-                            .font(.callout)
-                            .foregroundStyle(row.item.engine == nil ? .tertiary : .primary)
-                    }
-                    .width(min: 70, ideal: 90)
-
-                    TableColumn(appState.t("列数", "Cols"), value: \.sortColumns) { row in
-                        Text(row.item.columnCount.map(String.init) ?? "—")
-                            .font(.system(.callout, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    .width(min: 50, ideal: 60)
-
-                    TableColumn(appState.t("估算行数", "Rows (Est.)"), value: \.sortRows) { row in
-                        Text(row.item.rowCountEstimate.map(formatInteger) ?? "—")
-                            .font(.system(.callout, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    .width(min: 85, ideal: 105)
-
-                    TableColumn(appState.t("数据大小", "Data Size"), value: \.sortDataBytes) { row in
-                        Text(row.item.dataBytes.map(formatBytes) ?? "—")
-                            .font(.system(.callout, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    .width(min: 80, ideal: 95)
-
-                    TableColumn(appState.t("索引大小", "Index Size"), value: \.sortIndexBytes) { row in
-                        Text(row.item.indexBytes.map(formatBytes) ?? "—")
-                            .font(.system(.callout, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    .width(min: 80, ideal: 95)
-
-                    TableColumn(appState.t("总大小", "Total Size"), value: \.sortTotalBytes) { row in
-                        Text(row.item.totalBytes.map(formatBytes) ?? "—")
-                            .font(.system(.callout, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    .width(min: 80, ideal: 100)
-
-                    TableColumn(appState.t("注释", "Comment"), value: \.sortComment) { row in
-                        Text(row.item.comment ?? "")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .width(min: 110, ideal: 200)
-                }
-                .contextMenu(forSelectionType: String.self) { ids in
-                    if let firstID = ids.first,
-                       let row = sortedRows.first(where: { $0.id == firstID }) {
-                        rowContextMenu(row.item)
-                    }
-                } primaryAction: { ids in
-                    if let firstID = ids.first,
-                       let row = sortedRows.first(where: { $0.id == firstID }) {
-                        appState.openTableData(row.item.name, database: row.item.database)
-                    }
+                if #available(macOS 14.5, *) {
+                    metadataTable(columns: modernMetadataColumns)
+                } else {
+                    metadataTable(columns: legacyMetadataColumns)
                 }
             }
 
@@ -188,6 +108,126 @@ struct TableMetadataListView: View {
                 .keyboardShortcut("f", modifiers: .command)
                 .hidden()
         }
+    }
+
+    private func metadataTable<Columns: TableColumnContent>(
+        columns: Columns
+    ) -> some View where Columns.TableRowValue == MetadataRow,
+                        Columns.TableColumnSortComparator == KeyPathComparator<MetadataRow> {
+        Table(sortedRows, selection: $selectedRowID, sortOrder: $sortOrder) {
+            columns
+        }
+        .contextMenu(forSelectionType: String.self) { ids in
+            if let firstID = ids.first,
+               let row = sortedRows.first(where: { $0.id == firstID }) {
+                rowContextMenu(row.item)
+            }
+        } primaryAction: { ids in
+            if let firstID = ids.first,
+               let row = sortedRows.first(where: { $0.id == firstID }) {
+                appState.openTableData(row.item.name, database: row.item.database)
+            }
+        }
+    }
+
+    @TableColumnBuilder<MetadataRow, KeyPathComparator<MetadataRow>>
+    private var sharedMetadataColumns: some TableColumnContent<MetadataRow, KeyPathComparator<MetadataRow>> {
+        TableColumn(appState.t("数据库", "Database"), value: \.sortDatabase) { row in
+            Text(row.item.database ?? row.item.schema ?? "main")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+        .width(min: 80, ideal: 115)
+
+        TableColumn(appState.t("表名", "Table Name"), value: \.sortName) { row in
+            MetadataNameCell(
+                name: row.item.name,
+                kind: row.item.kind,
+                updatedAt: row.item.updatedAt,
+                updatedAtLabel: appState.t("最近更新", "Updated")
+            )
+        }
+        .width(min: 150, ideal: 220)
+
+        TableColumn(appState.t("类型", "Type"), value: \.sortKind) { row in
+            Text(row.item.kind == .view ? "VIEW" : "TABLE")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background((row.item.kind == .view ? Color.orange : Color.blue).opacity(0.14))
+                .foregroundStyle(row.item.kind == .view ? .orange : .blue)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+        }
+        .width(min: 62, ideal: 72)
+
+        TableColumn(appState.t("引擎", "Engine"), value: \.sortEngine) { row in
+            Text(row.item.engine ?? "—")
+                .font(.callout)
+                .foregroundStyle(row.item.engine == nil ? .tertiary : .primary)
+        }
+        .width(min: 70, ideal: 90)
+
+        TableColumn(appState.t("列数", "Cols"), value: \.sortColumns) { row in
+            Text(row.item.columnCount.map(String.init) ?? "—")
+                .font(.system(.callout, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .width(min: 50, ideal: 60)
+
+        TableColumn(appState.t("估算行数", "Rows (Est.)"), value: \.sortRows) { row in
+            Text(row.item.rowCountEstimate.map(formatInteger) ?? "—")
+                .font(.system(.callout, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .width(min: 85, ideal: 105)
+
+        TableColumn(appState.t("数据大小", "Data Size"), value: \.sortDataBytes) { row in
+            Text(row.item.dataBytes.map(formatBytes) ?? "—")
+                .font(.system(.callout, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .width(min: 80, ideal: 95)
+
+        TableColumn(appState.t("索引大小", "Index Size"), value: \.sortIndexBytes) { row in
+            Text(row.item.indexBytes.map(formatBytes) ?? "—")
+                .font(.system(.callout, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .width(min: 80, ideal: 95)
+
+        TableColumn(appState.t("总大小", "Total Size"), value: \.sortTotalBytes) { row in
+            Text(row.item.totalBytes.map(formatBytes) ?? "—")
+                .font(.system(.callout, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .width(min: 80, ideal: 100)
+    }
+
+    @available(macOS 14.5, *)
+    @TableColumnBuilder<MetadataRow, KeyPathComparator<MetadataRow>>
+    private var modernMetadataColumns: some TableColumnContent<MetadataRow, KeyPathComparator<MetadataRow>> {
+        sharedMetadataColumns
+
+        TableColumnForEach(MetadataTextColumn.allCases) { column in
+            TableColumn(appState.t(column.titleChinese, column.titleEnglish), value: column.sortKeyPath) { row in
+                MetadataTextCell(
+                    text: column.value(for: row),
+                    isPlaceholder: column.isPlaceholder(for: row),
+                    monospaced: column == .updatedAt
+                )
+            }
+            .width(min: column.minimumWidth, ideal: column.idealWidth)
+        }
+    }
+
+    @TableColumnBuilder<MetadataRow, KeyPathComparator<MetadataRow>>
+    private var legacyMetadataColumns: some TableColumnContent<MetadataRow, KeyPathComparator<MetadataRow>> {
+        sharedMetadataColumns
+
+        TableColumn(appState.t("注释", "Comment"), value: \.sortComment) { row in
+            MetadataTextCell(text: row.item.comment ?? "", isPlaceholder: false)
+        }
+        .width(min: 110, ideal: 200)
     }
 
     private var headerBar: some View {
@@ -338,7 +378,7 @@ struct TableMetadataListView: View {
                         Text(appState.t("创建: \(created)", "Created: \(created)"))
                     }
                     if let updated = item.updatedAt {
-                        Text(appState.t("更新: \(updated)", "Updated: \(updated)"))
+                        Text(appState.t("最近更新: \(updated)", "Last Updated: \(updated)"))
                     }
                     if let comment = item.comment {
                         Text(appState.t("注释: \(comment)", "Comment: \(comment)"))
@@ -432,6 +472,7 @@ struct TableMetadataListView: View {
                 if q.isEmpty { return true }
                 return item.name.lowercased().contains(q)
                     || (item.engine?.lowercased().contains(q) ?? false)
+                    || (item.updatedAt?.lowercased().contains(q) ?? false)
                     || (item.comment?.lowercased().contains(q) ?? false)
                     || (item.database?.lowercased().contains(q) ?? false)
             }
@@ -495,5 +536,88 @@ struct TableMetadataListView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
         appState.statusMessage = appState.t("已复制 \(sortedRows.count) 条表元数据为 CSV", "Copied \(sortedRows.count) table metadata rows as CSV")
+    }
+}
+
+private enum MetadataTextColumn: String, CaseIterable, Identifiable {
+    case updatedAt
+    case comment
+
+    var id: String { rawValue }
+
+    var titleChinese: String {
+        switch self {
+        case .updatedAt: return "最近更新"
+        case .comment: return "注释"
+        }
+    }
+
+    var titleEnglish: String {
+        switch self {
+        case .updatedAt: return "Last Updated"
+        case .comment: return "Comment"
+        }
+    }
+
+    var sortKeyPath: KeyPath<TableMetadataListView.MetadataRow, String> {
+        switch self {
+        case .updatedAt: return \.sortUpdatedAt
+        case .comment: return \.sortComment
+        }
+    }
+
+    var minimumWidth: CGFloat { self == .updatedAt ? 125 : 110 }
+    var idealWidth: CGFloat { self == .updatedAt ? 155 : 200 }
+
+    func value(for row: TableMetadataListView.MetadataRow) -> String {
+        switch self {
+        case .updatedAt: return row.updatedAtText ?? "—"
+        case .comment: return row.item.comment ?? ""
+        }
+    }
+
+    func isPlaceholder(for row: TableMetadataListView.MetadataRow) -> Bool {
+        self == .updatedAt && row.updatedAtText == nil
+    }
+}
+
+private struct MetadataNameCell: View {
+    let name: String
+    let kind: TableObjectKind
+    let updatedAt: String?
+    let updatedAtLabel: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Image(systemName: kind == .view ? "eye" : "tablecells")
+                    .font(.caption)
+                    .foregroundStyle(kind == .view ? .orange : Color.accentColor)
+                Text(name)
+                    .font(.system(.callout, design: .monospaced).weight(.medium))
+                    .lineLimit(1)
+            }
+            if #unavailable(macOS 14.5),
+               let timestamp = updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !timestamp.isEmpty {
+                Text("\(updatedAtLabel): \(timestamp)")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+private struct MetadataTextCell: View {
+    let text: String
+    let isPlaceholder: Bool
+    var monospaced: Bool = false
+
+    var body: some View {
+        Text(text)
+            .font(monospaced ? .system(.caption, design: .monospaced) : .callout)
+            .foregroundStyle(isPlaceholder ? Color.secondary.opacity(0.65) : Color.secondary)
+            .lineLimit(1)
     }
 }

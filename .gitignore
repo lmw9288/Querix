@@ -1,8 +1,35 @@
 .DS_Store
 .derivedData/
+DerivedData/
+build/
+dist/
+*.xcarchive/
+*.dSYM/
 **/.build/
 **/.swiftpm/
 *.xcodeproj/xcuserdata/
 *.xcodeproj/project.xcworkspace/xcuserdata/
 *.xcworkspace/xcuserdata/
-DerivedData/
+*.xcuserstate
+*.xccheckout
+*.moved-aside
+
+# Local credentials, environment files, and signing material
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+*.vault
+*.log
+secrets.vault
+.vault.key
+connections.json
+
+# SQLite temporary files
+*.sqlite-shm
+*.sqlite-wal
