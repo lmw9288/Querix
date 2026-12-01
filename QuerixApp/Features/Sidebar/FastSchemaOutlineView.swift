@@ -346,6 +346,14 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                     childNodes.append(objNode)
                 }
 
+                if state.activeProfile?.kind == .redis {
+                    if let keyCount = state.redisKeyCountsByDatabase[db], let displayCount = Int(exactly: keyCount) {
+                        tableCount = displayCount
+                    } else {
+                        tableCount = -1
+                    }
+                }
+
                 let dbID = "db:\(db)"
                 seenIDs.insert(dbID)
                 let dbNode = node(id: dbID, kind: .database(name: db, tableCount: tableCount))
@@ -452,7 +460,7 @@ struct FastSchemaOutlineView: NSViewRepresentable {
                     title: name,
                     titleFont: .systemFont(ofSize: 12.5, weight: .semibold),
                     titleColor: .labelColor,
-                    trailingText: "\(tableCount)",
+                    trailingText: tableCount < 0 ? "–" : "\(tableCount)",
                     trailingFont: .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
                 )
 

@@ -300,12 +300,46 @@ public struct RedisDriver: DatabaseDriver, Sendable {
     }
 }
 
+private actor RedisCommandGate {
+    private var isLocked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        if !isLocked {
+            isLocked = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            isLocked = false
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
+public struct RedisKeyScanPage: Sendable, Hashable {
+    public let cursor: String
+    public let keys: [String]
+
+    public init(cursor: String, keys: [String]) {
+        self.cursor = cursor
+        self.keys = keys
+    }
+}
+
 public actor RedisDriverConnection: DatabaseConnection {
     public let profile: ConnectionProfile
     public let dialect: any SQLDialect = RedisDialect()
 
     private let channel: Channel
     private let handler: RESPClientHandler
+    private let commandGate = RedisCommandGate()
     private var tunnel: SSHTunnel?
     private var currentDBIndex: Int = 0
     private var isClosed = false
@@ -332,7 +366,31 @@ public actor RedisDriverConnection: DatabaseConnection {
         self.tunnel = tunnel
     }
 
-    fileprivate func sendCommand(_ args: [String]) async throws -> RESPValue {
+    fileprivate func sendCommand(_ args: [String], database: String? = nil) async throws -> RESPValue {
+        await commandGate.acquire()
+        do {
+            if let dbName = database ?? profile.databaseName,
+               let target = RedisDriver.parseDBIndex(dbName),
+               target != currentDBIndex {
+                _ = try await sendRawCommand(["SELECT", String(target)])
+                currentDBIndex = target
+            }
+
+            let response = try await sendRawCommand(args)
+            if args.first?.uppercased() == "SELECT",
+               let requestedDB = args.dropFirst().first,
+               let target = Int(requestedDB) {
+                currentDBIndex = target
+            }
+            await commandGate.release()
+            return response
+        } catch {
+            await commandGate.release()
+            throw error
+        }
+    }
+
+    private func sendRawCommand(_ args: [String]) async throws -> RESPValue {
         guard !isClosed, channel.isActive else {
             throw DatabaseError.closed
         }
@@ -345,14 +403,6 @@ public actor RedisDriverConnection: DatabaseConnection {
             throw DatabaseError.queryFailed(msg)
         }
         return response
-    }
-
-    private func ensureDatabaseSelected(_ database: String?) async throws {
-        let target = RedisDriver.parseDBIndex(database ?? profile.databaseName) ?? 0
-        if target != currentDBIndex {
-            _ = try await sendCommand(["SELECT", String(target)])
-            currentDBIndex = target
-        }
     }
 
     public func testConnection() async throws {
@@ -369,65 +419,61 @@ public actor RedisDriverConnection: DatabaseConnection {
         return (0..<count).map { "db\($0)" }
     }
 
+    public func scanKeyPage(
+        database: String?,
+        cursor: String,
+        count: Int = 200,
+        matchPattern: String? = nil
+    ) async throws -> RedisKeyScanPage {
+        let safeCount = min(max(count, 1), 1_000)
+        var command = ["SCAN", cursor]
+        if let matchPattern, !matchPattern.isEmpty {
+            command += ["MATCH", matchPattern]
+        }
+        command += ["COUNT", String(safeCount)]
+        let response = try await sendCommand(command, database: database)
+        let items = response.arrayItems
+        guard items.count >= 2 else {
+            throw DatabaseError.queryFailed("Redis SCAN returned an invalid cursor response.")
+        }
+        let nextCursor = items[0].stringValue ?? "0"
+        let keys = items[1].arrayItems.compactMap(\.stringValue)
+        return RedisKeyScanPage(cursor: nextCursor, keys: keys)
+    }
+
     public func listObjects(database: String?) async throws -> [DatabaseObjectSummary] {
-        try await ensureDatabaseSelected(database)
-        let targetDB = "db\(currentDBIndex)"
-        let keys = try await scanAllKeys(maxKeys: 500)
-        var summaries: [DatabaseObjectSummary] = []
-        for key in keys {
-            let typeName = (try? await sendCommand(["TYPE", key]).stringValue) ?? "string"
-            summaries.append(DatabaseObjectSummary(
+        let databaseIndex = RedisDriver.parseDBIndex(database ?? profile.databaseName) ?? 0
+        let targetDB = "db\(databaseIndex)"
+        let keys = try await scanAllKeys(maxKeys: 500, database: database)
+        return keys.map { key in
+            DatabaseObjectSummary(
                 schema: targetDB,
                 name: key,
                 kind: .key,
-                detail: typeName.uppercased()
-            ))
+                detail: "KEY"
+            )
         }
-        return summaries
     }
 
     public func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {
-        try await ensureDatabaseSelected(database)
-        let targetDB = "db\(currentDBIndex)"
-        let keys = try await scanAllKeys(maxKeys: 300)
-        var list: [TableMetadataSummary] = []
-        for key in keys {
-            let typeName = ((try? await sendCommand(["TYPE", key]).stringValue) ?? "string").lowercased()
-            let ttlVal = (try? await sendCommand(["TTL", key]).int64Value) ?? -1
-            let count: Int64? = {
-                nil
-            }()
-            _ = count
-            let memBytes = try? await sendCommand(["MEMORY", "USAGE", key]).int64Value
-            let itemCount: Int64?
-            switch typeName {
-            case "hash":
-                itemCount = try? await sendCommand(["HLEN", key]).int64Value
-            case "list":
-                itemCount = try? await sendCommand(["LLEN", key]).int64Value
-            case "set":
-                itemCount = try? await sendCommand(["SCARD", key]).int64Value
-            case "zset":
-                itemCount = try? await sendCommand(["ZCARD", key]).int64Value
-            default:
-                itemCount = 1
-            }
-            let ttlDesc = ttlVal >= 0 ? "TTL \(ttlVal)s" : "Persistent"
-            list.append(TableMetadataSummary(
+        let databaseIndex = RedisDriver.parseDBIndex(database ?? profile.databaseName) ?? 0
+        let targetDB = "db\(databaseIndex)"
+        let keys = try await scanAllKeys(maxKeys: 300, database: database)
+        return keys.map { key in
+            TableMetadataSummary(
                 database: targetDB,
                 schema: targetDB,
                 name: key,
                 kind: .key,
-                engine: "Redis \(typeName.uppercased())",
-                rowCountEstimate: itemCount,
-                dataBytes: memBytes,
+                engine: "Redis KEY",
+                rowCountEstimate: nil,
+                dataBytes: nil,
                 indexBytes: nil,
-                totalBytes: memBytes,
-                comment: ttlDesc,
-                columnCount: typeName == "hash" || typeName == "zset" ? 2 : 1
-            ))
+                totalBytes: nil,
+                comment: nil,
+                columnCount: nil
+            )
         }
-        return list
     }
 
     public func listAllColumns(database: String?) async throws -> [String: [ColumnMetadata]] {
@@ -435,9 +481,10 @@ public actor RedisDriverConnection: DatabaseConnection {
     }
 
     public func describeTable(database: String?, table: String) async throws -> TableStructure {
-        try await ensureDatabaseSelected(database)
-        let typeName = ((try? await sendCommand(["TYPE", table]).stringValue) ?? "string").lowercased()
-        let ttl = (try? await sendCommand(["TTL", table]).int64Value) ?? -1
+        let databaseIndex = RedisDriver.parseDBIndex(database ?? profile.databaseName) ?? 0
+        let targetDB = "db\(databaseIndex)"
+        let typeName = ((try? await sendCommand(["TYPE", table], database: database).stringValue) ?? "string").lowercased()
+        let ttl = (try? await sendCommand(["TTL", table], database: database).int64Value) ?? -1
         let cols: [ColumnMetadata]
         switch typeName {
         case "hash":
@@ -468,11 +515,11 @@ public actor RedisDriverConnection: DatabaseConnection {
         let ddl = """
         # Redis Key: \(table)
         # Type: \(typeName.uppercased())
-        # Database: db\(currentDBIndex)
+        # Database: \(targetDB)
         # TTL: \(ttl >= 0 ? "\(ttl) seconds" : "No expiry (-1)")
         """
         return TableStructure(
-            schema: "db\(currentDBIndex)",
+            schema: targetDB,
             name: table,
             columns: cols,
             indexes: [],
@@ -492,9 +539,8 @@ public actor RedisDriverConnection: DatabaseConnection {
         sort: TableSortOrder?,
         filter: TableFilter?
     ) async throws -> QueryResult {
-        try await ensureDatabaseSelected(database)
         let start = CFAbsoluteTimeGetCurrent()
-        let typeName = ((try? await sendCommand(["TYPE", table]).stringValue) ?? "none").lowercased()
+        let typeName = ((try? await sendCommand(["TYPE", table], database: database).stringValue) ?? "none").lowercased()
 
         let columns: [ColumnMetadata]
         var rows: [[CellValue]] = []
@@ -506,7 +552,7 @@ public actor RedisDriverConnection: DatabaseConnection {
                 ColumnMetadata(name: "key", declaredType: "TEXT", isPrimaryKey: true),
                 ColumnMetadata(name: "value", declaredType: "TEXT")
             ]
-            let resp = try await sendCommand(["GET", table])
+            let resp = try await sendCommand(["GET", table], database: database)
             if let s = resp.stringValue {
                 rows = [[.text(table), .text(s)]]
                 totalCount = 1
@@ -517,46 +563,34 @@ public actor RedisDriverConnection: DatabaseConnection {
                 ColumnMetadata(name: "field", declaredType: "TEXT", isPrimaryKey: true),
                 ColumnMetadata(name: "value", declaredType: "TEXT")
             ]
-            let items = try await sendCommand(["HGETALL", table]).arrayItems
-            var allRows: [[CellValue]] = []
-            var idx = 0
-            while idx + 1 < items.count {
-                allRows.append([
-                    .text(items[idx].stringValue ?? ""),
-                    .text(items[idx + 1].stringValue ?? "")
-                ])
-                idx += 2
-            }
-            totalCount = Int64(allRows.count)
-            rows = slicePage(allRows, page: page)
+            totalCount = (try? await sendCommand(["HLEN", table], database: database).int64Value) ?? 0
+            rows = try await scanHashPage(table: table, database: database, page: page, totalCount: totalCount)
 
         case "list":
             columns = [
                 ColumnMetadata(name: "index", declaredType: "INTEGER", isPrimaryKey: true),
                 ColumnMetadata(name: "value", declaredType: "TEXT")
             ]
-            totalCount = (try? await sendCommand(["LLEN", table]).int64Value) ?? 0
+            totalCount = (try? await sendCommand(["LLEN", table], database: database).int64Value) ?? 0
             let stop = page.offset + max(0, page.limit - 1)
-            let items = try await sendCommand(["LRANGE", table, String(page.offset), String(stop)]).arrayItems
+            let items = try await sendCommand(["LRANGE", table, String(page.offset), String(stop)], database: database).arrayItems
             for (i, item) in items.enumerated() {
                 rows.append([.integer(Int64(page.offset + i)), .text(item.stringValue ?? "")])
             }
 
         case "set":
             columns = [ColumnMetadata(name: "member", declaredType: "TEXT", isPrimaryKey: true)]
-            let items = try await sendCommand(["SMEMBERS", table]).arrayItems
-            let allRows = items.map { [CellValue.text($0.stringValue ?? "")] }
-            totalCount = Int64(allRows.count)
-            rows = slicePage(allRows, page: page)
+            totalCount = (try? await sendCommand(["SCARD", table], database: database).int64Value) ?? 0
+            rows = try await scanSetPage(table: table, database: database, page: page, totalCount: totalCount)
 
         case "zset":
             columns = [
                 ColumnMetadata(name: "member", declaredType: "TEXT", isPrimaryKey: true),
                 ColumnMetadata(name: "score", declaredType: "DOUBLE")
             ]
-            totalCount = (try? await sendCommand(["ZCARD", table]).int64Value) ?? 0
+            totalCount = (try? await sendCommand(["ZCARD", table], database: database).int64Value) ?? 0
             let stop = page.offset + max(0, page.limit - 1)
-            let items = try await sendCommand(["ZRANGE", table, String(page.offset), String(stop), "WITHSCORES"]).arrayItems
+            let items = try await sendCommand(["ZRANGE", table, String(page.offset), String(stop), "WITHSCORES"], database: database).arrayItems
             var idx = 0
             while idx + 1 < items.count {
                 let member = items[idx].stringValue ?? ""
@@ -584,6 +618,10 @@ public actor RedisDriverConnection: DatabaseConnection {
     }
 
     public func execute(sql: String) async throws -> QueryResult {
+        try await execute(sql: sql, database: nil)
+    }
+
+    public func execute(sql: String, database: String?) async throws -> QueryResult {
         let start = CFAbsoluteTimeGetCurrent()
         let args = Self.tokenizeCommandLine(sql)
         guard let cmdRaw = args.first else {
@@ -593,7 +631,7 @@ public actor RedisDriverConnection: DatabaseConnection {
         if profile.isReadOnly && !Self.readOnlyCommands.contains(cmdUpper) {
             throw DatabaseError.readOnlyConnection
         }
-        let response = try await sendCommand(args)
+        let response = try await sendCommand(args, database: database)
         let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
         return formatRESPAsQueryResult(response, command: cmdUpper, rawSQL: sql, elapsedMs: elapsed)
     }
@@ -618,23 +656,89 @@ public actor RedisDriverConnection: DatabaseConnection {
         }
     }
 
-    private func scanAllKeys(maxKeys: Int) async throws -> [String] {
+    private func scanAllKeys(maxKeys: Int, database: String?) async throws -> [String] {
         var cursor = "0"
         var keys: [String] = []
         var iterations = 0
         repeat {
-            let resp = try await sendCommand(["SCAN", cursor, "COUNT", "200"])
-            let items = resp.arrayItems
-            guard items.count >= 2 else { break }
+            let page = try await scanKeyPage(database: database, cursor: cursor, count: 200)
+            cursor = page.cursor
+            keys.append(contentsOf: page.keys)
+            iterations += 1
+        } while cursor != "0" && keys.count < maxKeys && iterations < 20
+        return Array(Set(keys)).sorted().prefix(maxKeys).map { $0 }
+    }
+
+    private func scanHashPage(
+        table: String,
+        database: String?,
+        page: PageRequest,
+        totalCount: Int64
+    ) async throws -> [[CellValue]] {
+        let offset = max(0, page.offset)
+        let limit = max(0, page.limit)
+        guard limit > 0, Int64(offset) < totalCount else { return [] }
+        let targetCount = offset + limit
+        var cursor = "0"
+        var seenFields = Set<String>()
+        var pageRows: [[CellValue]] = []
+        var iterations = 0
+        repeat {
+            let response = try await sendCommand(["HSCAN", table, cursor, "COUNT", "200"], database: database)
+            let items = response.arrayItems
+            guard items.count >= 2 else {
+                throw DatabaseError.queryFailed("Redis HSCAN returned an invalid cursor response.")
+            }
             cursor = items[0].stringValue ?? "0"
-            for keyItem in items[1].arrayItems {
-                if let k = keyItem.stringValue {
-                    keys.append(k)
+            let fieldsAndValues = items[1].arrayItems
+            if fieldsAndValues.count >= 2 {
+                for index in stride(from: 0, to: fieldsAndValues.count - 1, by: 2) {
+                    let field = fieldsAndValues[index].stringValue ?? ""
+                    let value = fieldsAndValues[index + 1].stringValue ?? ""
+                    guard seenFields.insert(field).inserted else { continue }
+                    let position = seenFields.count - 1
+                    if position >= offset && position < targetCount {
+                        pageRows.append([.text(field), .text(value)])
+                    }
                 }
             }
             iterations += 1
-        } while cursor != "0" && keys.count < maxKeys && iterations < 20
-        return Array(Set(keys)).sorted()
+        } while cursor != "0" && seenFields.count < targetCount && iterations < 10_000
+        return pageRows
+    }
+
+    private func scanSetPage(
+        table: String,
+        database: String?,
+        page: PageRequest,
+        totalCount: Int64
+    ) async throws -> [[CellValue]] {
+        let offset = max(0, page.offset)
+        let limit = max(0, page.limit)
+        guard limit > 0, Int64(offset) < totalCount else { return [] }
+        let targetCount = offset + limit
+        var cursor = "0"
+        var seenMembers = Set<String>()
+        var pageRows: [[CellValue]] = []
+        var iterations = 0
+        repeat {
+            let response = try await sendCommand(["SSCAN", table, cursor, "COUNT", "200"], database: database)
+            let items = response.arrayItems
+            guard items.count >= 2 else {
+                throw DatabaseError.queryFailed("Redis SSCAN returned an invalid cursor response.")
+            }
+            cursor = items[0].stringValue ?? "0"
+            for item in items[1].arrayItems {
+                let member = item.stringValue ?? ""
+                guard seenMembers.insert(member).inserted else { continue }
+                let position = seenMembers.count - 1
+                if position >= offset && position < targetCount {
+                    pageRows.append([.text(member)])
+                }
+            }
+            iterations += 1
+        } while cursor != "0" && seenMembers.count < targetCount && iterations < 10_000
+        return pageRows
     }
 
     private func slicePage(_ rows: [[CellValue]], page: PageRequest) -> [[CellValue]] {

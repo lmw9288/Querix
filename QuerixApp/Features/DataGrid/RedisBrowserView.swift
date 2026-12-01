@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import QuerixCore
+import DriverRedis
 
 struct RedisKeyTreeNode: Identifiable, Hashable {
     let id: String
@@ -17,10 +18,20 @@ struct RedisBrowserView: View {
     @State private var delimiter: String = ":"
     @State private var selectedDB: String = "db0"
     @State private var keysMetadata: [TableMetadataSummary] = []
+    @State private var loadedKeyNames: Set<String> = []
+    @State private var scanCursor: String = "0"
+    @State private var hasMoreKeys: Bool = false
+    @State private var databaseKeyCount: Int64?
     @State private var isLoadingKeys: Bool = false
+    @State private var keysRequestID: UUID?
+    @State private var detailRequestID: UUID?
+    @State private var hasResolvedInitialDatabaseSelection = false
+    @State private var userHasSelectedDatabase = false
+    @State private var isApplyingDatabaseSelectionProgrammatically = false
 
     @State private var selectedKeyName: String?
     @State private var selectedKeyType: String = "STRING"
+    @State private var detailPageIndex: Int = 0
     @State private var selectedKeyTTL: Int64 = -1
     @State private var selectedKeyBytes: Int64?
     @State private var keyResult: QueryResult?
@@ -37,6 +48,7 @@ struct RedisBrowserView: View {
     @State private var draftKeyType: String = "STRING"
     @State private var draftKeyValue: String = ""
     @State private var draftKeyTTL: String = ""
+    @State private var filterReloadTask: Task<Void, Never>?
 
     private var treeNodes: [RedisKeyTreeNode] {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -54,10 +66,35 @@ struct RedisBrowserView: View {
                 .frame(minWidth: 420, maxWidth: .infinity)
         }
         .task {
-            if let first = appState.activeDatabases.first {
-                selectedDB = first
+            let initialDB = appState.activeDatabases.first(where: {
+                (appState.redisKeyCountsByDatabase[$0] ?? 0) > 0
+            }) ?? appState.activeDatabases.first
+            if let initialDB {
+                if initialDB != selectedDB {
+                    isApplyingDatabaseSelectionProgrammatically = true
+                    selectedDB = initialDB
+                }
             }
+            hasResolvedInitialDatabaseSelection = !appState.redisKeyCountsByDatabase.isEmpty
             await reloadKeys()
+        }
+        .onChange(of: appState.redisKeyCountsByDatabase) { _, counts in
+            guard !hasResolvedInitialDatabaseSelection, !userHasSelectedDatabase else { return }
+            hasResolvedInitialDatabaseSelection = true
+            guard let nonEmptyDB = appState.activeDatabases.first(where: { (counts[$0] ?? 0) > 0 }),
+                  nonEmptyDB != selectedDB else { return }
+            isApplyingDatabaseSelectionProgrammatically = true
+            selectedDB = nonEmptyDB
+        }
+        .onChange(of: filterText) { _, _ in
+            filterReloadTask?.cancel()
+            keysRequestID = UUID()
+            isLoadingKeys = false
+            filterReloadTask = Task {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled else { return }
+                await reloadKeys()
+            }
         }
         .sheet(isPresented: $showNewKeySheet) {
             newKeySheet
@@ -78,6 +115,21 @@ struct RedisBrowserView: View {
                     .controlSize(.small)
                     .frame(width: 84)
                     .onChange(of: selectedDB) { _, _ in
+                        if isApplyingDatabaseSelectionProgrammatically {
+                            isApplyingDatabaseSelectionProgrammatically = false
+                        } else {
+                            userHasSelectedDatabase = true
+                            hasResolvedInitialDatabaseSelection = true
+                        }
+                        keysRequestID = UUID()
+                        detailRequestID = UUID()
+                        keysMetadata = []
+                        databaseKeyCount = nil
+                        selectedKeyName = nil
+                        detailPageIndex = 0
+                        keyResult = nil
+                        selectedKeyBytes = nil
+                        selectedKeyTTL = -1
                         Task { await reloadKeys() }
                     }
                 }
@@ -128,7 +180,7 @@ struct RedisBrowserView: View {
                     .controlSize(.mini)
                     .frame(width: 36)
                 Spacer()
-                Text(appState.t("\(keysMetadata.count) 个 Key", "\(keysMetadata.count) key(s)"))
+                Text(keyCountLabel)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -141,54 +193,45 @@ struct RedisBrowserView: View {
                 Spacer()
                 ProgressView()
                 Spacer()
-            } else if treeNodes.isEmpty {
+            } else if treeNodes.isEmpty && !hasMoreKeys {
                 Spacer()
                 ContentUnavailableView(appState.t("暂无匹配的 Key", "No Matching Keys"), systemImage: "key")
                 Spacer()
             } else {
-                List(treeNodes, children: \.children, selection: Binding(
-                    get: { selectedKeyName },
-                    set: { next in
-                        if let next, keysMetadata.contains(where: { $0.name == next }) {
-                            Task { await loadKeyDetail(next) }
-                        }
-                    }
-                )) { node in
-                    HStack(spacing: 6) {
-                        if let meta = node.metadata {
-                            typeBadge((meta.engine ?? "Redis STRING").replacingOccurrences(of: "Redis ", with: ""))
-                            Text(node.label)
-                                .font(.system(.callout, design: .monospaced))
-                                .lineLimit(1)
-                            Spacer()
-                            if let cnt = meta.rowCountEstimate, cnt > 1 {
-                                Text("\(cnt)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                List(treeNodes, children: \.children) { node in
+                    if let key = node.fullKey {
+                        keyTreeRow(node)
+                            .onTapGesture {
+                                Task { await loadKeyDetail(key) }
                             }
-                        } else {
-                            Image(systemName: "folder.fill")
-                                .font(.caption)
-                                .foregroundStyle(Color.accentColor)
-                            Text(node.label)
-                                .font(.callout.weight(.medium))
-                            Spacer()
-                            if let count = node.children?.count {
-                                Text("\(count)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                    .tag(node.fullKey ?? node.id)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if let key = node.fullKey {
-                            Task { await loadKeyDetail(key) }
-                        }
+                    } else {
+                        keyTreeRow(node)
                     }
                 }
                 .listStyle(.sidebar)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if hasMoreKeys {
+                        Button {
+                            Task { await loadMoreKeys() }
+                        } label: {
+                            HStack(spacing: 7) {
+                                if isLoadingKeys {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: filterText.isEmpty ? "arrow.down.circle" : "magnifyingglass")
+                                }
+                                Text(loadMoreLabel)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isLoadingKeys)
+                        .padding(8)
+                        .background(.bar)
+                    }
+                }
             }
         }
     }
@@ -374,6 +417,10 @@ struct RedisBrowserView: View {
                             dialect: appState.activeConnection?.dialect,
                             language: appState.language
                         )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        Divider()
+                        keyPaginationBar(for: key)
                     }
                 }
             } else {
@@ -442,44 +489,143 @@ struct RedisBrowserView: View {
 
     private func reloadKeys() async {
         guard let conn = appState.activeConnection else { return }
+        let requestedDB = selectedDB
+        let requestID = UUID()
+        keysRequestID = requestID
+        scanCursor = "0"
+        hasMoreKeys = false
+        loadedKeyNames = []
+        keysMetadata = []
         isLoadingKeys = true
         errorMessage = nil
-        defer { isLoadingKeys = false }
+        defer {
+            if keysRequestID == requestID {
+                isLoadingKeys = false
+            }
+        }
         do {
-            keysMetadata = try await conn.listTableMetadata(database: selectedDB)
+            let countResult = try? await conn.execute(sql: "DBSIZE", database: requestedDB)
+            guard keysRequestID == requestID, selectedDB == requestedDB else { return }
+            databaseKeyCount = countResult?.rows.first?.first?.int64Value
+            try await appendNextKeyPage(connection: conn, database: requestedDB, requestID: requestID)
         } catch {
+            guard keysRequestID == requestID, selectedDB == requestedDB else { return }
             errorMessage = error.localizedDescription
         }
     }
 
-    private func loadKeyDetail(_ key: String) async {
+    private func loadMoreKeys() async {
+        guard !isLoadingKeys, hasMoreKeys,
+              let connection = appState.activeConnection,
+              let requestID = keysRequestID else { return }
+        let requestedDB = selectedDB
+        isLoadingKeys = true
+        errorMessage = nil
+        defer {
+            if keysRequestID == requestID {
+                isLoadingKeys = false
+            }
+        }
+        do {
+            try await appendNextKeyPage(connection: connection, database: requestedDB, requestID: requestID)
+        } catch {
+            guard keysRequestID == requestID, selectedDB == requestedDB else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func appendNextKeyPage(
+        connection: any DatabaseConnection,
+        database: String,
+        requestID: UUID
+    ) async throws {
+        guard let redisConnection = connection as? RedisDriverConnection else {
+            throw DatabaseError.unsupportedFeature("The active connection is not a Redis connection.")
+        }
+        let page = try await redisConnection.scanKeyPage(
+            database: database,
+            cursor: scanCursor,
+            count: 200,
+            matchPattern: Self.redisMatchPattern(for: filterText)
+        )
+        guard keysRequestID == requestID, selectedDB == database else { return }
+        let newMetadata = page.keys.compactMap { key -> TableMetadataSummary? in
+            guard loadedKeyNames.insert(key).inserted else { return nil }
+            return TableMetadataSummary(
+                database: database,
+                schema: database,
+                name: key,
+                kind: .key,
+                engine: "Redis KEY",
+                rowCountEstimate: nil,
+                dataBytes: nil,
+                indexBytes: nil,
+                totalBytes: nil,
+                comment: nil,
+                columnCount: nil
+            )
+        }
+        keysMetadata.append(contentsOf: newMetadata)
+        scanCursor = page.cursor
+        hasMoreKeys = page.cursor != "0"
+    }
+
+    private func loadKeyDetail(_ key: String, pageIndex requestedPageIndex: Int? = nil) async {
         guard let conn = appState.activeConnection else { return }
+        let requestedDB = selectedDB
+        let pageIndexForRequest: Int
+        if selectedKeyName != key {
+            detailPageIndex = 0
+            pageIndexForRequest = 0
+        } else {
+            pageIndexForRequest = requestedPageIndex ?? detailPageIndex
+        }
+        let requestID = UUID()
+        detailRequestID = requestID
+        if selectedKeyName != key {
+            keyResult = nil
+            selectedKeyTTL = -1
+            selectedKeyBytes = nil
+            stringDraft = ""
+        }
         selectedKeyName = key
         errorMessage = nil
         statusBanner = nil
 
         if let meta = keysMetadata.first(where: { $0.name == key }) {
-            selectedKeyType = (meta.engine ?? "Redis STRING").replacingOccurrences(of: "Redis ", with: "").uppercased()
+            selectedKeyType = (meta.engine ?? "Redis KEY").replacingOccurrences(of: "Redis ", with: "").uppercased()
             selectedKeyBytes = meta.dataBytes
         }
 
         do {
-            let ttlRes = try await conn.execute(sql: "TTL \(quoteRedisArg(key))")
+            let typeResult = try await conn.execute(sql: "TYPE \(quoteRedisArg(key))", database: requestedDB)
+            guard detailRequestID == requestID, selectedKeyName == key, selectedDB == requestedDB else { return }
+            selectedKeyType = typeResult.rows.first?.first?.displayText.uppercased() ?? "KEY"
+
+            let ttlRes = try await conn.execute(sql: "TTL \(quoteRedisArg(key))", database: requestedDB)
+            guard detailRequestID == requestID, selectedKeyName == key, selectedDB == requestedDB else { return }
             selectedKeyTTL = ttlRes.rows.first?.first.flatMap { Int64($0.displayText) } ?? -1
             ttlInput = selectedKeyTTL >= 0 ? String(selectedKeyTTL) : ""
 
+            let memoryResult = try? await conn.execute(sql: "MEMORY USAGE \(quoteRedisArg(key))", database: requestedDB)
+            guard detailRequestID == requestID, selectedKeyName == key, selectedDB == requestedDB else { return }
+            selectedKeyBytes = memoryResult?.rows.first?.first?.int64Value
+
             let data = try await conn.fetchTableData(
-                database: selectedDB,
+                database: requestedDB,
                 table: key,
-                page: PageRequest(offset: 0, limit: 500),
+                page: PageRequest(offset: pageIndexForRequest * 500, limit: 500),
                 sort: nil,
                 filter: nil
             )
+            guard detailRequestID == requestID, selectedKeyName == key, selectedDB == requestedDB else { return }
             keyResult = data
+            detailPageIndex = pageIndexForRequest
             if selectedKeyType == "STRING" {
                 stringDraft = data.rows.first?.last?.displayText ?? ""
             }
         } catch {
+            guard detailRequestID == requestID, selectedDB == requestedDB else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -487,7 +633,7 @@ struct RedisBrowserView: View {
     private func saveStringKey(key: String) async {
         guard let conn = appState.activeConnection else { return }
         do {
-            _ = try await conn.execute(sql: "SET \(quoteRedisArg(key)) \(quoteRedisArg(stringDraft))")
+            _ = try await conn.execute(sql: "SET \(quoteRedisArg(key)) \(quoteRedisArg(stringDraft))", database: selectedDB)
             statusBanner = appState.t("已保存 STRING 值", "Saved STRING value")
             await loadKeyDetail(key)
         } catch {
@@ -500,7 +646,7 @@ struct RedisBrowserView: View {
               let secs = Int64(ttlInput.trimmingCharacters(in: .whitespacesAndNewlines)),
               secs > 0 else { return }
         do {
-            _ = try await conn.execute(sql: "EXPIRE \(quoteRedisArg(key)) \(secs)")
+            _ = try await conn.execute(sql: "EXPIRE \(quoteRedisArg(key)) \(secs)", database: selectedDB)
             selectedKeyTTL = secs
             statusBanner = appState.t("已更新过期时间：\(secs)s", "TTL updated to \(secs)s")
         } catch {
@@ -511,7 +657,7 @@ struct RedisBrowserView: View {
     private func persistKey(key: String) async {
         guard let conn = appState.activeConnection else { return }
         do {
-            _ = try await conn.execute(sql: "PERSIST \(quoteRedisArg(key))")
+            _ = try await conn.execute(sql: "PERSIST \(quoteRedisArg(key))", database: selectedDB)
             selectedKeyTTL = -1
             ttlInput = ""
             statusBanner = appState.t("已取消过期时间", "Key set to persistent")
@@ -523,7 +669,7 @@ struct RedisBrowserView: View {
     private func deleteKey(_ key: String) async {
         guard let conn = appState.activeConnection else { return }
         do {
-            _ = try await conn.execute(sql: "DEL \(quoteRedisArg(key))")
+            _ = try await conn.execute(sql: "DEL \(quoteRedisArg(key))", database: selectedDB)
             selectedKeyName = nil
             keyResult = nil
             await reloadKeys()
@@ -549,7 +695,7 @@ struct RedisBrowserView: View {
             return
         }
         do {
-            _ = try await conn.execute(sql: cmd)
+            _ = try await conn.execute(sql: cmd, database: selectedDB)
             newFieldKey = ""
             newFieldValue = ""
             await loadKeyDetail(key)
@@ -560,6 +706,7 @@ struct RedisBrowserView: View {
 
     private func createNewKey() async {
         guard let conn = appState.activeConnection else { return }
+        let requestedDB = selectedDB
         let key = draftKeyName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
         let cmd: String
@@ -580,9 +727,9 @@ struct RedisBrowserView: View {
             cmd = "SET \(quoteRedisArg(key)) \(quoteRedisArg(draftKeyValue))"
         }
         do {
-            _ = try await conn.execute(sql: cmd)
+            _ = try await conn.execute(sql: cmd, database: requestedDB)
             if let ttl = Int64(draftKeyTTL.trimmingCharacters(in: .whitespacesAndNewlines)), ttl > 0 {
-                _ = try? await conn.execute(sql: "EXPIRE \(quoteRedisArg(key)) \(ttl)")
+                _ = try? await conn.execute(sql: "EXPIRE \(quoteRedisArg(key)) \(ttl)", database: requestedDB)
             }
             showNewKeySheet = false
             draftKeyName = ""
@@ -610,6 +757,100 @@ struct RedisBrowserView: View {
             return text
         }
         return str
+    }
+
+    private var keyCountLabel: String {
+        if let databaseKeyCount {
+            let progressNote = hasMoreKeys ? appState.t(" · 还有未扫描", " · more to scan") : ""
+            if filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return appState.t(
+                    "已加载 \(keysMetadata.count) / 共 \(databaseKeyCount) 个 Key\(progressNote)",
+                    "Loaded \(keysMetadata.count) / \(databaseKeyCount) keys\(progressNote)"
+                )
+            }
+            return appState.t(
+                "已加载 \(keysMetadata.count) 个匹配 Key\(progressNote)",
+                "Loaded \(keysMetadata.count) matching keys\(progressNote)"
+            )
+        }
+        return appState.t("\(keysMetadata.count) 个 Key", "\(keysMetadata.count) key(s)")
+    }
+
+    private var loadMoreLabel: String {
+        if !filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return appState.t("继续扫描以搜索", "Scan more to search")
+        }
+        return appState.t("加载更多 Key", "Load more keys")
+    }
+
+    private static func redisMatchPattern(for query: String) -> String? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var pattern = "*"
+        for scalar in trimmed.unicodeScalars {
+            let value = scalar.value
+            if (65...90).contains(value) || (97...122).contains(value) {
+                let character = String(scalar)
+                pattern += "[\(character.lowercased())\(character.uppercased())]"
+            } else {
+                if [0x5C, 0x2A, 0x3F, 0x5B, 0x5D].contains(value) {
+                    pattern.append("\\")
+                }
+                pattern.unicodeScalars.append(scalar)
+            }
+        }
+        pattern.append("*")
+        return pattern
+    }
+
+    private func keyTreeRow(_ node: RedisKeyTreeNode) -> some View {
+        HStack(spacing: 6) {
+            if let meta = node.metadata {
+                typeBadge((meta.engine ?? "Redis KEY").replacingOccurrences(of: "Redis ", with: ""))
+                Text(node.label)
+                    .font(.system(.callout, design: .monospaced))
+                    .lineLimit(1)
+                Spacer()
+            } else {
+                Image(systemName: "folder.fill")
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                Text(node.label)
+                    .font(.callout.weight(.medium))
+                Spacer()
+                if let count = node.children?.count {
+                    Text("\(count)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .listRowBackground(node.fullKey == selectedKeyName ? Color.accentColor.opacity(0.15) : Color.clear)
+    }
+
+    private func keyPaginationBar(for key: String) -> some View {
+        let total = keyResult?.totalRowCount ?? 0
+        let start = total == 0 ? 0 : Int64(detailPageIndex * 500 + 1)
+        let end = min(total, Int64((detailPageIndex + 1) * 500))
+
+        return HStack(spacing: 8) {
+            Text(appState.t("第 \(start)–\(end) 项，共 \(total) 项", "Rows \(start)–\(end) of \(total)"))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button(appState.t("上一页", "Previous")) {
+                Task { await loadKeyDetail(key, pageIndex: max(0, detailPageIndex - 1)) }
+            }
+            .disabled(detailPageIndex == 0)
+            Button(appState.t("下一页", "Next")) {
+                Task { await loadKeyDetail(key, pageIndex: detailPageIndex + 1) }
+            }
+            .disabled(Int64((detailPageIndex + 1) * 500) >= total)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 
     static func buildTree(from metadata: [TableMetadataSummary], delimiter: String) -> [RedisKeyTreeNode] {

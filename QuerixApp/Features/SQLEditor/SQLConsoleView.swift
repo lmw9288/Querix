@@ -6,6 +6,7 @@ struct SQLConsoleView: View {
     @Environment(AppState.self) private var appState
     let consoleID: UUID
     let database: String?
+    let isActive: Bool
 
     @State private var sqlText: String = ""
     @State private var selectedDatabase: String?
@@ -80,6 +81,7 @@ struct SQLConsoleView: View {
                         columnsByTable: appState.cachedColumnsByTable,
                         tableNames: appState.objects.filter { $0.kind == .table || $0.kind == .view }.map(\.name),
                         fontSize: CGFloat(appState.editorFontSize),
+                        isActive: isActive,
                         findTriggerToken: findTriggerToken,
                         onRunCurrent: {
                             triggerRunCurrentOrSelection()

@@ -188,6 +188,7 @@ public protocol DatabaseConnection: Sendable {
         filterSpec: TableFilterSpec
     ) async throws -> QueryResult
     func execute(sql: String) async throws -> QueryResult
+    func execute(sql: String, database: String?) async throws -> QueryResult
     func executeBatch(statements: [String], inTransaction: Bool) async throws -> Int
     func beginTransaction() async throws
     func commitTransaction() async throws
@@ -201,6 +202,10 @@ public protocol DatabaseConnection: Sendable {
 }
 
 public extension DatabaseConnection {
+    func execute(sql: String, database: String?) async throws -> QueryResult {
+        try await execute(sql: sql)
+    }
+
     func listTableMetadata(database: String?) async throws -> [TableMetadataSummary] {
         let objects = try await listObjects(database: database)
         return objects

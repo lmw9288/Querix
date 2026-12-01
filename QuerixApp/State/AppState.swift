@@ -186,6 +186,7 @@ final class AppState {
     var selectedSidebarDatabase: String?
     var objectsByDatabase: [String: [DatabaseObjectSummary]] = [:]
     var tableMetadataByDatabase: [String: [TableMetadataSummary]] = [:]
+    var redisKeyCountsByDatabase: [String: Int64] = [:]
     var objects: [DatabaseObjectSummary] = []
     var cachedColumnsByTable: [String: [ColumnMetadata]] = [:]
     var cachedIndexesByTable: [String: [IndexMetadata]] = [:]
@@ -1046,18 +1047,27 @@ final class AppState {
             selectedSidebarDatabase = activeDatabases.first
             statusMessage = t("已连接：\(profile.name)", "Connected to \(profile.name)")
             AppLogger.shared.info("AppState", "Connected to '\(profile.name)' with active DBs: \(activeDatabases)")
-            await refreshSchema()
 
-            // Restore persisted AI Agent conversation for this connection.
-            agentMessages = await aiConfigStore.loadAgentMessages(connectionID: profile.id)
-
-            // Restore open workspace tabs if available; otherwise open starter tabs.
-            if tabs.isEmpty {
-                if !restoreWorkspaceSession(for: profile.id) {
+            // Restore open workspace tabs if available; otherwise open the right starter view.
+            let restoredSession = tabs.isEmpty && restoreWorkspaceSession(for: profile.id)
+            if profile.kind == .redis {
+                // Redis has keys, not relational tables. Show its browser immediately and
+                // fetch exact database counts in the background instead of scanning every DB.
+                openRedisBrowser()
+                Task { [weak self] in
+                    await self?.refreshRedisKeyCounts()
+                }
+            } else {
+                await refreshSchema()
+                if tabs.isEmpty && !restoredSession {
                     openNewSQLConsole(database: activeDatabases.first)
                     openTableMetadataList()
                 }
             }
+
+            // Restore persisted AI Agent conversation for this connection after the main
+            // Redis browser is already available.
+            agentMessages = await aiConfigStore.loadAgentMessages(connectionID: profile.id)
         } catch {
             AppLogger.shared.error("AppState", "Connect failed for '\(profile.name)': \(error.localizedDescription)")
             errorMessage = error.localizedDescription
@@ -1096,6 +1106,7 @@ final class AppState {
         selectedSidebarDatabase = nil
         objectsByDatabase = [:]
         tableMetadataByDatabase = [:]
+        redisKeyCountsByDatabase = [:]
         objects = []
         cachedColumnsByTable = [:]
         cachedIndexesByTable = [:]
@@ -1143,6 +1154,10 @@ final class AppState {
 
     func refreshSchema() async {
         guard let primaryConn = activeConnection, let profile = activeProfile else { return }
+        if profile.kind == .redis {
+            await refreshRedisKeyCounts()
+            return
+        }
         columnPreloadTask?.cancel()
         cachedIndexesByTable = [:]
         isLoadingSchema = true
@@ -1253,6 +1268,22 @@ final class AppState {
             AppLogger.shared.error("AppState", "refreshSchema failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func refreshRedisKeyCounts() async {
+        guard let connection = activeConnection, let profile = activeProfile, profile.kind == .redis else { return }
+        let profileID = profile.id
+        var counts: [String: Int64] = [:]
+        for database in activeDatabases {
+            guard activeProfile?.id == profileID else { return }
+            if let result = try? await connection.execute(sql: "DBSIZE", database: database),
+               let count = result.rows.first?.first?.int64Value {
+                counts[database] = count
+            }
+        }
+        guard activeProfile?.id == profileID else { return }
+        redisKeyCountsByDatabase = counts
+        schemaRevision &+= 1
     }
 
     func tableMetadata(for database: String?) -> [TableMetadataSummary] {

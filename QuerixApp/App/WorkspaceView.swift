@@ -5,6 +5,7 @@ import QuerixCore
 
 struct WorkspaceView: View {
     @Environment(AppState.self) private var appState
+    @State private var mountedTabIDs: [UUID] = []
 
     var body: some View {
         @Bindable var state = appState
@@ -435,6 +436,9 @@ struct WorkspaceView: View {
     private var workspaceStatusBar: some View {
         let tableCount = appState.objects.filter { $0.kind == .table }.count
         let viewCount = appState.objects.filter { $0.kind == .view }.count
+        let redisKeyCount = appState.redisKeyCountsByDatabase.values.reduce(Int64.zero, +)
+        let hasCompleteRedisKeyCounts = appState.activeProfile?.kind == .redis
+            && appState.activeDatabases.allSatisfy { appState.redisKeyCountsByDatabase[$0] != nil }
         return HStack(spacing: 12) {
             if let profile = appState.activeProfile {
                 HStack(spacing: 6) {
@@ -452,9 +456,17 @@ struct WorkspaceView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Text(appState.t("\(tableCount) 表 · \(viewCount) 视图", "\(tableCount) tables · \(viewCount) views"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if profile.kind == .redis {
+                    Text(hasCompleteRedisKeyCounts
+                         ? appState.t("\(redisKeyCount) 个 Key", "\(redisKeyCount) keys")
+                         : appState.t("统计 Key 中…", "Counting keys…"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(appState.t("\(tableCount) 表 · \(viewCount) 视图", "\(tableCount) tables · \(viewCount) views"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer()
@@ -475,51 +487,85 @@ struct WorkspaceView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    @ViewBuilder
     private var activeTabContent: some View {
-        if let selectedID = appState.selectedTabID,
-           let tab = appState.tabs.first(where: { $0.id == selectedID }) {
-            switch tab {
-            case .tableMetadata(_, let database):
-                TableMetadataListView(database: database)
-                    .id(tab.id)
-            case .tableData(let id, let database, let tableName):
-                TableDataView(
-                    tabID: id,
-                    database: database,
-                    tableName: tableName,
-                    isMySQLMultiDB: appState.activeProfile?.kind == .mysql
-                )
-                .id(tab.id)
-            case .tableStructure(let id, let database, let tableName):
-                TableStructureView(tabID: id, database: database, tableName: tableName)
-                    .id(tab.id)
-            case .sqlConsole(let id, let database, _):
-                SQLConsoleView(consoleID: id, database: database)
-                    .id(tab.id)
-            case .erDiagram(_, let database):
-                ERDiagramView(database: database)
-                    .id(tab.id)
-            case .notebook(_, let notebookID, _):
-                SQLNotebookView(notebookID: notebookID)
-                    .id(tab.id)
-            case .dashboard(_, let database):
-                DashboardView(database: database)
-                    .id(tab.id)
-            case .redisBrowser:
-                RedisBrowserView()
-                    .id(tab.id)
+        let selectedID = appState.selectedTabID
+        let mountedTabs = appState.tabs.filter { tab in
+            tab.id == selectedID || mountedTabIDs.contains(tab.id)
+        }
+
+        return ZStack {
+            ForEach(mountedTabs) { tab in
+                tabContent(for: tab, isActive: tab.id == selectedID)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(tab.id == selectedID ? 1 : 0)
+                    .allowsHitTesting(tab.id == selectedID)
+                    .disabled(tab.id != selectedID)
+                    .accessibilityHidden(tab.id != selectedID)
+                    .zIndex(tab.id == selectedID ? 1 : 0)
             }
-        } else {
-            ContentUnavailableView {
-                Label(appState.t("选择数据表或打开 SQL 控制台", "Select a Table or Open a Query Console"), systemImage: "cylinder.split.1x2")
-            } actions: {
-                Button(appState.t("新建 SQL 控制台", "New SQL Console")) {
-                    appState.openNewSQLConsole()
+
+            if selectedID == nil || !appState.tabs.contains(where: { $0.id == selectedID }) {
+                ContentUnavailableView {
+                    Label(appState.t("选择数据表或打开 SQL 控制台", "Select a Table or Open a Query Console"), systemImage: "cylinder.split.1x2")
+                } actions: {
+                    Button(appState.t("新建 SQL 控制台", "New SQL Console")) {
+                        appState.openNewSQLConsole()
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            retainTab(appState.selectedTabID)
+        }
+        .onChange(of: appState.selectedTabID) { _, selectedID in
+            retainTab(selectedID)
+        }
+        .onChange(of: appState.tabs.map(\.id)) { _, tabIDs in
+            mountedTabIDs.removeAll { !tabIDs.contains($0) }
+        }
+    }
+
+    @ViewBuilder
+    private func tabContent(for tab: WorkspaceTabKind, isActive: Bool) -> some View {
+        switch tab {
+        case .tableMetadata(_, let database):
+            TableMetadataListView(database: database)
+                .id(tab.id)
+        case .tableData(let id, let database, let tableName):
+            TableDataView(
+                tabID: id,
+                database: database,
+                tableName: tableName,
+                isMySQLMultiDB: appState.activeProfile?.kind == .mysql
+            )
+            .id(tab.id)
+        case .tableStructure(let id, let database, let tableName):
+            TableStructureView(tabID: id, database: database, tableName: tableName)
+                .id(tab.id)
+        case .sqlConsole(let id, let database, _):
+            SQLConsoleView(consoleID: id, database: database, isActive: isActive)
+                .id(tab.id)
+        case .erDiagram(_, let database):
+            ERDiagramView(database: database)
+                .id(tab.id)
+        case .notebook(_, let notebookID, _):
+            SQLNotebookView(notebookID: notebookID)
+                .id(tab.id)
+        case .dashboard(_, let database):
+            DashboardView(database: database, isActive: isActive)
+                .id(tab.id)
+        case .redisBrowser:
+            RedisBrowserView()
+                .id(tab.id)
+        }
+    }
+
+    private func retainTab(_ tabID: UUID?) {
+        guard let tabID, appState.tabs.contains(where: { $0.id == tabID }) else { return }
+        mountedTabIDs.removeAll { $0 == tabID }
+        mountedTabIDs.append(tabID)
     }
 
     private var welcomeView: some View {

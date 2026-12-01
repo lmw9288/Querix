@@ -5,6 +5,7 @@ import QuerixCore
 struct DashboardView: View {
     @Environment(AppState.self) private var appState
     let database: String?
+    let isActive: Bool
 
     @State private var resultsByTileID: [UUID: QueryResult] = [:]
     @State private var errorsByTileID: [UUID: String] = [:]
@@ -21,6 +22,10 @@ struct DashboardView: View {
     private var connectionTiles: [DashboardTile] {
         guard let connID = appState.activeProfile?.id else { return [] }
         return appState.dashboardTiles.filter { $0.connectionID == connID }
+    }
+
+    private var refreshTaskID: String {
+        "\(autoRefreshSeconds):\(isActive)"
     }
 
     var body: some View {
@@ -94,10 +99,9 @@ struct DashboardView: View {
                 }
             }
         }
-        .task {
+        .task(id: refreshTaskID) {
+            guard isActive else { return }
             await refreshAllTiles()
-        }
-        .task(id: autoRefreshSeconds) {
             guard autoRefreshSeconds > 0 else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(autoRefreshSeconds) * 1_000_000_000)

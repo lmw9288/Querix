@@ -10,6 +10,7 @@ struct SQLEditorTextView: NSViewRepresentable {
     var columnsByTable: [String: [ColumnMetadata]] = [:]
     var tableNames: [String] = []
     var fontSize: CGFloat = 13
+    var isActive: Bool = true
     var findTriggerToken: Int = 0
     var errorLineNumber: Int? = nil
     let onRunCurrent: () -> Void
@@ -99,6 +100,9 @@ struct SQLEditorTextView: NSViewRepresentable {
         }
         context.coordinator.rulerView?.errorLineNumber = errorLineNumber
         context.coordinator.rulerView?.needsDisplay = true
+        if !isActive, let window = textView.window, window.firstResponder === textView {
+            window.makeFirstResponder(nil)
+        }
         if textView.string != text && !context.coordinator.isUpdatingFromDelegate {
             let previousSelection = textView.selectedRange()
             textView.string = text
